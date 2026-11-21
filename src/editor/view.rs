@@ -166,6 +166,10 @@ pub struct View {
     /// Scrolled away from the cursor (the wheel, `place`): the cursor and
     /// selection then. Frames keep `top` until they, or the text, change.
     free: Option<(usize, Option<Range<usize>>)>,
+    /// The mouse's cell at the last press or drag, and the cursor the next
+    /// frame found: the selection's band reaches the mouse right of the
+    /// text, until the cursor moves.
+    pointer: Option<(u16, u16, Option<usize>)>,
 }
 
 impl View {
@@ -188,7 +192,11 @@ impl View {
         // The wheel scrolls the screen, never the cursor, in both modes;
         // over the list of link suggestions it is the list's.
         let wheel = matches!(event, MouseEvent::WheelUp | MouseEvent::WheelDown);
+        if matches!(event, MouseEvent::Press | MouseEvent::Drag) {
+            self.pointer = Some((column, row, None));
+        }
         if wheel && self.suggestion_at(column, row).is_none() {
+            self.pointer = None;
             self.wheel(editor.text(), event == MouseEvent::WheelDown);
             self.free = Some((editor.cursor(), editor.selection()));
             return Click::Taken;
@@ -435,6 +443,62 @@ impl View {
             if let Some(x) = draw_row(grid, row_area, editor, &row, &self.look) {
                 self.cursor = Some((x, y));
             }
+        }
+        self.pointer = match self.pointer {
+            Some((x, y, None)) => Some((x, y, Some(editor.cursor()))),
+            Some((_, _, Some(cursor))) if cursor != editor.cursor() => None,
+            pointer => pointer.filter(|_| editor.selection().is_some()),
+        };
+        self.band(grid, editor, area, width);
+    }
+
+    /// The selection drawn as one band, as in Claude Code (only its look:
+    /// what is copied is the selected text): blue edge to edge on a row it
+    /// runs through, from its start to the right edge on its first row,
+    /// from the left edge to its end on its last; on the cursor's row, up
+    /// to the mouse right of the text.
+    fn band(&self, grid: &mut Grid, editor: &Editor, area: Rect, width: usize) {
+        let Some(selection) = editor.selection() else {
+            return;
+        };
+        let (start, end) = (selection.start, selection.end);
+        let blue = |grid: &Grid, x: u16, y: u16| {
+            let cursor = self.cursor == Some((x, y));
+            cursor || grid.cell(x, y).is_some_and(|c| c.style().bg == SELECTED_BG)
+        };
+        let shown = self::rows(editor.text(), self.top, width, &self.look);
+        for (y, (next, row)) in (area.y..area.bottom()).zip(shown) {
+            let (left, right) = if row.drawn {
+                // A blank row or a border before a line: inside or not.
+                let inside = start < next.line() && next.line() <= end;
+                (inside, inside)
+            } else {
+                let range = &row.range;
+                let left = start < range.start && end > range.start;
+                let from_row = start < range.end || (row.ends_line && start == range.end);
+                (left, end > range.end && from_row)
+            };
+            let mut cells = (area.x..area.right()).filter(|&x| blue(grid, x, y));
+            let (from, to) = match (left, right) {
+                (true, true) => (area.x, area.right()),
+                (true, false) => match cells.next_back() {
+                    Some(x) => (area.x, x + 1),
+                    None => continue,
+                },
+                (false, true) => match cells.next() {
+                    Some(x) => (x, area.right()),
+                    None => continue,
+                },
+                (false, false) => continue,
+            };
+            grid.set_bg(from, y, to - from, SELECTED_BG);
+        }
+        if let (Some((x, y, _)), Some((cx, cy))) = (self.pointer, self.cursor)
+            && y == cy
+            && x > cx
+            && x < area.right()
+        {
+            grid.set_bg(cx, cy, x - cx + 1, SELECTED_BG);
         }
     }
 
@@ -980,6 +1044,61 @@ mod tests {
             ed.mouse(MouseEvent::Drag, at, now);
             assert_eq!(rows(&drawn(&mut ed, &mut view, 30, 12)), pressed);
         }
+    }
+
+    /// The selection is drawn as one band, as in Claude Code: its first
+    /// row from its start to the right edge, a blank row it runs through
+    /// edge to edge, its last row from the left edge to the cursor; with
+    /// the mouse right of the text on the cursor's row, up to the mouse.
+    /// Only the look: the selection itself is the same.
+    #[test]
+    fn the_selection_is_one_band() {
+        let mut ed = Editor::new("ab\n\ncd ef\ngh").unwrap();
+        let mut view = View::default();
+        drawn(&mut ed, &mut view, 20, 6);
+        // No line numbers this narrow: the text from column 0.
+        let now = std::time::Instant::now();
+        let press = view.position_at(ed.text(), 1, 1, false);
+        view.mouse(&ed, MouseEvent::Press, 1, 1);
+        ed.mouse(MouseEvent::Press, press, now);
+        let drag = view.position_at(ed.text(), 3, 3, true);
+        view.mouse(&ed, MouseEvent::Drag, 3, 3);
+        ed.mouse(MouseEvent::Drag, drag, now);
+        assert_eq!(ed.selection(), Some(1..7));
+        let grid = drawn(&mut ed, &mut view, 20, 6);
+        let blue = |y: u16| -> String {
+            (0..20)
+                .map(|x| {
+                    if style_at(&grid, x, y).bg == SELECTED_BG {
+                        '#'
+                    } else {
+                        '.'
+                    }
+                })
+                .collect()
+        };
+        assert_eq!(blue(1), ".###################");
+        assert_eq!(blue(2), "####################");
+        // To the cursor's cell, `e`.
+        assert_eq!(blue(3), "####................");
+        assert_eq!(blue(4), "....................");
+        // The mouse right of `cd ef`: the band reaches it, the selection
+        // stops at the line's end.
+        let drag = view.position_at(ed.text(), 12, 3, true);
+        view.mouse(&ed, MouseEvent::Drag, 12, 3);
+        ed.mouse(MouseEvent::Drag, drag, now);
+        assert_eq!(ed.selection(), Some(1..9));
+        let grid = drawn(&mut ed, &mut view, 20, 6);
+        let blue: String = (0..20)
+            .map(|x| {
+                if style_at(&grid, x, 3).bg == SELECTED_BG {
+                    '#'
+                } else {
+                    '.'
+                }
+            })
+            .collect();
+        assert_eq!(blue, "#############.......");
     }
 
     #[test]
