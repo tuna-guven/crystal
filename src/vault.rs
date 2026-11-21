@@ -40,7 +40,7 @@ const WALK_DIR_FLAGS: OFlags = OFlags::PATH
     .union(OFlags::CLOEXEC);
 
 /// A vault name: the directory name under ~/.local/share/crystal
-/// (decision 0032). 1 to 64 characters
+/// (decision 0078). 1 to 64 characters
 /// from `A-Z a-z 0-9 - _`, starting with a letter or digit, and not a
 /// command word. No `/`, `..`, hidden names or option look-alikes can
 /// exist as a value.
@@ -60,7 +60,7 @@ impl VaultName {
     pub const MAX_LEN: usize = 64;
     /// The command words (`crystal init`, `rm`, `recover`, `check-code`,
     /// `help`), kept from when a bare `crystal NAME` opened a vault
-    /// (decision 0032); `unlock` came later and is not reserved
+    /// (decision 0078); `unlock` came later and is not reserved
     /// (decision 0058).
     pub const RESERVED: [&str; 5] = ["init", "rm", "recover", "check-code", "help"];
 
@@ -224,7 +224,7 @@ impl StateDir {
 }
 
 /// ~/.local/share/crystal: every vault, one directory each
-/// (decision 0032). Must be ours and mode 0700,
+/// (decision 0078). Must be ours and mode 0700,
 /// and reached without a symlink. A normal run only opens it, so a
 /// mistyped command creates nothing; only `crystal init` creates it.
 pub struct DataDir {

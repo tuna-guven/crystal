@@ -473,7 +473,7 @@ fn confirm_restore(
 }
 
 /// `crystal rm NAME`: delete a vault for good once its name is typed again
-/// (decision 0032).
+/// (decision 0078).
 fn remove_vault(tty: term::Tty, name: &vault::VaultName) -> Result<(), Box<dyn Error>> {
     let home = home_dir()?;
     let data_dir = vault::DataDir::open(Some(&home))?;

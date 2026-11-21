@@ -58,7 +58,7 @@ pub enum Change {
         folder: NoteText,
         title: NoteText,
     },
-    /// `rm`: the note is gone for good (no trash, decision 0032).
+    /// `rm`: the note is gone for good (no trash, decision 0078).
     Remove { note: usize },
 }
 

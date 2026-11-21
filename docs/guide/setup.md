@@ -108,7 +108,7 @@ the command: `crystal unlock diary 5>&-`. List what is open with
 Vaults are opened by name: `crystal unlock diary`. Names are 1 to 64 characters
 from `A-Z a-z 0-9 - _`, starting with a letter or digit. Every vault lives
 in `~/.local/share/crystal/NAME`; there is no option to put it elsewhere
-and no config file ([On-disk layout](../design/storage.md#on-disk-layout)).
+and no config file; settings will be kept inside the vault ([On-disk layout](../design/storage.md#on-disk-layout)).
 
 ```text
 crystal unlock NAME          open the vault NAME (the Crystal shell)

@@ -1,4 +1,4 @@
-//! `crystal rm NAME` (decision 0032): delete a
+//! `crystal rm NAME` (decision 0078): delete a
 //! vault for good, after its name is typed again. There is no trash; only
 //! a backup brings it back (decision 0036).
 //!

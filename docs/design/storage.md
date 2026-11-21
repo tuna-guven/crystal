@@ -2,7 +2,7 @@
 
 ## On-disk layout
 
-Vaults live in one fixed place, `~/.local/share/crystal/NAME`, and are opened by name ([decision 0032](../decisions.md#0032)). There is no config file and no option to put a vault elsewhere; to sync or back up a vault, point Syncthing or restic at its directory.
+Vaults live in one fixed place, `~/.local/share/crystal/NAME`, and are opened by name ([decision 0078](../decisions.md#0078)). There is no option to put a vault elsewhere; to sync or back up a vault, point Syncthing or restic at its directory.
 
 ```text
 ~/.local/share/crystal/        mode 0700; created by the first crystal init
@@ -13,7 +13,6 @@ Vaults live in one fixed place, `~/.local/share/crystal/NAME`, and are opened by
 ~/.local/state/crystal/        mode 0700; local only, never synced or backed up
   NAME.pin                     the vault's vault_id, pinned at init or first unlock
   <vault_id>.gen               last seen vault generation
-~/.config/crystal/             settings later (plain text, written by you, read by Crystal)
 ```
 
 ## Vault directory
@@ -24,15 +23,15 @@ Vaults live in one fixed place, `~/.local/share/crystal/NAME`, and are opened by
 - *One passphrase per vault:* the one that seals its `identity.age`. Unlock runs scrypt once.
 - *`crystal passwd NAME`* ([decision 0065](../decisions.md#0065)): asks for the current passphrase and the new one twice, unlocks as `crystal unlock` does (pin, counter, `restore` question), then moves the vault to a new identity under the new passphrase in three writes: `vault.age` sealed to the old and the new recipient, `identity.age`, then `vault.age` to the new recipient alone. After a crash at any point the vault opens with the old or the new passphrase; a failure says which. Copies of the old `identity.age` open nothing saved afterwards; copies of the old `vault.age` still open with the old passphrase.
 - *No recovery code* ([decision 0064](../decisions.md#0064)): a forgotten passphrase loses the vault. An older vault may still hold `identity.backup.age`, sealed to a recovery code Crystal used to make; unlock ignores it, and it should be deleted by hand, since it still opens the vault with that code.
-- *`crystal rm NAME`:* asks for the name again, says that only a backup can bring the vault back, then removes `VERSION`, `identity.age`, `vault.age`, an older vault's `identity.backup.age`, `vault.sync-conflict-*.age`, leftover atomic-writer temp files, the directory, and the vault's `.pin` and `.gen`. Any other file stays, and so does the directory, and the message says so. There is no trash ([decision 0032](../decisions.md#0032)).
+- *`crystal rm NAME`:* asks for the name again, says that only a backup can bring the vault back, then removes `VERSION`, `identity.age`, `vault.age`, an older vault's `identity.backup.age`, `vault.sync-conflict-*.age`, leftover atomic-writer temp files, the directory, and the vault's `.pin` and `.gen`. Any other file stays, and so does the directory, and the message says so. There is no trash ([decision 0078](../decisions.md#0078)).
 - *SELinux:* the policy labels `~/.local/share/crystal` statically; every vault is covered ([Sandboxing](sandboxing.md)).
-- *Settings:* none yet. The auto-lock time is fixed at 5 minutes and colors follow the terminal's theme ([0048](../decisions.md#0048)). Where settings go (a read-only `~/.config/crystal` as in [0032](../decisions.md#0032), or inside `vault.age`) is decided when the first one is needed; none may loosen security.
+- *Settings:* they will live inside `vault.age`, encrypted and authenticated with the notes ([decision 0078](../decisions.md#0078)); there is no config file. Until then a setting is kept in memory only and every unlock starts from its default. The auto-lock time is fixed at 5 minutes and colors follow the terminal's theme ([0048](../decisions.md#0048)). No setting may loosen security.
 
 ## Key design
 
 `crystal init` generates a random vault X25519 identity. `identity.age` holds it, encrypted to the vault's scrypt passphrase ([decision 0004](../decisions.md#0004)); `vault.age` is encrypted to the vault recipient, the identity's public half. Saving needs only the recipient, never the passphrase. A new passphrase comes with a new identity (`crystal passwd`, [decision 0065](../decisions.md#0065)), so the vault is sealed again to the new recipient. There is no second copy and no recovery code ([decision 0064](../decisions.md#0064)).
 
-**`crystal init NAME`** (`init.rs`, [decision 0022](../decisions.md#0022), [decision 0032](../decisions.md#0032)) creates nothing until everything is known:
+**`crystal init NAME`** (`init.rs`, [decision 0022](../decisions.md#0022), [decision 0078](../decisions.md#0078)) creates nothing until everything is known:
 
 1. `~/.local/share/crystal` is opened, or created (0700) if missing, with the checks under [Vault directory](#vault-directory); `NAME` must not exist in it, not even as a symlink.
 2. A new passphrase is asked for twice (at least 20 characters; [decision 0028](../decisions.md#0028)).

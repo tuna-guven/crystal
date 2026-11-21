@@ -1,4 +1,4 @@
-//! Command-line arguments (startup step 6; decision 0032). Never carries
+//! Command-line arguments (startup step 6; decision 0078). Never carries
 //! secrets: argv is readable by other processes through /proc/<pid>/cmdline.
 //! Errors never echo argument text, since a mistyped argument could be a
 //! passphrase.

@@ -10,7 +10,7 @@ chapter. This file is not part of the book.
 | Overview and goals, Design principles | `docs/design/overview.md` |
 | Threat model, Accepted leaks | `docs/design/threat-model.md` |
 | Architecture (diagram) | `docs/design/architecture.md` |
-| On-disk layout, Config file, Key design, Vault contents, Integrity, Save sequence, Costs of one blob, Open questions | `docs/design/storage.md` |
+| On-disk layout, Vault directory, Key design, Vault contents, Integrity, Save sequence, Costs of one blob, Open questions | `docs/design/storage.md` |
 | Crate selection, About rage, Avoid, Release profile, Build vs reuse | `docs/design/dependencies.md` |
 | Plaintext leakage prevention, Exits that skip cleanup | `docs/design/leakage.md` |
 | Process hardening and sandboxing, startup steps 1 to 11, seccomp allowlist | `docs/design/startup.md` |

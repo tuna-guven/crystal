@@ -115,7 +115,7 @@ a loop ([Storage, Save sequence](design/storage.md#save-sequence)).
 the `crypto` module can build, or `PublicBytes`, which only the encoders
 of three fixed public formats can build: `VERSION` ([0034](#0034)), the
 `*.gen` generation counters ([0019](#0019)) and the `NAME.pin` vault pins
-([0032](#0032)). No caller can pass arbitrary bytes, so plaintext on disk
+([0078](#0078)). No caller can pass arbitrary bytes, so plaintext on disk
 is limited to a format number, generation counts and vault ids, none of
 which reveals note content. `VERSION` must be readable before unlock, and
 encrypting the local counters would add nothing.
@@ -175,7 +175,7 @@ the passphrase anyway.
 ## 0022 init: check and ask first, create last, undo on failure {#0022}
 
 *2026-11-06.* `crystal init NAME` checks that the vault directory
-([0032](#0032)) does not exist, asks for the passphrase twice before it
+([0078](#0078)) does not exist, asks for the passphrase twice before it
 creates anything, so a cancelled prompt leaves nothing behind. It then
 writes `VERSION`, a new identity and random `vault_id`, `identity.age`
 and an empty `vault.age` at generation 1, each through the atomic writer,
@@ -186,7 +186,7 @@ directory that existed before is never removed.
 ## 0023 Unlock: one prompt, fail closed, pinned vault id {#0023}
 
 *2026-11-06.* `crystal unlock NAME` ([0058](#0058)) treats every input as untrusted. Before
-asking for anything it opens the vault directory ([0032](#0032)), reads
+asking for anything it opens the vault directory ([0078](#0078)), reads
 `VERSION`, and refuses while a `vault.sync-conflict-*.age` copy sits
 beside `vault.age` (the user keeps one version, [0045](#0045)). After one
 passphrase prompt it opens `identity.age`, decrypts `vault.age`
@@ -252,28 +252,6 @@ underline, reverse and crossed out; no blink, hidden text or RGB. Three
 small, exactly pinned crates instead: `unicode-width` (no `cjk` tables),
 `unicode-segmentation`, and `pulldown-cmark` without default features (no
 HTML writer; Crystal renders and sanitizes every span, [0037](#0037)).
-
-## 0032 Fixed locations, no config file, one `rm` {#0032}
-
-*2026-11-08.* Vaults live only in `~/.local/share/crystal/NAME`
-(`XDG_DATA_HOME` is not read), reached from `HOME` one component at a
-time with `O_NOFOLLOW`: `.local` and `share` must be the user's and not
-group- or world-writable, `crystal` and each vault the user's with mode
-0700. There is no encrypted config: it cost about 1,200 lines of path
-checks, the largest untrusted input besides the vault format.
-`~/.config/crystal` is reserved for a plain-text file Crystal would only
-read, not yet created. Each vault has its own passphrase.
-`~/.local/state/crystal/NAME.pin` holds the vault's `vault_id`, set at
-`init` or the first unlock on a device, so a vault swapped in under
-another name is refused. The first word is a command ([0058](#0058)): `crystal init NAME`,
-`unlock NAME`, `passwd NAME` ([0065](#0065)), `rm NAME` and `help`;
-`init`, `rm`, `recover`,
-`check-code` and `help` are reserved and cannot name a vault (the last
-two named commands removed with the recovery code, [0064](#0064)). `crystal rm NAME`, after the name is
-typed again, deletes the vault for good: Crystal's own files, conflict
-copies, temp leftovers, the directory, the pin and the counter; other
-files, and then the directory, are left alone. There is no trash.
-Deleting is allowed only there and in `init`'s undo, before the sandbox.
 
 ## 0033 The Crystal shell {#0033}
 
@@ -700,8 +678,8 @@ in [0076](#0076).
 record with Context, Decision, Alternatives and Consequences. Each
 decision is one paragraph under its number, stating only what is in
 force. A decision replaced entirely is deleted (0018 into
-[0034](#0034), 0024 into [0032](#0032)), a partly replaced one is cut to
-what still holds, and the full records stay in git history. The log is
+[0034](#0034), 0024 into 0032 and 0032 into [0078](#0078)), a partly
+replaced one is cut to what still holds, and the full records stay in git history. The log is
 shorter to read and keep current, at the cost of the alternatives and
 consequences each record spelled out.
 
@@ -727,7 +705,7 @@ empty command line, with the usage, so every action is named and none
 is a default. The refusal never repeats the word, which could be a
 mistyped passphrase. `unlock` is not reserved as a vault name: the
 command always comes first, so `crystal unlock unlock` is unambiguous;
-the reserved words of [0032](#0032) stay as they are. The debug-only
+the reserved words of [0078](#0078) stay as they are. The debug-only
 test options go with `unlock` only. The passphrase is asked under the
 lock screen's cowsay cow ([0048](#0048)), saying "Welcome to Crystal!".
 Both cow screens, at unlock and when locked, are fixed text at the top
@@ -789,8 +767,8 @@ granted outside Crystal's trees), never by pasting `audit2allow`
 output. `filetrans_pattern` is not used, since it also grants reading
 and removing in the parent. Installing it needs root once; every install
 of the binary is relabeled with `restorecon -F`, as `home_bin_t` is a
-customizable type. There is no config type until settings exist
-([0032](#0032)). See [Sandboxing, section 7](design/sandboxing.md).
+customizable type. There is no config type: settings live inside
+`vault.age` ([0078](#0078)). See [Sandboxing, section 7](design/sandboxing.md).
 
 ## 0062 Fuzzing in its own workspace, on stable, through a private library {#0062}
 
@@ -1171,3 +1149,27 @@ headers), which sets no_new_privs only if the ruleset is enforced; the
 crate has no ABI 11 yet and a raw syscall would need `unsafe`. Its gain
 is small, since `prctl` sets no_new_privs first (seccomp needs it too),
 and it is in the roadmap as future work.
+
+## 0078 Fixed locations, one `rm`, settings inside the vault {#0078}
+
+*2026-11-21.* Replaces 0032. Vaults live only in
+`~/.local/share/crystal/NAME` (`XDG_DATA_HOME` is not read), reached from
+`HOME` one component at a time with `O_NOFOLLOW`: `.local` and `share`
+must be the user's and not group- or world-writable, `crystal` and each
+vault the user's with mode 0700. Each vault has its own passphrase.
+`~/.local/state/crystal/NAME.pin` holds the vault's `vault_id`, set at
+`init` or the first unlock on a device, so a vault swapped in under
+another name is refused. The first word is a command ([0058](#0058)):
+`crystal init NAME`, `unlock NAME`, `passwd NAME` ([0065](#0065)),
+`rm NAME` and `help`; `init`, `rm`, `recover`, `check-code` and `help`
+are reserved and cannot name a vault (the last two named commands
+removed with the recovery code, [0064](#0064)). `crystal rm NAME`, after
+the name is typed again, deletes the vault for good: Crystal's own
+files, conflict copies, temp leftovers, the directory, the pin and the
+counter; other files, and then the directory, are left alone. There is
+no trash. Deleting is allowed only there and in `init`'s undo, before
+the sandbox. Crystal reads no config file, and `~/.config/crystal` is
+not reserved: settings will live inside `vault.age`, encrypted and
+authenticated with the notes, so they add no plaintext file and no
+untrusted input. Until then a setting is kept in memory only, and every
+unlock starts from its default.

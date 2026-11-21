@@ -27,7 +27,7 @@ Matches the [startup order](startup.md).
 
 1. Process hardening (section 4; [startup](startup.md) steps 1 to 4).
 2. Open `/dev/tty` directly and require a real terminal (step 5).
-3. Parse arguments (step 6): a vault name, not a path. Open `~/.local/share/crystal` and then `NAME` relative to it ([decision 0032](../decisions.md#0032)), and the state directory, as `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC` fds, and read `VERSION` (step 7). Paths are not canonicalized: the fds are what Crystal uses, and the vault and state fds are reused as the Landlock rule fds.
+3. Parse arguments (step 6): a vault name, not a path. Open `~/.local/share/crystal` and then `NAME` relative to it ([decision 0078](../decisions.md#0078)), and the state directory, as `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC` fds, and read `VERSION` (step 7). Paths are not canonicalized: the fds are what Crystal uses, and the vault and state fds are reused as the Landlock rule fds.
 4. Enter raw mode and the alternate screen on the `/dev/tty` fd.
 5. Apply Landlock (section 5; step 8).
 6. Apply the seccomp filter (section 6; step 9). Requires no_new_privs, which step 1 already set.
@@ -134,7 +134,7 @@ Directory: `packaging/selinux/` containing `crystal.te`, `crystal.fc`, `crystal.
 - `crystal_exec_t`: label for `~/.local/bin/crystal`, a per-user install ([Installation](../guide/installation.md)). GNU `install` labels a new file from the loaded policy, so an install after the module is loaded gets `crystal_exec_t`; one made before keeps `home_bin_t`. `home_bin_t` is a *customizable type*, which a plain `restorecon` never changes, so every install MUST be followed by `restorecon -F ~/.local/bin/crystal`, before the optional `chattr +i` (an immutable file cannot be relabeled); otherwise Crystal silently runs outside `crystal_t` ([Setup, Installing](../guide/setup.md#installing)). The label is not an integrity check: a same-user process that can relabel files can also label a fake binary `crystal_exec_t`. That fake then runs confined in `crystal_t`, which limits it but does not stop it asking for the passphrase. Integrity comes from the optional immutable flag.
 - `crystal_vault_t`: label for `~/.local/share/crystal` and everything under it.
 - `crystal_state_t`: label for `~/.local/state/crystal`.
-- No config type: Crystal has no config file ([decision 0032](../decisions.md#0032)). One is added with the decision that adds settings.
+- No config type: Crystal reads no config file; settings will live inside `vault.age` ([decision 0078](../decisions.md#0078)).
 
 ### 7.2 Policy (as built)
 

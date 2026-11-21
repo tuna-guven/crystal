@@ -76,7 +76,7 @@ fn writing_outside_the_vault_is_denied() {
 }
 
 /// Only the opened vault is reachable: another vault next to it, in the
-/// same ~/.local/share/crystal, is not (decision 0032).
+/// same ~/.local/share/crystal, is not (decision 0078).
 #[test]
 #[cfg_attr(not(debug_assertions), ignore = "uses a debug-only test hook")]
 fn another_vault_is_unreachable() {
