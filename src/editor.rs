@@ -205,10 +205,23 @@ impl Editor {
             return;
         }
         if let Some(range) = self.selection() {
-            let text = &self.text()[range];
-            clipboard.set(text);
+            let text = self.copy_of(range);
+            clipboard.set(&text);
             self.copied = Some(text.chars().count());
         }
+    }
+
+    /// The selection as a copy takes it (`cells::copied`): a table's rows
+    /// whole, its header in front. Sized first, so growing leaves no
+    /// unwiped copy behind.
+    fn copy_of(&self, range: Range<usize>) -> Zeroizing<String> {
+        let (head, copy) = cells::copied(self.text(), range);
+        let head = head.map_or("", |h| &self.text()[h]);
+        let copy = &self.text()[copy];
+        let mut text = Zeroizing::new(String::with_capacity(head.len() + copy.len()));
+        text.push_str(head);
+        text.push_str(copy);
+        text
     }
 
     /// The address of the web link last clicked (`tell_web`).
@@ -417,10 +430,11 @@ impl Editor {
                 self.goal = None;
             }
             Key::Ctrl('c') => {
-                self.copy(clipboard);
+                self.copy(clipboard, true);
             }
+            // A cut copies exactly what it removes.
             Key::Ctrl('x') => {
-                if self.copy(clipboard) {
+                if self.copy(clipboard, false) {
                     self.replace_selection("");
                     self.buffer.commit();
                 }
@@ -487,14 +501,18 @@ impl Editor {
         self.replace_selection("");
     }
 
-    /// Copies the selection into Crystal's clipboard; false if nothing is
-    /// selected.
-    fn copy(&mut self, clipboard: &mut Clipboard) -> bool {
+    /// Copies the selection into Crystal's clipboard, with `rows` a
+    /// table's rows whole (`copy_of`); false if nothing is selected.
+    fn copy(&mut self, clipboard: &mut Clipboard, rows: bool) -> bool {
         let Some(range) = self.selection() else {
             self.notice = Some("Nothing is selected.");
             return false;
         };
-        clipboard.set(&self.text()[range]);
+        if rows {
+            clipboard.set(&self.copy_of(range));
+        } else {
+            clipboard.set(&self.text()[range]);
+        }
         self.notice = Some("Copied to Crystal's clipboard.");
         true
     }
@@ -671,6 +689,30 @@ mod tests {
         ed.mouse(MouseEvent::Press, None, later);
         release(&mut ed, &mut clip, None);
         assert_eq!((clip.get(), ed.copied()), (Some("kept"), None));
+    }
+
+    /// A copy reaching across a table's cells takes its rows whole, the
+    /// header in front: on release and with Ctrl+C; Ctrl+X copies exactly
+    /// what it removes.
+    #[test]
+    fn copies_keep_table_rows_whole() {
+        let text = "| a | b |\n|---|---|\n| one | 1 |\n| two | 2 |";
+        let whole = "| a | b |\n|---|---|\n| one | 1 |\n| two | 2 |";
+        let (mut ed, mut clip) = editor(text);
+        let (from, to) = (text.find("ne").unwrap(), text.find("wo").unwrap());
+        let now = Instant::now();
+        ed.mouse(MouseEvent::Press, Some(from), now);
+        ed.mouse(MouseEvent::Drag, Some(to), now);
+        ed.mouse(MouseEvent::Release, Some(to), now);
+        ed.copy_released(&mut clip);
+        assert_eq!(clip.get(), Some(whole));
+        assert_eq!(ed.copied(), Some(whole.chars().count()));
+        clip.set("");
+        keys(&mut ed, &mut clip, [Key::Ctrl('c')]);
+        assert_eq!(clip.get(), Some(whole));
+        keys(&mut ed, &mut clip, [Key::Ctrl('x')]);
+        assert_eq!(clip.get(), Some("ne | 1 |\n| t"));
+        assert_eq!(ed.text(), "| a | b |\n|---|---|\n| owo | 2 |");
     }
 
     /// Double and triple clicks (decision 0073): a second press at the

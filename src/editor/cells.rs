@@ -320,6 +320,55 @@ impl Cells {
     }
 }
 
+/// What a copy of `range` puts in the clipboard (step S3): a table's
+/// header and `|---|` line to put in front, if any, and the range copied.
+/// The range itself, unless it reaches past one
+/// cell of a table (a `|` or a line break in it): then an end inside a
+/// table widens to its whole line, so no row is cut (a boxed table hides
+/// its pipes, so a drag starts and ends in cells), and rows copied
+/// without their table's header get the header and the `|---|` line in
+/// front, so the copy pastes as a table.
+pub fn copied(text: &str, range: Range<usize>) -> (Option<Range<usize>>, Range<usize>) {
+    let (mut start, mut end) = (range.start.min(text.len()), range.end.min(text.len()));
+    if start >= end || !text[start..end].contains(['|', '\n']) {
+        return (None, start..end);
+    }
+    let line_of = |at: usize| text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let layout = live::parse(text).layout;
+    let line_start = |i: usize| layout.lines.get(i).map_or(text.len(), |l| l.markup.start);
+    // Each table: its first line's start, its body's first line's start,
+    // the start of its `|---|` line, and its last line's end.
+    let tables: Vec<(usize, usize, usize, usize)> = layout
+        .tables
+        .iter()
+        .filter_map(|table| {
+            let last = line_start(table.lines.end.checked_sub(1)?);
+            let first = line_start(table.lines.start);
+            let rule = line_start(table.lines.start + 1);
+            Some((
+                first,
+                line_start(table.lines.start + 2),
+                rule,
+                line_end(text, last),
+            ))
+        })
+        .collect();
+    let table_at = |at: usize| tables.iter().find(|t| (t.0..=t.3).contains(&at)).copied();
+    // The last byte copied ends its line, or that line widens to its end.
+    if !text[..end].ends_with('\n') && table_at(end - 1).is_some() {
+        end = line_end(text, line_of(end)).max(end);
+    }
+    let Some((first, body, rule, _)) = table_at(start) else {
+        return (None, start..end);
+    };
+    start = line_of(start);
+    if start == rule {
+        start = first;
+    }
+    let head = (start >= body).then_some(first..body);
+    (head, start..end)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -339,6 +388,41 @@ mod tests {
     /// missing cell, the `|---|` line without cells; found from any line.
     /// A blank line ends the table (a line right after it would be one
     /// more row).
+    #[test]
+    fn copies_never_cut_a_tables_rows() {
+        let text = "intro\n\n| name | size |\n|---|---|\n| alpha | 1 |\n| beta | 22 |\n| gamma | 333 |\n\nend";
+        let copy = |from: &str, to: &str| -> String {
+            let start = text.find(from).unwrap();
+            let end = text.find(to).unwrap() + to.len();
+            let (head, copy) = copied(text, start..end);
+            head.map_or("", |h| &text[h]).to_owned() + &text[copy]
+        };
+        let head = "| name | size |\n|---|---|\n";
+        // Inside one cell: as selected.
+        assert_eq!(copy("et", "ta"), "eta");
+        // Across rows: whole rows, the header in front.
+        assert_eq!(
+            copy("eta", "gam"),
+            format!("{head}| beta | 22 |\n| gamma | 333 |")
+        );
+        // From the `|---|` line: from the header.
+        assert_eq!(copy("---|\n", "alp"), format!("{head}| alpha | 1 |"));
+        // From the header: whole rows, nothing added.
+        assert_eq!(copy("ame", "alpha"), format!("{head}| alpha | 1 |"));
+        // From before the table into it: the start as selected, the row whole.
+        assert_eq!(copy("tro", "alp"), format!("tro\n\n{head}| alpha | 1 |"));
+        // From inside it to after it: the header in front.
+        assert_eq!(copy("gam", "en"), format!("{head}| gamma | 333 |\n\nen"));
+        // Ending right after a row's line break: nothing more.
+        assert_eq!(copy("beta", "22 |\n"), format!("{head}| beta | 22 |\n"));
+        // Away from tables: as selected.
+        assert_eq!(copy("ntr", "ro\n"), "ntro\n");
+        // Ending after a character of two bytes: no slice inside it.
+        let text = "| a | b |\n|---|---|\n| é | x |";
+        let end = text.find('é').unwrap() + 'é'.len_utf8();
+        assert_eq!(copied(text, 2..end), (None, 0..text.len()));
+    }
+
     #[test]
     fn cells_of_a_table_row_by_row() {
         let text = "| a | b \\| c |\n|---|---|\n| d |\n| e | f |\n\nafter |";
