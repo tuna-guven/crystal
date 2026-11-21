@@ -8,7 +8,9 @@
 //! text is never taken as keys, so a pasted escape sequence or newline
 //! cannot run a command. Unknown sequences are dropped. Mouse reports
 //! (`ESC [ < b ; x ; y M`), which only the editor turns on, arrive as
-//! `Mouse` (decision 0073); inside a paste they are text.
+//! `Mouse` (decision 0073); inside a paste they are text. The terminal's
+//! answer to Crystal's background color query (OSC 11) arrives as `Theme`
+//! (decision 0079); any other OSC string is dropped whole.
 //!
 //! Every buffer here holds typed or pasted text: zeroizing, fixed size.
 
@@ -21,8 +23,9 @@ pub const MAX_PASTE: usize = crate::vault::codec::MAX_BODY_BYTES;
 /// The paste buffer's fixed size: the paste and its end marker.
 const PASTE_BUFFER: usize = MAX_PASTE + PASTE_END.len();
 /// The longest unfinished escape sequence kept: a mouse report with a
-/// 3-digit button and 5-digit cells is 19 bytes (decision 0073).
-const MAX_PENDING: usize = 24;
+/// 3-digit button and 5-digit cells is 19 bytes (decision 0073), a
+/// background color reply with 4 hex digits per color 25.
+const MAX_PENDING: usize = 32;
 
 const PASTE_END: &[u8] = b"\x1b[201~";
 
@@ -73,6 +76,11 @@ pub enum Key {
         column: u16,
         row: u16,
     },
+    /// The terminal's background color, as it answered Crystal's query
+    /// (decision 0079): light or dark. Not a key the user pressed.
+    Theme {
+        light: bool,
+    },
 }
 
 /// What a mouse report says. Only the left button and the wheel are
@@ -98,6 +106,7 @@ impl std::fmt::Debug for Key {
             Self::Paste { .. } => f.write_str("Paste(..)"),
             Self::Ctrl(c) => write!(f, "Ctrl({c})"),
             Self::Mouse { event, .. } => write!(f, "Mouse({event:?})"),
+            Self::Theme { light } => write!(f, "Theme(light: {light})"),
             other => f.write_str(match other {
                 Self::Enter => "Enter",
                 Self::Tab => "Tab",
@@ -151,6 +160,8 @@ pub struct Decoder {
     /// Inside a CSI sequence longer than `MAX_PENDING`: its bytes are
     /// skipped up to its final byte, so no part of it becomes text.
     skipping: bool,
+    /// The same for an OSC string: skipped up to its BEL or ESC.
+    skipping_osc: bool,
 }
 
 impl Default for Decoder {
@@ -166,6 +177,7 @@ impl Decoder {
             paste: None,
             window: None,
             skipping: false,
+            skipping_osc: false,
         }
     }
 
@@ -210,7 +222,20 @@ impl Decoder {
                 // Nothing this long is a key: drop it, and the rest of it
                 // when it is a CSI sequence.
                 self.skipping = self.pending.starts_with(b"\x1b[");
+                self.skipping_osc = self.pending.starts_with(b"\x1b]");
                 self.clear_pending();
+            }
+            if self.skipping_osc {
+                // Up to its end: BEL ends it, an ESC (of `ESC \` or the
+                // next sequence) is read as usual.
+                match byte {
+                    0x07 => {
+                        self.skipping_osc = false;
+                        continue;
+                    }
+                    0x1b => self.skipping_osc = false,
+                    _ => continue,
+                }
             }
             if self.skipping {
                 // ECMA-48: parameter and intermediate bytes go on, a final
@@ -245,9 +270,18 @@ impl Decoder {
                     let restart = byte == 0x1b
                         && self.pending.len() > 1
                         && self.pending.as_slice() != b"\x1b\x1b";
+                    // An OSC string broken off by the next sequence's
+                    // `ESC x`: that sequence goes on (`ESC ] 1 ESC [ A`
+                    // is Up).
+                    let osc_restart = self.pending.starts_with(b"\x1b]")
+                        && byte != b'\\'
+                        && self.pending.len() > 3
+                        && self.pending[self.pending.len() - 2] == 0x1b;
                     self.clear_pending();
                     if restart {
                         self.pending.push(byte);
+                    } else if osc_restart {
+                        self.pending.extend_from_slice(&[0x1b, byte]);
                     }
                 }
             }
@@ -257,6 +291,14 @@ impl Decoder {
         if whole && self.pending.as_slice() == b"\x1b" {
             out.push(Key::Esc);
             self.clear_pending();
+        }
+        // So is an OSC reply: one unfinished at the end of a whole read is
+        // Alt+] (`ESC ]`) or broken, and the keys after it stay keys.
+        if whole && self.pending.starts_with(b"\x1b]") {
+            self.clear_pending();
+        }
+        if whole {
+            self.skipping_osc = false;
         }
     }
 
@@ -339,6 +381,7 @@ fn decode(bytes: &[u8]) -> Decoded {
         [0x1b, b'[' | b'O'] => Decoded::More,
         [0x1b, b'O', last] => simple(*last),
         [0x1b, b'[', rest @ ..] => csi(rest),
+        [0x1b, b']', rest @ ..] => osc(rest),
         // Alt and a key: not used; dropped.
         [0x1b, _] => Decoded::Drop,
         [first, ..] if *first < 0x20 => Decoded::Drop,
@@ -408,6 +451,51 @@ fn csi(rest: &[u8]) -> Decoded {
         (_, b'A' | b'B' | b'C' | b'D' | b'H' | b'F') => simple(last),
         _ => Decoded::Drop,
     }
+}
+
+/// After `ESC ]`: an OSC string, ended by BEL or ST (`ESC \\`). Only the
+/// answer to the background color query is kept (decision 0079):
+/// `11;rgb:R/G/B`, each 1 to 4 hex digits, as `Theme`, light when its
+/// luminance is over half. Anything else, or a control byte inside, drops
+/// it.
+fn osc(rest: &[u8]) -> Decoded {
+    let body = match rest {
+        [body @ .., 0x07] | [body @ .., 0x1b, b'\\'] => body,
+        [.., 0x1b] => return Decoded::More,
+        // An ESC starting the next sequence ends it.
+        [.., 0x1b, _] => return Decoded::Drop,
+        // Up to BEL or ST, a control byte inside too (checked below), so
+        // no part of the string is typed.
+        _ => return Decoded::More,
+    };
+    if body.iter().any(|&b| b < 0x20 || b == 0x7f) {
+        return Decoded::Drop;
+    }
+    let Some(rgb) = body.strip_prefix(b"11;rgb:") else {
+        return Decoded::Drop;
+    };
+    let mut parts = rgb.split(|&b| b == b'/').map(channel);
+    let (Some(Some(r)), Some(Some(g)), Some(Some(b)), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Decoded::Drop;
+    };
+    // Rec. 709 luminance, each channel scaled to 0..=65535.
+    let luminance = (2126 * r + 7152 * g + 722 * b) / 10_000;
+    Decoded::Key(Key::Theme {
+        light: luminance > 32_767,
+    })
+}
+
+/// One color channel of an OSC 11 reply: 1 to 4 hex digits, scaled to
+/// 0..=65535 (`f` and `ffff` are both full).
+fn channel(digits: &[u8]) -> Option<u32> {
+    if digits.is_empty() || digits.len() > 4 || !digits.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    let value = u32::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()?;
+    let max = (1u32 << (4 * digits.len())) - 1;
+    Some(value * 65_535 / max)
 }
 
 /// After `ESC [ <`: an SGR mouse report, `button ; column ; row` then
@@ -828,6 +916,46 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The background color reply, ended by ST or BEL, split anywhere:
+    /// `Theme`, light or dark by its luminance. Other OSC strings, broken
+    /// or too long ones, are dropped whole; the `a` after them is typed.
+    #[test]
+    fn background_replies_are_themes_and_other_osc_is_dropped() {
+        let replies: [(&[u8], bool); 5] = [
+            (b"\x1b]11;rgb:ffff/ffff/ffff\x1b\\", true),
+            (b"\x1b]11;rgb:fafa/fafa/fafa\x07", true),
+            (b"\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\", false),
+            (b"\x1b]11;rgb:f/f/f\x07", true),
+            // Bright blue is dark: luminance, not the brightest channel.
+            (b"\x1b]11;rgb:0000/0000/ffff\x1b\\", false),
+        ];
+        for (bytes, light) in replies {
+            let want = [Key::Theme { light }, Key::Char('a')];
+            assert_eq!(keys(&[bytes, b"a"]), want, "{bytes:?}");
+            for at in 1..bytes.len() {
+                let got = keys_in_full_reads(&[&bytes[..at], &bytes[at..], b"a"]);
+                assert_eq!(got, want, "{bytes:?} at {at}");
+            }
+        }
+        let long = format!("\x1b]11;rgb:{}\x1b\\", "f/".repeat(30));
+        let dropped: [&[u8]; 7] = [
+            b"\x1b]10;rgb:ffff/ffff/ffff\x1b\\",
+            b"\x1b]11;rgb:ffff/ffff\x07",
+            b"\x1b]11;rgb:fffff/0/0\x07",
+            b"\x1b]11;rgb:g/0/0\x07",
+            b"\x1b]11;rgba:f/f/f/f\x07",
+            b"\x1b]11;rgb:f/f/f\x01\x07",
+            long.as_bytes(),
+        ];
+        for bytes in dropped {
+            assert_eq!(keys(&[bytes, b"a"]), [Key::Char('a')], "{bytes:?}");
+        }
+        // Broken off by the next sequence: that one is still read.
+        assert_eq!(keys(&[b"\x1b]11;rgb:f\x1b[A"]), [Key::Up]);
+        // Alt+] alone, then typing: the keys are typed.
+        assert_eq!(keys(&[b"\x1b]", b"ab"]), [Key::Char('a'), Key::Char('b')]);
     }
 
     #[test]

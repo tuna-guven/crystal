@@ -177,7 +177,7 @@ impl Shell {
     pub fn key(&mut self, key: Key) -> Action {
         // The shell never turns mouse reports on; one still on its way
         // after the editor closed changes nothing (decision 0073).
-        if matches!(key, Key::Mouse { .. }) {
+        if matches!(key, Key::Mouse { .. } | Key::Theme { .. }) {
             return Action::Nothing;
         }
         let key = key.without_shift();
@@ -227,7 +227,7 @@ impl Shell {
             Key::Tab => self.complete(),
             Key::BackTab | Key::Esc | Key::Ctrl(_) => {}
             // Returned early above.
-            Key::Mouse { .. } => {}
+            Key::Mouse { .. } | Key::Theme { .. } => {}
             // Turned into plain keys by `without_shift` above.
             Key::ShiftLeft
             | Key::ShiftRight
