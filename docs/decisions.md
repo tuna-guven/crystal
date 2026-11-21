@@ -541,7 +541,7 @@ end (in the plain editor too). Drawn as written are only the elements the
 cursor is in or beside (an inline tag, inline code, a rule, a heading's
 closing `#`s, a code block's fences while the cursor is in the block,
 its code staying yellow on gray in its box), a line's leading markup while
-the cursor is in it; while there is a selection nothing is (a blue
+the cursor is in it; while there is a selection nothing is but those fences (a blue
 background under the styled text, as in Claude Code); a heading
 keeps its icon and color while the cursor is in its text, so typing in
 it stays in its style. What is not being edited works as in the

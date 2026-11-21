@@ -958,6 +958,30 @@ mod tests {
         assert_eq!(shown[3].chars().count(), 60, "at the right end");
     }
 
+    /// A drag in a code block keeps the rows it started on: the fences
+    /// shown by the press stay while the drag selects, so the text under
+    /// the mouse does not move (it flickered).
+    #[test]
+    fn a_drag_in_a_code_block_keeps_its_rows() {
+        let text = "a\n\n```\ncode\nmore\n```\n\nb";
+        let mut ed = Editor::new(text).unwrap();
+        let mut view = View::live();
+        let now = std::time::Instant::now();
+        drawn(&mut ed, &mut view, 30, 12);
+        let row = |grid: &Grid, word| rows(grid).iter().position(|r| r.contains(word)).unwrap();
+        let start = drawn(&mut ed, &mut view, 30, 12);
+        let y = u16::try_from(row(&start, "code")).unwrap();
+        let at = view.position_at(ed.text(), 3, y, false);
+        ed.mouse(MouseEvent::Press, at, now);
+        let pressed = rows(&drawn(&mut ed, &mut view, 30, 12));
+        let y = u16::try_from(pressed.iter().position(|r| r.contains("more")).unwrap()).unwrap();
+        for _ in 0..3 {
+            let at = view.position_at(ed.text(), 4, y, true);
+            ed.mouse(MouseEvent::Drag, at, now);
+            assert_eq!(rows(&drawn(&mut ed, &mut view, 30, 12)), pressed);
+        }
+    }
+
     #[test]
     fn shows_the_selection_the_cursor_at_a_line_end_and_unsaved_changes() {
         let mut ed = Editor::new("ab\ncd").unwrap();

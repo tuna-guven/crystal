@@ -276,15 +276,24 @@ pub const BORDER: u8 = 3;
 /// overlaps it (sorted, merged). Every other line's markup is hidden
 /// behind its prefix (the second list, sorted).
 fn reveal(parsed: &Parsed, editing: Editing) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
-    // A selection keeps the styled look (step S2): all markup hidden.
+    let cursor = editing.cursor;
+    // The cursor or the selection in a fenced code block shows its
+    // fences; its code stays styled, so it is typed in yellow on gray.
+    let fences = parsed
+        .fenced
+        .iter()
+        .filter(|(block, _)| (block.start..=block.end).contains(&cursor) || editing.selects(block))
+        .flat_map(|(_, fences)| fences.iter().filter(|f| !f.is_empty()).cloned());
+    // A selection keeps the styled look (step S2): all markup hidden but
+    // those fences, which the press showed; hiding them as the drag
+    // started moved the rows under the mouse, and the selection flickered.
     if !editing.selection.is_empty() {
         let lines = parsed.layout.lines.iter();
         let hidden = lines
             .map(|line| line.markup.clone())
             .filter(|m| !m.is_empty());
-        return (Vec::new(), hidden.collect());
+        return (merged(fences.collect()), hidden.collect());
     }
-    let cursor = editing.cursor;
     let elements = parsed
         .elements
         .iter()
@@ -293,13 +302,7 @@ fn reveal(parsed: &Parsed, editing: Editing) -> (Vec<Range<usize>>, Vec<Range<us
         .collect();
     let elements = merged(elements);
     let mut raw = elements.clone();
-    // The cursor or the selection in a fenced code block shows its
-    // fences; its code stays styled, so it is typed in yellow on gray.
-    for (block, fences) in &parsed.fenced {
-        if (block.start..=block.end).contains(&cursor) || editing.selects(block) {
-            raw.extend(fences.iter().filter(|f| !f.is_empty()).cloned());
-        }
-    }
+    raw.extend(fences);
     let mut hidden = Vec::new();
     for line in &parsed.layout.lines {
         let markup = &line.markup;
