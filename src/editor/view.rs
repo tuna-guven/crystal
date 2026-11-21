@@ -890,6 +890,34 @@ mod tests {
         }
     }
 
+    /// A selection keeps live mode's look (steps S1, S2): bold stays bold
+    /// and a code span keeps its color under the blue background, the
+    /// cursor's line stays styled; without the selection it is drawn as
+    /// written again.
+    #[test]
+    fn a_live_selection_keeps_the_styled_look() {
+        let mut clip = Clipboard::default();
+        let text = "x\n**bo** `co`\nla **st**";
+        let mut ed = Editor::new(text).unwrap();
+        let mut view = View::live();
+        let plain = drawn(&mut ed, &mut view, 30, 6);
+        assert_eq!(rows(&plain)[2..4], ["  bo co", "  la st"]);
+        let (bold, code) = (style_at(&plain, 2, 2), style_at(&plain, 5, 2));
+        assert!(bold.mods.contains(Mods::BOLD));
+        // From the start into the last line, the cursor on it.
+        ed.key(Key::ShiftDown, &mut clip);
+        ed.key(Key::ShiftDown, &mut clip);
+        ed.key(Key::ShiftRight, &mut clip);
+        let grid = drawn(&mut ed, &mut view, 30, 6);
+        assert_eq!(rows(&grid)[2..4], ["  bo co", "  la st"]);
+        assert_eq!(style_at(&grid, 2, 2), bold.bg(SELECTED_BG));
+        assert_eq!(style_at(&grid, 5, 2), code.bg(SELECTED_BG));
+        // The selection dropped, the cursor beside `**st**`: as written.
+        ed.key(Key::End, &mut clip);
+        let grid = drawn(&mut ed, &mut view, 30, 6);
+        assert_eq!(rows(&grid)[3], "  la **st**");
+    }
+
     #[test]
     fn shows_the_selection_the_cursor_at_a_line_end_and_unsaved_changes() {
         let mut ed = Editor::new("ab\ncd").unwrap();
@@ -1178,9 +1206,8 @@ mod tests {
         let grid = drawn(&mut ed, &mut View::live(), 40, 6);
         assert_eq!(rows(&grid)[3], "    **bold** and alias");
         assert_eq!(rows(&grid)[1], format!("  {icon}Title"));
-        // A selection from there into the heading's text: the bold text
-        // as written; the heading stays styled (its `# ` is not selected),
-        // the link the selection does not reach too.
+        // A selection from there into the heading's text: all styled,
+        // the cursor's line too (step S2).
         ed.key(Key::ShiftUp, &mut clip);
         let grid = drawn(&mut ed, &mut View::live(), 40, 6);
         assert_eq!(
@@ -1188,7 +1215,7 @@ mod tests {
             [
                 format!("  {icon}Title"),
                 String::new(),
-                "    **bold** and alias".into(),
+                "    bold and alias".into(),
                 "    last".into()
             ]
         );
@@ -2602,8 +2629,11 @@ mod tests {
                         "key {k} left the cursor at {cursor} on a pipe or padding"
                     );
                 }
+                // With a selection the look stays styled (step S2): its
+                // end may be on a hidden pipe.
                 let grid = drawn(&mut ed, &mut view, width, height);
-                prop_assert!(cursor_cell(&grid).is_some(), "key {k}: {:#?}", rows(&grid));
+                let drawn = cursor_cell(&grid).is_some() || ed.selection().is_some();
+                prop_assert!(drawn, "key {k}: {:#?}", rows(&grid));
             }
         }
     }

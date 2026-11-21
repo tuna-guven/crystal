@@ -6,9 +6,11 @@
 //! keeps by offset (`View::folds`), which `Look::new` checks and prunes.
 //!
 //! The rule all of it serves: the cursor is never hidden. Whatever the
-//! cursor is in or beside, or the selection overlaps, is drawn as written,
-//! so it can be seen and edited; only text away from the cursor is
-//! styled, folded, skipped or boxed. A boxed table is the one exception
+//! cursor is in or beside is drawn as written, so it can be seen and
+//! edited; only text away from the cursor is styled, folded, skipped or
+//! boxed. A selection is the exception: while there is one, nothing is
+//! drawn as written (step S2), as in Claude Code, so the cursor at its end
+//! may be on hidden markup. A boxed table is the one exception
 //! (step TB1): it stays boxed with the cursor in a cell's text, which the
 //! box draws, and is drawn as written with the cursor anywhere else in it. Each step of `Look::new` applies the
 //! rule to one kind of thing.
@@ -274,6 +276,14 @@ pub const BORDER: u8 = 3;
 /// overlaps it (sorted, merged). Every other line's markup is hidden
 /// behind its prefix (the second list, sorted).
 fn reveal(parsed: &Parsed, editing: Editing) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
+    // A selection keeps the styled look (step S2): all markup hidden.
+    if !editing.selection.is_empty() {
+        let lines = parsed.layout.lines.iter();
+        let hidden = lines
+            .map(|line| line.markup.clone())
+            .filter(|m| !m.is_empty());
+        return (Vec::new(), hidden.collect());
+    }
     let cursor = editing.cursor;
     let elements = parsed
         .elements

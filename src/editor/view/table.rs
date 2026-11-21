@@ -186,7 +186,8 @@ pub fn tables(
         } else {
             next
         };
-        let edited = editing.on_lines(start, end);
+        // A selection keeps it boxed wherever the cursor is (step S2).
+        let edited = editing.on_lines(start, end) && editing.selection.is_empty();
         // The line after the table, past skipped lines; none in a fold.
         let at = hiding.past_skipped(next);
         let after = hiding.open(at).then_some(at);
