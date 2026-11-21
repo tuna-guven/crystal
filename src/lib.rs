@@ -27,6 +27,7 @@ mod pager;
 mod passwd;
 mod rm;
 mod session;
+mod settings;
 mod shell;
 mod sys;
 mod term;

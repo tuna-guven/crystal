@@ -92,6 +92,14 @@ impl Rect {
     pub fn split_bottom(self, rows: u16) -> (Self, Self) {
         self.split_top(self.height.saturating_sub(rows))
     }
+
+    /// The middle `columns` columns, all rows; all of `self` when it is
+    /// not wider. An odd column left over goes to the right margin.
+    pub fn centered(self, columns: u16) -> Self {
+        let width = columns.min(self.width);
+        let left = (self.width - width) / 2;
+        Self::new(self.x + left, self.y, width, self.height)
+    }
 }
 
 #[cfg(test)]
@@ -125,6 +133,22 @@ mod tests {
     }
 
     #[test]
+    fn centered_keeps_equal_margins() {
+        // 200 wide, 105 kept: 95 left over, 47 left and 48 right.
+        let area = Rect::new(0, 1, 200, 10);
+        assert_eq!(area.centered(105), Rect::new(47, 1, 105, 10));
+        // An even leftover splits evenly, from any x.
+        assert_eq!(
+            Rect::new(5, 0, 120, 3).centered(100),
+            Rect::new(15, 0, 100, 3)
+        );
+        // Not wider than asked: unchanged.
+        assert_eq!(Rect::new(3, 0, 80, 3).centered(105), Rect::new(3, 0, 80, 3));
+        assert_eq!(area.centered(200), area);
+        assert_eq!(area.centered(0), Rect::new(100, 1, 0, 10));
+    }
+
+    #[test]
     fn new_clips_at_the_end_of_u16() {
         let r = Rect::new(u16::MAX - 1, u16::MAX, 10, 10);
         assert_eq!((r.right(), r.bottom()), (u16::MAX, u16::MAX));
@@ -143,6 +167,11 @@ mod tests {
             let (a, b) = area.split_bottom(n);
             prop_assert!(contains(area, a) && contains(area, b));
             prop_assert!(contains(area, area.inner(n)));
+            let mid = area.centered(n);
+            prop_assert!(contains(area, mid));
+            prop_assert_eq!(mid.width, n.min(area.width));
+            let (left, right) = (mid.x - area.x, area.right() - mid.right());
+            prop_assert!(right == left || right == left + 1);
             let other = Rect::new(n, m, w / 2, h / 3);
             let both = area.intersection(other);
             prop_assert!(contains(area, both) && contains(other, both));
