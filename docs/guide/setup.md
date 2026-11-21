@@ -212,7 +212,10 @@ and unlocks the vault into the Crystal shell ([decision 0033](../decisions.md#00
 terminal, it starts at the top, and the prompt follows the output down
 the screen ([decision 0049](../decisions.md#0049));
 `clear` or Ctrl+L brings it back to the top. Nothing you see there stays in
-the terminal's scrollback. The shell knows:
+the terminal's scrollback. Crystal asks the terminal for its background
+color and uses light code boxes and selections on a light theme
+([decision 0079](../decisions.md#0079)); after switching the theme, lock
+and unlock. The shell knows:
 
 | Command | Does |
 | --- | --- |

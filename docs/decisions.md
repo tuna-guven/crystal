@@ -249,9 +249,9 @@ its style), wiped on reset and drop, written only through
 `ui::frame` turns the difference of two grids into cursor moves and
 styles on the `/dev/tty` fd. 16 and 256 colors, bold, dim, italic,
 underline, reverse and crossed out; no blink, hidden text or RGB. Colors
-are the terminal's own, so they follow its theme; a fixed 256-color
-background (code gray, selection blue) carries a fixed text color, so it
-reads on light and dark themes alike. Three
+are the terminal's own, so they follow its theme; the few fixed 256
+colors (code, selection, the link list) come in a dark and a light set
+([0079](#0079)), each background with its own text color. Three
 small, exactly pinned crates instead: `unicode-width` (no `cjk` tables),
 `unicode-segmentation`, and `pulldown-cmark` without default features (no
 HTML writer; Crystal renders and sanitizes every span, [0037](#0037)).
@@ -1179,3 +1179,17 @@ not reserved: settings will live inside `vault.age`, encrypted and
 authenticated with the notes, so they add no plaintext file and no
 untrusted input. Until then a setting is kept in memory only, and every
 unlock starts from its default.
+
+## 0079 Light or dark colors from the terminal's answer {#0079}
+
+*2026-11-22.* Asked for usability, with no security benefit. Each
+session, after unlock, writes the background color query (OSC 11,
+`ESC ] 11 ; ? ESC \`) once and never waits: the answer is read with the
+keys, and only `ESC ] 11;rgb:R/G/B` (1 to 4 hex digits each, ended by
+BEL or ST) is kept, as light when its luminance is over half; every
+other OSC string is dropped whole, never typed, and the answer is not
+activity for auto-lock. On a light background `ui::frame` writes the
+fixed colors light (gray 254, gold 130, selection 153 with black text, a
+darker quote bar); a terminal that never answers keeps the dark set. A
+theme changed during a session shows after the next unlock. No setting
+and no new syscall: it is a write and a read on the `/dev/tty` fd.
