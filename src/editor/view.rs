@@ -89,6 +89,19 @@ const HINT: Style = Style::PLAIN.mods(Mods::DIM);
 /// The selection's background, as Claude Code's: a dark blue under each
 /// character's own color and look (256-color 24, `#005f87`).
 const SELECTED_BG: Color = Color::Indexed(24);
+/// Text in the terminal's own color turns white (231) on the blue, so a
+/// light theme's dark text stays readable; colored text keeps its color.
+const SELECTED_FG: Color = Color::Indexed(231);
+
+/// `style` selected: on the blue, in white if it had the terminal's color.
+fn selected(style: Style) -> Style {
+    let style = style.bg(SELECTED_BG);
+    if style.fg == Color::Default {
+        style.fg(SELECTED_FG)
+    } else {
+        style
+    }
+}
 const CURSOR: Style = Style::PLAIN.mods(Mods::REVERSED.union(Mods::UNDERLINED));
 /// The cursor just outside a selection (at its end after a drag, a double
 /// or a triple click): underlined only, so the cell after the selection
@@ -556,10 +569,13 @@ impl View {
                 let kept = cursor
                     .and_then(|(x, _)| Some((x, grid.cell(x, y)?.style())))
                     .filter(|(_, style)| style.mods.contains(Mods::REVERSED))
-                    .map(|(x, style)| (x, style.bg));
-                grid.set_bg(from, y, to - from, SELECTED_BG);
-                if let Some((x, bg)) = kept {
-                    grid.set_bg(x, y, 1, bg);
+                    .map(|(x, _)| x);
+                for x in from..to {
+                    if let Some(style) = grid.cell(x, y).map(|cell| cell.style())
+                        && kept != Some(x)
+                    {
+                        grid.set_style(x, y, 1, selected(style));
+                    }
                 }
             }
         }
@@ -762,7 +778,7 @@ fn drawn_style(editor: &Editor, live: &Look, at: usize) -> Style {
     match (at == editor.cursor(), selection.contains(&at)) {
         (true, false) if !selection.is_empty() => CURSOR_BESIDE,
         (true, _) => CURSOR,
-        (false, true) => live.at(at).1.bg(SELECTED_BG),
+        (false, true) => selected(live.at(at).1),
         (false, false) => live.at(at).1,
     }
 }
@@ -861,8 +877,8 @@ mod tests {
     use crate::ui::clipboard::Clipboard;
     use crate::ui::grid::{is_invisible, is_pictographic};
 
-    /// A selected cell in plain mode: the blue background alone.
-    const SELECTED: Style = Style::PLAIN.bg(SELECTED_BG);
+    /// A selected cell in plain mode: white on the blue.
+    const SELECTED: Style = Style::PLAIN.fg(SELECTED_FG).bg(SELECTED_BG);
     use proptest::prelude::*;
 
     pub(super) fn rows(grid: &Grid) -> Vec<String> {
@@ -1076,7 +1092,8 @@ mod tests {
         ed.key(Key::ShiftRight, &mut clip);
         let grid = drawn(&mut ed, &mut view, 30, 6);
         assert_eq!(rows(&grid)[2..4], ["  bo co", "  la st"]);
-        assert_eq!(style_at(&grid, 2, 2), bold.bg(SELECTED_BG));
+        // White on the blue, but code keeps its own color.
+        assert_eq!(style_at(&grid, 2, 2), bold.fg(SELECTED_FG).bg(SELECTED_BG));
         assert_eq!(style_at(&grid, 5, 2), code.bg(SELECTED_BG));
         // The selection dropped, the cursor beside `**st**`: as written.
         ed.key(Key::End, &mut clip);

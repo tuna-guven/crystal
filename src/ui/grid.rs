@@ -467,16 +467,6 @@ impl Grid {
         }
     }
 
-    /// Sets the background of `len` cells from (x, y), keeping their text,
-    /// color and look.
-    pub fn set_bg(&mut self, x: u16, y: u16, len: u16, bg: Color) {
-        for column in x..x.saturating_add(len).min(self.width) {
-            if let Some(i) = self.index(column, y) {
-                self.cells[i].style.bg = bg;
-            }
-        }
-    }
-
     /// Puts one shaped grapheme; for width 2, (x + 1, y) is inside the
     /// grid (checked by `put_str`). Blanks the other half of any wide
     /// grapheme it overwrites.
