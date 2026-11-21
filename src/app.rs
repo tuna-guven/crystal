@@ -31,7 +31,7 @@ use crate::session::{Change, SaveError, Session};
 use crate::settings::Settings;
 use crate::shell::keys::{Key, MouseEvent};
 use crate::shell::{self, ERROR_STYLE, Shell};
-use crate::term::{Event, Idle, Signals, TerminalGuard, WAKE_CHECK};
+use crate::term::{Event, Idle, Signals, THEME_REPORTS_ON, TerminalGuard, WAKE_CHECK};
 use crate::ui::clipboard::Clipboard;
 use crate::ui::grid::Style;
 use crate::ui::screen::{BACKGROUND_QUERY, Mouse, Screen};
@@ -264,10 +264,12 @@ fn run_loop(
     clipboard: &mut Clipboard,
 ) -> Result<Outcome, Box<dyn Error>> {
     let mut screen = Screen::new(terminal.size()?);
-    // The terminal's background color: its answer arrives as a `Theme`
-    // key; one that never answers keeps the colors for dark backgrounds
-    // (decision 0079).
+    // The terminal's background color, asked once, and its theme reports
+    // on (mode 2031), so a theme switched meanwhile shows at once: both
+    // arrive as `Theme` keys; a terminal that never answers keeps the
+    // colors for dark backgrounds (decision 0079).
     terminal.output().write_all(BACKGROUND_QUERY)?;
+    terminal.output().write_all(THEME_REPORTS_ON)?;
     let mut decoder = shell::keys::Decoder::new();
     let mut input = Zeroizing::new([0u8; 256]);
     let mut keys = Vec::new();

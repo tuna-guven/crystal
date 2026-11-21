@@ -9,8 +9,9 @@
 //! cannot run a command. Unknown sequences are dropped. Mouse reports
 //! (`ESC [ < b ; x ; y M`), which only the editor turns on, arrive as
 //! `Mouse` (decision 0073); inside a paste they are text. The terminal's
-//! answer to Crystal's background color query (OSC 11) arrives as `Theme`
-//! (decision 0079); any other OSC string is dropped whole.
+//! answer to Crystal's background color query (OSC 11), and its theme
+//! report (mode 2031), arrive as `Theme` (decision 0079); any other OSC
+//! string is dropped whole.
 //!
 //! Every buffer here holds typed or pasted text: zeroizing, fixed size.
 
@@ -423,6 +424,15 @@ fn csi(rest: &[u8]) -> Decoded {
         0x40..=0x7e => {}
         // A control byte or beyond ASCII: not a sequence.
         _ => return Decoded::Drop,
+    }
+    // The terminal's theme report (mode 2031, decision 0079): 1 is
+    // dark, 2 light. Any other `?` report is dropped.
+    if let [b'?', report @ ..] = body {
+        return match (report, last) {
+            (b"997;1", b'n') => Decoded::Key(Key::Theme { light: false }),
+            (b"997;2", b'n') => Decoded::Key(Key::Theme { light: true }),
+            _ => Decoded::Drop,
+        };
     }
     let (report, params) = match body {
         [b'<', params @ ..] => (true, params),
@@ -954,6 +964,22 @@ mod tests {
         }
         // Broken off by the next sequence: that one is still read.
         assert_eq!(keys(&[b"\x1b]11;rgb:f\x1b[A"]), [Key::Up]);
+        // The theme reports of mode 2031; other `?` reports are dropped.
+        let reports: [(&[u8], &[Key]); 4] = [
+            (
+                b"\x1b[?997;1na",
+                &[Key::Theme { light: false }, Key::Char('a')],
+            ),
+            (
+                b"\x1b[?997;2na",
+                &[Key::Theme { light: true }, Key::Char('a')],
+            ),
+            (b"\x1b[?997;3na", &[Key::Char('a')]),
+            (b"\x1b[?996na", &[Key::Char('a')]),
+        ];
+        for (bytes, want) in reports {
+            assert_eq!(keys(&[bytes]), want, "{bytes:?}");
+        }
         // Alt+] alone, then typing: the keys are typed.
         assert_eq!(keys(&[b"\x1b]", b"ab"]), [Key::Char('a'), Key::Char('b')]);
     }

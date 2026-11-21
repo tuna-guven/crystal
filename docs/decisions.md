@@ -1183,13 +1183,17 @@ unlock starts from its default.
 ## 0079 Light or dark colors from the terminal's answer {#0079}
 
 *2026-11-22.* Asked for usability, with no security benefit. Each
-session, after unlock, writes the background color query (OSC 11,
-`ESC ] 11 ; ? ESC \`) once and never waits: the answer is read with the
-keys, and only `ESC ] 11;rgb:R/G/B` (1 to 4 hex digits each, ended by
-BEL or ST) is kept, as light when its luminance is over half; every
-other OSC string is dropped whole, never typed, and the answer is not
-activity for auto-lock. On a light background `ui::frame` writes the
-fixed colors light (gray 254, gold 130, selection 153 with black text, a
-darker quote bar); a terminal that never answers keeps the dark set. A
-theme changed during a session shows after the next unlock. No setting
-and no new syscall: it is a write and a read on the `/dev/tty` fd.
+session, after unlock, writes the background color query (OSC 11, `ESC ]
+11 ; ? ESC \`) once and turns the terminal's theme reports on (mode
+2031, which VTE 0.84 sends): a theme switched meanwhile then shows at
+once, with no polling. Crystal never waits: the answers are read with
+the keys, and only `ESC ] 11;rgb:R/G/B` (1 to 4 hex digits each, ended
+by BEL or ST, light when its luminance is over half) and `ESC [ ? 997 ;
+1 n` (dark) or `; 2 n` (light) are kept; every other OSC string or `?`
+report is dropped whole, never typed, and none is activity for
+auto-lock. Every way out of the screen and every prompt turns the
+reports off, so none reaches the shell or a passphrase. On a light
+background `ui::frame` writes the fixed colors light (gray 254, gold
+130, selection 153 with black text, a darker quote bar); a terminal that
+never answers keeps the dark set. No setting and no new syscall: writes
+and reads on the `/dev/tty` fd.

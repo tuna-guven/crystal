@@ -35,14 +35,21 @@ pub const MOUSE_ON: &[u8] = b"\x1b[?1002h\x1b[?1006h";
 /// reports. Only the viewer's frames write it (`ui::screen`, decision
 /// 0076).
 pub const MOTION_ON: &[u8] = b"\x1b[?1003h\x1b[?1006h";
+/// Turns the terminal's theme reports on (mode 2031): it sends
+/// `ESC [ ? 997 ; 1 n` (dark) or `; 2 n` (light) when its theme changes
+/// (decision 0079). Written when a session starts; every way out of the
+/// screen and every prompt turns them off (`ESC [ ? 2031 l`).
+pub const THEME_REPORTS_ON: &[u8] = b"\x1b[?2031h";
 
 /// Close any link a broken-off frame left open (`ui::frame`), mouse
-/// reports off (`MOUSE_OFF`), turn bracketed paste off and show the
+/// reports and theme reports off (`MOUSE_OFF`, `ESC [ ? 2031 l`),
+/// turn bracketed paste off and show the
 /// cursor again (the shell turns one on and hides the other), clear the
 /// alternate screen while still on it, then leave it, so none of its
 /// content survives in terminals that keep it around.
 const LEAVE_SCREEN: &[u8] =
-    b"\x1b]8;;\x1b\\\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?2004l\x1b[?25h\x1b[2J\x1b[?1049l";
+    b"\x1b]8;;\x1b\\\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?2031l\x1b[?2004l\
+\x1b[?25h\x1b[2J\x1b[?1049l";
 
 /// The controlling terminal, opened directly. Redirected stdin or stdout can
 /// then neither feed input (a passphrase) nor capture output (the UI).
@@ -489,7 +496,8 @@ pub const MAX_PASSPHRASE: usize = 1024;
 /// a paste would arrive wrapped in `ESC [ 200 ~`, and ESC cancels
 /// (decision 0048). The shell's next full redraw turns both back.
 const CLEAR_SCREEN: &[u8] =
-    b"\x1b]8;;\x1b\\\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?2004l\x1b[?25h\x1b[2J\x1b[H";
+    b"\x1b]8;;\x1b\\\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?2031l\x1b[?2004l\
+\x1b[?25h\x1b[2J\x1b[H";
 
 const CTRL_C: u8 = 0x03;
 const BACKSPACE: u8 = 0x08;
@@ -946,11 +954,13 @@ mod tests {
     /// back cannot delay a lock (the monotonic clock still counts).
     /// Every way out of the screen (`LEAVE_SCREEN`, also after a panic
     /// or signal) and every prompt (`CLEAR_SCREEN`) turns mouse reports
-    /// off (decision 0073).
+    /// (decision 0073) and theme reports (decision 0079) off.
     #[test]
     fn leaving_and_prompts_turn_mouse_reports_off() {
         for bytes in [LEAVE_SCREEN, CLEAR_SCREEN] {
             assert!(bytes.windows(MOUSE_OFF.len()).any(|w| w == MOUSE_OFF));
+            let off = b"\x1b[?2031l";
+            assert!(bytes.windows(off.len()).any(|w| w == off));
         }
         // Every kind Crystal turns on: buttons (0073), every motion (0076)
         // and SGR.

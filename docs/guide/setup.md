@@ -214,8 +214,9 @@ the screen ([decision 0049](../decisions.md#0049));
 `clear` or Ctrl+L brings it back to the top. Nothing you see there stays in
 the terminal's scrollback. Crystal asks the terminal for its background
 color and uses light code boxes and selections on a light theme
-([decision 0079](../decisions.md#0079)); after switching the theme, lock
-and unlock. The shell knows:
+([decision 0079](../decisions.md#0079)); a theme switched while Crystal
+runs shows at once in terminals that report it (Ptyxis does), else after
+the next unlock. The shell knows:
 
 | Command | Does |
 | --- | --- |
