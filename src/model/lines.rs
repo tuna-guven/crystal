@@ -81,6 +81,22 @@ pub fn numbered(text: &str, number: u32) -> &str {
     line.strip_suffix('\r').unwrap_or(line)
 }
 
+/// Where the line numbered `number` of `text` starts; `None` if there is
+/// none.
+pub fn start(text: &str, number: u32) -> Option<usize> {
+    let index = usize::try_from(number).ok()?.checked_sub(1)?;
+    let mut at = 0;
+    text.split_inclusive('\n')
+        .map(|line| {
+            let start = at;
+            at += line.len();
+            (start, line)
+        })
+        .filter(|(_, line)| !is_blank(line))
+        .nth(index)
+        .map(|(start, _)| start)
+}
+
 /// Numbers the lines of one text, asked for in mostly increasing order:
 /// counts on from its last answer, from the start when asked for an
 /// earlier byte.
@@ -125,6 +141,17 @@ impl Counter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_numbered_line_starts_where_numbered_finds_it() {
+        let text = "\na\n\n  \nb c\r\nd";
+        for number in 1..=3 {
+            let at = start(text, number).unwrap();
+            assert!(text[at..].starts_with(numbered(text, number)), "{number}");
+        }
+        assert_eq!(start(text, 2), Some(7));
+        assert_eq!((start(text, 0), start(text, 4)), (None, None));
+    }
 
     #[test]
     fn blank_lines_are_spaces_and_tabs_only() {

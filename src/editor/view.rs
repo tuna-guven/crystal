@@ -123,6 +123,10 @@ pub enum Click {
     Editor,
 }
 
+/// Rows one step of the mouse wheel scrolls, as in the viewer (decision
+/// 0073); the cursor stays.
+const WHEEL_ROWS: usize = 3;
+
 /// Indents are slices of this.
 const SPACES: &str = "                                                                ";
 
@@ -155,6 +159,11 @@ pub struct View {
     /// The last press was the view's (a marker, a link): its drag and
     /// release are too.
     pressed: bool,
+    /// Where the next frame starts (`place`): a line's start and its row.
+    place: Option<(usize, usize)>,
+    /// Scrolled away from the cursor (the wheel, `place`): the cursor and
+    /// selection then. Frames keep `top` until they, or the text, change.
+    free: Option<(usize, Option<Range<usize>>)>,
 }
 
 impl View {
@@ -166,12 +175,22 @@ impl View {
         }
     }
 
-    /// The mouse in live mode (steps LF2, LF3), before the editor sees it:
-    /// a motion report over a section heading's row shows its marker; a
+    /// The mouse, before the editor sees it: in both modes the wheel
+    /// scrolls the screen, the cursor left where it is, even off screen
+    /// (not over the list of link suggestions). In live mode (steps LF2,
+    /// LF3), a motion report over a section heading's row shows its marker; a
     /// press in the gutter of that row folds or unfolds it; a press on a
     /// link not drawn as written is for the caller to follow. Anything
     /// else is the editor's.
     pub fn mouse(&mut self, editor: &Editor, event: MouseEvent, column: u16, row: u16) -> Click {
+        // The wheel scrolls the screen, never the cursor, in both modes;
+        // over the list of link suggestions it is the list's.
+        let wheel = matches!(event, MouseEvent::WheelUp | MouseEvent::WheelDown);
+        if wheel && self.suggestion_at(column, row).is_none() {
+            self.wheel(editor.text(), event == MouseEvent::WheelDown);
+            self.free = Some((editor.cursor(), editor.selection()));
+            return Click::Taken;
+        }
         if !self.live {
             return Click::Editor;
         }
@@ -263,8 +282,17 @@ impl View {
         editor.set_page(rows);
         // Taken every frame, live or not, so they never pile up; the
         // folds move with them.
+        let mut edited = false;
         for change in editor.take_changes() {
             shift(&mut self.folds, change);
+            edited = true;
+        }
+        // Scrolled away: until the cursor, the selection or the text
+        // changes.
+        if let Some((cursor, selection)) = &self.free
+            && (edited || *cursor != editor.cursor() || *selection != editor.selection())
+        {
+            self.free = None;
         }
         self.cursor = None;
         self.list = None;
@@ -324,6 +352,14 @@ impl View {
             let selection = editor.selection().unwrap_or(cursor..cursor);
             let parsed = live::parse(text);
             self.look = Look::new(parsed, text, cursor, &selection, &mut self.folds, width);
+        }
+        // Back from the viewer (Ctrl+E): its screen, the cursor left where
+        // it is, on screen or not.
+        if let Some((at, row)) = self.place.take()
+            && text.is_char_boundary(at)
+        {
+            self.top = top_for(text, at, width, row + 1, &self.look);
+            self.free = Some((editor.cursor(), editor.selection()));
         }
         self.scroll(text, editor.cursor(), width, rows);
         // The numbers given before the first row shown.
@@ -467,6 +503,44 @@ impl View {
             .map(|above| -above)
     }
 
+    /// Shows the line starting at `at` on screen row `row` (from 0) in the
+    /// next frame: where the viewer was, back from it with Ctrl+E.
+    pub fn place(&mut self, at: usize, row: usize) {
+        self.place = Some((at, row));
+    }
+
+    /// One step of the wheel: `top` moves `WHEEL_ROWS` rows down (not
+    /// past the last screen) or up (not before the text's first row), as
+    /// the last frame laid the rows out; the cursor stays where it is.
+    fn wheel(&mut self, text: &str, down: bool) {
+        let Some(area) = self.area else { return };
+        if !text.is_char_boundary(self.top.line()) {
+            return;
+        }
+        let (width, height) = (usize::from(area.width - 1), usize::from(area.height));
+        let live = &self.look;
+        let shown = self::rows(text, self.top, width, live);
+        if down {
+            let starts: Vec<RowStart> = shown.take(height + WHEEL_ROWS).map(|(s, _)| s).collect();
+            let step = starts.len().saturating_sub(height).min(WHEEL_ROWS);
+            if let Some(&top) = starts.get(step) {
+                self.top = top;
+            }
+        } else {
+            // The first text row from the top, and the drawn rows (a
+            // table's border) before it.
+            let Some((drawn, anchor)) = shown
+                .take(height)
+                .enumerate()
+                .find(|(_, (_, row))| !row.drawn)
+                .map(|(k, (_, row))| (k, row.range.start))
+            else {
+                return;
+            };
+            self.top = top_for(text, anchor, width, drawn + WHEEL_ROWS + 1, live);
+        }
+    }
+
     /// Moves `top` so the cursor's row is on screen.
     fn scroll(&mut self, text: &str, cursor: usize, width: usize, rows: usize) {
         if !text.is_char_boundary(self.top.line()) {
@@ -479,6 +553,9 @@ impl View {
         self.top = row_start(text, self.top, width, live);
         if self.top == RowStart::text(0) {
             self.top = live.first_row(0);
+        }
+        if self.free.is_some() {
+            return;
         }
         // On screen, or above the text's last row: nothing to do. The
         // first row shown may be a wrapped table row's further row, which
@@ -996,7 +1073,14 @@ mod tests {
                     0 => MouseEvent::Press,
                     1 | 2 => MouseEvent::Drag,
                     3 => MouseEvent::Release,
-                    4 => MouseEvent::WheelDown,
+                    4 => {
+                        // The view's: it scrolls, the cursor stays.
+                        let before = (ed.cursor(), ed.selection());
+                        view.mouse(&ed, MouseEvent::WheelDown, x, y);
+                        drawn(&mut ed, &mut view, width, height);
+                        prop_assert_eq!((ed.cursor(), ed.selection()), before);
+                        continue;
+                    }
                     _ => {
                         // Typing between frames moves the text under them.
                         ed.key(Key::Char('日'), &mut clip);
@@ -1686,6 +1770,82 @@ mod tests {
         ed.jump_to(5);
         drawn(&mut ed, &mut view, 40, 4);
         assert_eq!(view.mouse(&ed, MouseEvent::Press, 5, 1), Click::Editor);
+    }
+
+    /// Back from the viewer (Ctrl+E): the placed line on its row, in plain
+    /// and live mode, the cursor left where it is, off screen or not.
+    #[test]
+    fn a_placed_screen_keeps_the_viewers_and_leaves_the_cursor() {
+        let text: String = (1..=40).map(|i| format!("line {i}\n")).collect();
+        let at = |n: usize| text.find(&format!("line {n}\n")).unwrap();
+        for live in [false, true] {
+            let mut ed = Editor::new(&text).unwrap();
+            let mut view = if live { View::live() } else { View::default() };
+            view.place(at(20), 2);
+            let shown = rows(&drawn(&mut ed, &mut view, 30, 8));
+            assert!(shown[3].ends_with("line 20"), "{live}: {shown:?}");
+            assert!(shown[1].ends_with("line 18"), "{live}: {shown:?}");
+            assert_eq!(ed.cursor(), 0, "{live}");
+        }
+    }
+
+    /// The wheel scrolls the screen 3 rows, not past the last screen nor
+    /// before the first row, the cursor left where it is; the screen keeps
+    /// still until the cursor or the text changes: a click puts the cursor
+    /// where it lands without a jump, a key brings the cursor back on
+    /// screen. Plain and live mode alike.
+    #[test]
+    fn the_wheel_scrolls_the_screen_not_the_cursor() {
+        let mut clip = Clipboard::default();
+        let text: String = (1..=12).map(|i| format!("line {i}\n")).collect();
+        for live in [false, true] {
+            let mut ed = Editor::new(&text).unwrap();
+            let mut view = if live { View::live() } else { View::default() };
+            // 6 rows of text, from row 1.
+            let top = |ed: &mut Editor, view: &mut View| rows(&drawn(ed, view, 30, 8))[1].clone();
+            assert!(top(&mut ed, &mut view).ends_with("line 1"), "{live}");
+            let wheel = |view: &mut View, ed: &Editor, down| {
+                let event = if down {
+                    MouseEvent::WheelDown
+                } else {
+                    MouseEvent::WheelUp
+                };
+                assert_eq!(view.mouse(ed, event, 10, 3), Click::Taken);
+            };
+            wheel(&mut view, &ed, true);
+            assert!(top(&mut ed, &mut view).ends_with("line 4"), "{live}");
+            assert_eq!(ed.cursor(), 0, "{live}");
+            // 13 rows (the last one empty): the last screen starts at 8.
+            for _ in 0..3 {
+                wheel(&mut view, &ed, true);
+            }
+            assert!(top(&mut ed, &mut view).ends_with("line 8"), "{live}");
+            wheel(&mut view, &ed, false);
+            assert!(top(&mut ed, &mut view).ends_with("line 5"), "{live}");
+            for _ in 0..3 {
+                wheel(&mut view, &ed, false);
+            }
+            assert!(top(&mut ed, &mut view).ends_with("line 1"), "{live}");
+            // Away again; a click lands where it is drawn, no jump.
+            wheel(&mut view, &ed, true);
+            top(&mut ed, &mut view);
+            let at = view.position_at(ed.text(), 20, 2, false);
+            ed.mouse(MouseEvent::Press, at, std::time::Instant::now());
+            // Right of the row's text: its end.
+            assert_eq!(
+                ed.cursor(),
+                text.find("line 5").unwrap() + "line 5".len(),
+                "{live}"
+            );
+            assert!(top(&mut ed, &mut view).ends_with("line 4"), "{live}");
+            // Away from the cursor, a key brings it back on screen.
+            wheel(&mut view, &ed, true);
+            wheel(&mut view, &ed, true);
+            assert!(top(&mut ed, &mut view).ends_with("line 8"), "{live}");
+            ed.key(Key::Up, &mut clip);
+            let shown = rows(&drawn(&mut ed, &mut view, 30, 8));
+            assert!(shown[1].ends_with("line 4"), "{live}: {shown:?}");
+        }
     }
 
     /// Rows as in the viewer (step LV1), but blank lines as written (step

@@ -152,6 +152,18 @@ impl Pager {
         }
     }
 
+    /// The first note line (from 1) that starts on a row shown, and that
+    /// row (from 0, below the title): where Ctrl+E puts the editor's
+    /// screen, so it shows what was being read (no jump). `None` before
+    /// the first frame or with no note line shown.
+    pub fn top_line(&self) -> Option<(u32, usize)> {
+        let page = self.page.as_ref()?;
+        self.drawn
+            .iter()
+            .enumerate()
+            .find_map(|(row, &index)| Some((page.number(index)?, row)))
+    }
+
     fn lines(&self) -> usize {
         self.page.as_ref().map_or(0, Page::line_count)
     }
@@ -744,6 +756,21 @@ mod tests {
         let end = rows(99, 3);
         assert_eq!(end.last().map(String::as_str), Some("para 30"));
         assert!(!end.contains(&"para 27".to_owned()));
+    }
+
+    /// What Ctrl+E keeps: the first note line starting on a row shown, and
+    /// that row, past a blank row at the top.
+    #[test]
+    fn the_top_line_is_the_first_line_shown() {
+        let n = sample();
+        let draft: String = (1..=30).map(|i| format!("para {i}\n\n")).collect();
+        let mut grid = Grid::new(40, 8);
+        let mut p = Pager::preview(0, 12, 0);
+        p.draw(&mut grid, &n, Some(&draft));
+        assert_eq!(p.top_line(), Some((12, 0)));
+        p.key(Key::Char('j'), &n);
+        p.draw(&mut grid, &n, Some(&draft));
+        assert_eq!(p.top_line(), Some((13, 1)));
     }
 
     /// Keys scroll the page, row by row or a screen at a time, never past

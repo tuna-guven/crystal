@@ -66,8 +66,6 @@ pub enum EditorAction {
     LinkBlock,
 }
 
-/// Lines one step of the mouse wheel moves the cursor (decision 0073).
-const WHEEL_LINES: usize = 3;
 /// Presses at the same place closer together than this make a double or
 /// triple click: GTK's default (decision 0073).
 const MULTI_CLICK: Duration = Duration::from_millis(400);
@@ -210,7 +208,8 @@ impl Editor {
     /// there and drops the selection; a drag after it selects from there;
     /// a second press at the same place within `MULTI_CLICK` selects the
     /// word there, a third the whole line with its line break, a fourth
-    /// starts over; the wheel moves the cursor `WHEEL_LINES` lines. Like a
+    /// starts over; the wheel never moves the cursor: it scrolls the view
+    /// (`View::mouse`), so it seldom comes here. Like a
     /// key, it ends a run of typing for undo, clears the notice and
     /// disarms Ctrl+Q; it closes the list of link suggestions.
     pub fn mouse(&mut self, event: MouseEvent, at: Option<usize>, now: Instant) {
@@ -227,14 +226,11 @@ impl Editor {
             .map(|at| at.min(self.text().len()))
             .filter(|&at| self.text().is_char_boundary(at))
             .map(|at| self.snap(at));
-        // A click or the wheel may take the cursor out of a table: padded
-        // then (step TP3).
-        let before = matches!(
-            event,
-            MouseEvent::Press | MouseEvent::WheelUp | MouseEvent::WheelDown
-        )
-        .then(|| self.table_here())
-        .flatten();
+        // A click may take the cursor out of a table: padded then (step
+        // TP3).
+        let before = (event == MouseEvent::Press)
+            .then(|| self.table_here())
+            .flatten();
         match (event, at) {
             (MouseEvent::Press, Some(at)) => {
                 let count = match self.last_press {
@@ -258,10 +254,11 @@ impl Editor {
                 }
             }
             (MouseEvent::Drag, Some(at)) if self.pressed => self.move_to(self.clicked(at), true),
-            (MouseEvent::WheelUp, _) => self.vertical(false, WHEEL_LINES, false),
-            (MouseEvent::WheelDown, _) => self.vertical(true, WHEEL_LINES, false),
             (MouseEvent::Press | MouseEvent::Release, _) => self.pressed = false,
-            (MouseEvent::Drag | MouseEvent::Move, _) => {}
+            (
+                MouseEvent::Drag | MouseEvent::Move | MouseEvent::WheelUp | MouseEvent::WheelDown,
+                _,
+            ) => {}
         }
         self.pad_left(before);
     }
@@ -581,10 +578,9 @@ mod tests {
         assert_eq!(selected(&ed), "wo\nth", "pressed outside the text");
         ed.mouse(MouseEvent::Press, Some(1), Instant::now());
         assert_eq!((ed.cursor(), ed.selection()), (1, None));
+        // The wheel scrolls the view, never the cursor.
         ed.mouse(MouseEvent::WheelDown, None, Instant::now());
-        assert_eq!(ed.cursor(), 15, "three lines down, same column");
-        ed.mouse(MouseEvent::WheelUp, None, Instant::now());
-        assert_eq!(ed.cursor(), 1);
+        assert_eq!((ed.cursor(), ed.selection()), (1, None));
         // Past the end, and inside a grapheme: snapped.
         let (mut accent, _) = editor("e\u{301}x");
         accent.mouse(MouseEvent::Press, Some(99), Instant::now());

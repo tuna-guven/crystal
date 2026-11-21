@@ -427,7 +427,11 @@ fn run_loop(
                             PagerAction::Stay => {}
                             PagerAction::Close => mode = Mode::Shell,
                             PagerAction::Edit(note) => {
+                                let top = pager.top_line();
                                 mode = edit(session.notes(), Target::Note(note), false, shell);
+                                if let Mode::Edit(e) = &mut mode {
+                                    keep_screen(e, top);
+                                }
                             }
                             PagerAction::Copy(note) => {
                                 clipboard.set(session.notes().note(note).body.as_str());
@@ -442,6 +446,7 @@ fn run_loop(
                         Mode::Edit(e) => {
                             if let Some(pager) = &mut e.preview {
                                 let action = pager.key(key, session.notes());
+                                let top = pager.top_line();
                                 match action {
                                     PagerAction::Stay => {}
                                     // Ctrl+E on a note a link led to: that
@@ -456,11 +461,18 @@ fn run_loop(
                                             let live = e.view.is_live();
                                             let target = Target::Note(note);
                                             mode = edit(session.notes(), target, live, shell);
+                                            if let Mode::Edit(e) = &mut mode {
+                                                keep_screen(e, top);
+                                            }
                                         }
                                     }
                                     // Ctrl+E on the note being edited, q or
-                                    // Esc: back to the editor.
-                                    PagerAction::Close | PagerAction::Edit(_) => e.preview = None,
+                                    // Esc: back to the editor, at what was
+                                    // being read.
+                                    PagerAction::Close | PagerAction::Edit(_) => {
+                                        e.preview = None;
+                                        keep_screen(e, top);
+                                    }
                                     // The text previewed is the editor's,
                                     // unsaved; a note reached by a link is
                                     // its saved one.
@@ -655,6 +667,17 @@ fn follow(
             }
             Some(mode)
         }
+    }
+}
+
+/// Back from the viewer: the editor's screen starts as the viewer's did,
+/// the note line `top` names on its row (`Pager::top_line`), instead of
+/// jumping to the cursor; the cursor stays where it is, on screen or not.
+fn keep_screen(e: &mut Editing, top: Option<(u32, usize)>) {
+    if let Some((line, row)) = top
+        && let Some(at) = lines::start(e.editor.text(), line)
+    {
+        e.view.place(at, row);
     }
 }
 

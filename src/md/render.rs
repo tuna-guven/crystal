@@ -264,9 +264,9 @@ impl Page {
     }
 
     /// The note line (from 1) that starts on line `index`, if one does:
-    /// `None` for a wrapped line, a blank and a table border. The tests'
-    /// view of the numbering; the pager copies by `note_line`.
-    #[cfg(test)]
+    /// `None` for a wrapped line, a blank and a table border. Where the
+    /// editor goes back to from the viewer (`Pager::top_line`); the pager
+    /// copies by `note_line`.
     pub fn number(&self, index: usize) -> Option<u32> {
         self.numbers
             .get(index)
