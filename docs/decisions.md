@@ -674,7 +674,8 @@ the grid and by the frame writer, which always closes an open link
 before the frame ends, a redraw or a prompt. The terminal opens the link;
 Crystal spawns nothing and sends nothing. At the user's request a
 clickable link's address is hidden, an accepted risk (A3): the text of a
-link from an untrusted note can name another site than its target. The
+link from an untrusted note can name another site than its target; a
+click on it shows the address on the bottom line. The
 editor's live mode ([0045](#0045)) marks the same links the same way,
 on a link not drawn as written: its target where the note writes it,
 only when the parser's decoded target is that same text and
@@ -1013,10 +1014,7 @@ Crystal on the monotonic clock, since reports carry no click count); in
 a live table, inside the cell the click lands in, as a single click: the
 word cut to the cell's text, or the cell's text, never a hidden pipe or
 the padding, which would draw the table as written; and
-the wheel scrolls the screen three rows, as in the viewer, and leaves
-the cursor where it is, even off screen: the screen keeps still until
-the cursor, the selection or the text changes (a key, a click), and
-going back from the viewer with Ctrl+E shows what it showed the same way. Any other button, a held modifier and a report
+the wheel scrolls the screen, not the cursor. Any other button, a held modifier and a report
 that does not parse are dropped; a report inside a bracketed paste is
 pasted text ([0047](#0047)). Reports carry a button and a cell, never
 note text, and no note text enters the sequences that turn the mode on
