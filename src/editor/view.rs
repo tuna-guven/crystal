@@ -76,7 +76,7 @@ use super::live;
 use super::suggest::Source;
 use crate::md::render::CODE;
 use crate::model::lines;
-use crate::pager::{GUTTER, MARKER, put_notice};
+use crate::pager::{GUTTER, MARKER, NOTICE, put_notice};
 use crate::shell::keys::MouseEvent;
 use crate::ui::grid::{Color, Grid, Mods, Style};
 use crate::ui::layout::Rect;
@@ -317,11 +317,30 @@ impl View {
             Some(Source::Headings(_)) => HEADING_HINTS,
             Some(Source::Blocks(_)) => BLOCK_HINTS,
         };
+        // A mouse selection's copy (step S3) at the right end; the notice
+        // or the keys left of it. Only the count is formatted.
+        let copied = editor.copied().map(|n| match n {
+            1 => "1 char copied to clipboard".to_owned(),
+            n => format!("{n} chars copied to clipboard"),
+        });
+        let right = copied
+            .as_deref()
+            .map_or(0, |c| u16::try_from(c.len()).unwrap_or(u16::MAX));
+        let left = Rect::new(
+            bottom.x,
+            bottom.y,
+            bottom.width.saturating_sub(right + 1),
+            1,
+        );
         match editor.notice() {
-            Some(notice) => put_notice(grid, bottom, notice, editor.web()),
+            Some(notice) => put_notice(grid, left, notice, editor.web()),
             None => {
-                grid.put_str(bottom.x, bottom.y, hints, HINT, bottom.width);
+                grid.put_str(left.x, left.y, hints, HINT, left.width);
             }
+        }
+        if let Some(copied) = &copied {
+            let x = bottom.right().saturating_sub(right).max(bottom.x);
+            grid.put_str(x, bottom.y, copied, NOTICE, bottom.right() - x);
         }
         if rows == 0 || body.width < 2 {
             self.area = None;
@@ -916,6 +935,27 @@ mod tests {
         ed.key(Key::End, &mut clip);
         let grid = drawn(&mut ed, &mut view, 30, 6);
         assert_eq!(rows(&grid)[3], "  la **st**");
+    }
+
+    /// A mouse selection's copy is counted at the bottom line's right end
+    /// (step S3), the keys cut left of it.
+    #[test]
+    fn the_copied_count_is_at_the_bottom_right() {
+        let mut ed = Editor::new("one two").unwrap();
+        let mut clip = Clipboard::default();
+        let now = std::time::Instant::now();
+        ed.mouse(MouseEvent::Press, Some(0), now);
+        ed.mouse(MouseEvent::Drag, Some(3), now);
+        ed.mouse(MouseEvent::Release, Some(3), now);
+        ed.copy_released(&mut clip);
+        let shown = rows(&drawn(&mut ed, &mut View::default(), 60, 4));
+        assert!(
+            shown[3].ends_with(" 3 chars copied to clipboard"),
+            "{}",
+            shown[3]
+        );
+        assert!(shown[3].starts_with("Ctrl+"), "{}", shown[3]);
+        assert_eq!(shown[3].chars().count(), 60, "at the right end");
     }
 
     #[test]

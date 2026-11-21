@@ -1015,7 +1015,8 @@ Crystal on the monotonic clock, since reports carry no click count); in
 a live table, inside the cell the click lands in, as a single click: the
 word cut to the cell's text, or the cell's text, never a hidden pipe or
 the padding, which would draw the table as written; and
-the wheel scrolls the screen, not the cursor. Any other button, a held modifier and a report
+the wheel scrolls the screen, not the cursor. A selection made by the
+mouse is copied into Crystal's clipboard on release, as written. Any other button, a held modifier and a report
 that does not parse are dropped; a report inside a bracketed paste is
 pasted text ([0047](#0047)). Reports carry a button and a cell, never
 note text, and no note text enters the sequences that turn the mode on

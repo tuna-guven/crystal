@@ -95,6 +95,9 @@ pub struct Editor {
     /// Ctrl+Q was pressed once with unsaved changes.
     quit_armed: bool,
     notice: Option<&'static str>,
+    /// Characters a mouse selection just copied (step S3), shown at the
+    /// bottom line's right end until the next key or mouse event.
+    copied: Option<usize>,
     /// The address of the web link last clicked, shown with `WEB_LINK`.
     web: Option<Zeroizing<String>>,
     page: usize,
@@ -138,6 +141,7 @@ impl Editor {
             dirty: false,
             quit_armed: false,
             notice: None,
+            copied: None,
             web: None,
             page: DEFAULT_PAGE,
             pressed: false,
@@ -187,6 +191,26 @@ impl Editor {
         self.notice
     }
 
+    /// Characters the last mouse selection copied (`copy_released`).
+    pub fn copied(&self) -> Option<usize> {
+        self.copied
+    }
+
+    /// After a mouse release (step S3): a selection the editor's own press
+    /// made (a drag, a double or triple click) goes into Crystal's
+    /// clipboard as the note's text, replacing what it held; `copied`
+    /// says how many characters.
+    pub fn copy_released(&mut self, clipboard: &mut Clipboard) {
+        if self.last_press.is_none() {
+            return;
+        }
+        if let Some(range) = self.selection() {
+            let text = &self.text()[range];
+            clipboard.set(text);
+            self.copied = Some(text.chars().count());
+        }
+    }
+
     /// The address of the web link last clicked (`tell_web`).
     pub fn web(&self) -> Option<&str> {
         self.web.as_deref().map(String::as_str)
@@ -219,6 +243,7 @@ impl Editor {
         }
         self.close_list();
         self.notice = None;
+        self.copied = None;
         self.quit_armed = false;
         self.buffer.commit();
         // The view gives char boundaries; anything else is ignored.
@@ -254,7 +279,13 @@ impl Editor {
                 }
             }
             (MouseEvent::Drag, Some(at)) if self.pressed => self.move_to(self.clicked(at), true),
-            (MouseEvent::Press | MouseEvent::Release, _) => self.pressed = false,
+            // A press off the text is no press of the editor's: its
+            // release copies nothing (step S3).
+            (MouseEvent::Press, None) => {
+                self.pressed = false;
+                self.last_press = None;
+            }
+            (MouseEvent::Release, _) => self.pressed = false,
             (
                 MouseEvent::Drag | MouseEvent::Move | MouseEvent::WheelUp | MouseEvent::WheelDown,
                 _,
@@ -291,6 +322,7 @@ impl Editor {
         // A key between two presses: no double click.
         self.last_press = None;
         self.notice = None;
+        self.copied = None;
         let quit_armed = std::mem::take(&mut self.quit_armed);
         // Tab and Shift+Tab in a live table go from cell to cell (step
         // TB4): a move, which ends a run of typing; elsewhere Tab types.
@@ -599,6 +631,46 @@ mod tests {
             ed.key(Key::Ctrl('q'), &mut clip),
             EditorAction::SaveAndClose
         );
+    }
+
+    /// A mouse release copies (step S3): after a drag or a double click,
+    /// the selected text, as written, into Crystal's clipboard with its
+    /// count; never after a plain click, a Shift+arrow selection or a
+    /// press off the text; the next key or mouse event drops the count.
+    #[test]
+    fn a_mouse_selection_is_copied_on_release() {
+        let (mut ed, mut clip) = editor("**bé** two\nthree");
+        let now = Instant::now();
+        let release = |ed: &mut Editor, clip: &mut Clipboard, at| {
+            ed.mouse(MouseEvent::Release, at, now);
+            ed.copy_released(clip);
+        };
+        // A plain click: nothing.
+        ed.mouse(MouseEvent::Press, Some(1), now);
+        release(&mut ed, &mut clip, Some(1));
+        assert_eq!((clip.get(), ed.copied()), (None, None));
+        // A drag: the source, markup included.
+        ed.mouse(MouseEvent::Press, Some(1), now + MULTI_CLICK);
+        ed.mouse(MouseEvent::Drag, Some(9), now + MULTI_CLICK);
+        release(&mut ed, &mut clip, Some(9));
+        assert_eq!((clip.get(), ed.copied()), (Some("*bé** t"), Some(7)));
+        ed.key(Key::Right, &mut clip);
+        assert_eq!(ed.copied(), None, "a key drops it");
+        // A double click: the word.
+        let later = now + MULTI_CLICK * 2;
+        ed.mouse(MouseEvent::Press, Some(13), later);
+        ed.mouse(MouseEvent::Release, Some(13), later);
+        ed.mouse(MouseEvent::Press, Some(13), later);
+        ed.mouse(MouseEvent::Release, Some(13), later);
+        ed.copy_released(&mut clip);
+        assert_eq!((clip.get(), ed.copied()), (Some("three"), Some(5)));
+        // Shift+arrows, then a press off the text: nothing copied.
+        clip.set("kept");
+        keys(&mut ed, &mut clip, [Key::Home, Key::ShiftRight]);
+        release(&mut ed, &mut clip, None);
+        ed.mouse(MouseEvent::Press, None, later);
+        release(&mut ed, &mut clip, None);
+        assert_eq!((clip.get(), ed.copied()), (Some("kept"), None));
     }
 
     /// Double and triple clicks (decision 0073): a second press at the

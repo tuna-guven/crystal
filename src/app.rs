@@ -523,7 +523,14 @@ fn run_loop(
                                 let at = e.view.position_at(e.editor.text(), column, row, clamp);
                                 let entry = e.view.suggestion_at(column, row);
                                 let now = std::time::Instant::now();
-                                e.editor.mouse_in(event, at, entry, now, session.notes())
+                                let action =
+                                    e.editor.mouse_in(event, at, entry, now, session.notes());
+                                // A drag or a double or triple click ends:
+                                // its text into Crystal's clipboard.
+                                if event == MouseEvent::Release {
+                                    e.editor.copy_released(clipboard);
+                                }
+                                action
                             } else {
                                 e.editor.key_in(key, clipboard, session.notes())
                             };
