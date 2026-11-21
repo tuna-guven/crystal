@@ -94,8 +94,10 @@ pub struct Parsed {
     /// Code: each code block and inline code span, without a final line
     /// break, in order. Drawn as written, it keeps the code style.
     pub code: Vec<Range<usize>>,
-    /// Each fenced code block and its fences (without line breaks): the
-    /// cursor in the block shows its fences, its code stays styled.
+    /// Each fenced code block, from its first line's start (a list
+    /// item's `- ` before the fence included), and its fences (without
+    /// line breaks): the cursor on the block's lines shows its fences,
+    /// its code stays styled.
     pub fenced: Vec<(Range<usize>, Vec<Range<usize>>)>,
 }
 
@@ -275,7 +277,10 @@ pub fn parse(text: &str, indent_sections: bool) -> Parsed {
                 if let (TagEnd::CodeBlock, Some((block, mut fences))) = (tag, fence.take()) {
                     let first = if fences.is_empty() { block } else { start };
                     fences.extend(out.element(first..range.end));
-                    fenced.push((block..range.end, fences));
+                    // From the line's start: a cursor on an item's `- `
+                    // is on the fence's line, hidden with it otherwise.
+                    let line = text[..block].rfind('\n').map_or(0, |i| i + 1);
+                    fenced.push((line..range.end, fences));
                 }
                 stack.pop();
             }
