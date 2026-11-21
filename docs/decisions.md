@@ -263,7 +263,8 @@ terminal's scrollback. The output (at most 10 000 entries) and the
 history (at most 200) live in zeroizing memory, wiped on quit and lock.
 Commands: `ls [FOLDER]`, `ls #TAG`, `tags`, `view`, `search`, `find`,
 `links` (broken links), `edit` (creating a missing note after asking),
-`mv` (rewriting links to the note), `rm` (asks for `y`; final), `help`, `clear`, `lock`, `quit`. A
+`mv` (rewriting links to the note), `rm` (asks for `y`; final), `set`
+(settings, in memory, [0078](#0078)), `help`, `clear`, `lock`, `quit`. A
 line splits on spaces, with double quotes and a backslash before a quote;
 no pipes, redirection, globbing, variables or substitution, and nothing
 ever runs outside Crystal. The input line is a fixed-size zeroizing
