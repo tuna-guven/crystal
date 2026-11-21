@@ -78,14 +78,16 @@ use crate::md::render::CODE;
 use crate::model::lines;
 use crate::pager::{GUTTER, MARKER, put_notice};
 use crate::shell::keys::MouseEvent;
-use crate::ui::grid::{Grid, Mods, Style};
+use crate::ui::grid::{Color, Grid, Mods, Style};
 use crate::ui::layout::Rect;
 use crate::ui::widgets::status_line;
 
 /// The title bar: the note's name in bold on the terminal's background.
 const TITLE: Style = Style::PLAIN.mods(Mods::BOLD);
 const HINT: Style = Style::PLAIN.mods(Mods::DIM);
-const SELECTED: Style = Style::PLAIN.mods(Mods::REVERSED);
+/// The selection's background, as Claude Code's: a dark blue under each
+/// character's own color and look (256-color 24, `#005f87`).
+const SELECTED_BG: Color = Color::Indexed(24);
 const CURSOR: Style = Style::PLAIN.mods(Mods::REVERSED.union(Mods::UNDERLINED));
 /// The cursor just outside a selection (at its end after a drag, a double
 /// or a triple click): underlined only, so the cell after the selection
@@ -605,7 +607,7 @@ fn drawn_style(editor: &Editor, live: &Look, at: usize) -> Style {
     match (at == editor.cursor(), selection.contains(&at)) {
         (true, false) if !selection.is_empty() => CURSOR_BESIDE,
         (true, _) => CURSOR,
-        (false, true) => SELECTED,
+        (false, true) => live.at(at).1.bg(SELECTED_BG),
         (false, false) => live.at(at).1,
     }
 }
@@ -670,7 +672,7 @@ fn draw_row(grid: &mut Grid, area: Rect, editor: &Editor, row: &Row, live: &Look
     // The line's end: the cursor there, or a selected line break.
     if row.ends_line {
         let style = style_at(row.range.end);
-        let shows_break = row.next.is_some() && style == SELECTED;
+        let shows_break = row.next.is_some() && style.bg == SELECTED_BG;
         if style == CURSOR || style == CURSOR_BESIDE || shows_break {
             // The column kept free on the right holds it, unless a single
             // grapheme wider than the row filled the row: then the last
@@ -678,7 +680,7 @@ fn draw_row(grid: &mut Grid, area: Rect, editor: &Editor, row: &Row, live: &Look
             let column = u16::try_from(column).unwrap_or(u16::MAX);
             let x = area.x + column.min(area.width - 1);
             grid.put_str(x, area.y, " ", style, 1);
-            if style != SELECTED {
+            if style.bg != SELECTED_BG {
                 cursor = Some(x);
             }
         }
@@ -691,7 +693,10 @@ mod tests {
     use super::*;
     use crate::shell::keys::{Key, MouseEvent};
     use crate::ui::clipboard::Clipboard;
-    use crate::ui::grid::{Color, is_invisible, is_pictographic};
+    use crate::ui::grid::{is_invisible, is_pictographic};
+
+    /// A selected cell in plain mode: the blue background alone.
+    const SELECTED: Style = Style::PLAIN.bg(SELECTED_BG);
     use proptest::prelude::*;
 
     pub(super) fn rows(grid: &Grid) -> Vec<String> {
@@ -2229,14 +2234,14 @@ mod tests {
         }
         // A click in the empty cell lands in it.
         assert_eq!(view.position_at(text, x + 5, y, false), Some(empty));
-        // A selection inside a cell: reversed there, still boxed.
+        // A selection inside a cell: blue there, still boxed.
         ed.jump_to(bb);
         ed.key(Key::ShiftRight, &mut clip);
         let grid = drawn(&mut ed, &mut view, 30, 10);
         assert_eq!(rows(&grid), boxed);
-        assert!(style_at(&grid, x, y).mods.contains(Mods::REVERSED));
+        assert!(style_at(&grid, x, y).bg == SELECTED_BG);
         // Reaching out of the table: still boxed, the cells it covers
-        // reversed.
+        // blue.
         ed.key(Key::ShiftDown, &mut clip);
         ed.key(Key::ShiftDown, &mut clip);
         ed.key(Key::ShiftDown, &mut clip);
@@ -2244,7 +2249,7 @@ mod tests {
         let grid = drawn(&mut ed, &mut view, 30, 10);
         assert_eq!(rows(&grid)[..6], boxed[..6]);
         let (cx, cy) = find(&grid, "│ c │").unwrap();
-        assert!(style_at(&grid, cx + 2, cy).mods.contains(Mods::REVERSED));
+        assert!(style_at(&grid, cx + 2, cy).bg == SELECTED_BG);
         // The cursor on a hidden pipe: as written.
         ed.jump_to(0);
         let grid = drawn(&mut ed, &mut view, 30, 10);
