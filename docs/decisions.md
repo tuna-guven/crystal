@@ -629,7 +629,9 @@ stored files decide.
 ## 0052 The viewer folds sections {#0052}
 
 *2026-11-14.* Headings get an icon and a color per level (`◉ ○ ● ✿ ◆ ◇`),
-with their sections indented. A heading's section folds up to the next
+with their sections indented, except in the readable column (`set`,
+[0078](#0078)): there every line starts at its left edge, so the text is
+centered. A heading's section folds up to the next
 peer (marked ` …`) or unfolds again; folds nest, a link or jump inside a
 fold opens it, and folds are never saved. n and N select links. How a
 section is folded, and how the viewer moves, is in [0076](#0076), which
