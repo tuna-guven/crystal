@@ -33,18 +33,30 @@ impl Default for Settings {
 
 impl Settings {
     /// The part of `area` the text and its `gutter` (the columns left of
-    /// it) go in: its middle columns, the text at most the readable line
-    /// length; all of `area` when that is off.
-    pub fn readable_column(self, area: Rect, gutter: u16) -> Rect {
-        match self.readable {
-            Some(columns) => area.centered(columns.saturating_add(gutter)),
-            None => area,
-        }
+    /// it) go in: the text at most the readable line length; all of
+    /// `area` when that is off or `area` is not wider. Placed so the body
+    /// text, which starts `indent` columns in (the section indent most
+    /// lines have) and wraps at the column's right edge, is centered;
+    /// headings stand out left of it. The width never depends on
+    /// `indent`, so the text wraps the same wherever the column is.
+    pub fn readable_column(self, area: Rect, gutter: u16, indent: u16) -> Rect {
+        let Some(columns) = self.readable else {
+            return area;
+        };
+        let width = columns.saturating_add(gutter).min(area.width);
+        let before = gutter.saturating_add(indent).min(width);
+        let body = area.centered(width - before);
+        // Left of the body text: its gutter and indent, inside `area`.
+        let x = body.x.saturating_sub(before).max(area.x);
+        let x = x.min(area.right() - width);
+        Rect::new(x, area.y, width, area.height)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
 
     #[test]
@@ -53,20 +65,51 @@ mod tests {
         assert_eq!(s.readable, Some(105));
         let n = s.readable.unwrap_or(0);
         assert!((READABLE_MIN..=READABLE_MAX).contains(&n));
-        // 105 columns of text after a 2-column gutter, 49 left, 49 right.
-        assert_eq!(
-            s.readable_column(Rect::new(0, 1, 205, 20), 2),
-            Rect::new(49, 1, 107, 20)
-        );
-        // A narrower terminal keeps its full width.
+        // 105 columns of text after a 2-column gutter: the text from 51
+        // to 156, 51 columns blank on each side.
+        let wide = Rect::new(0, 1, 207, 20);
+        assert_eq!(s.readable_column(wide, 2, 0), Rect::new(49, 1, 107, 20));
+        // Body text 4 columns in (under `##` headings): 101 columns from
+        // 53 to 154, 53 blank on each side; the column moves 2 left and
+        // stays 107 wide.
+        assert_eq!(s.readable_column(wide, 2, 4), Rect::new(47, 1, 107, 20));
+        // A narrower terminal keeps its full width, whatever the indent.
         let narrow = Rect::new(0, 1, 90, 20);
-        assert_eq!(s.readable_column(narrow, 2), narrow);
+        assert_eq!(s.readable_column(narrow, 2, 0), narrow);
+        assert_eq!(s.readable_column(narrow, 2, 4), narrow);
+        // Barely wider: the column stays inside, at the left edge.
+        let tight = Rect::new(0, 1, 108, 20);
+        assert_eq!(s.readable_column(tight, 2, 12), Rect::new(0, 1, 107, 20));
+    }
+
+    proptest! {
+        /// The column stays inside the area, as wide as the text and the
+        /// gutter (or the area); unless it had to stop at the area's edge,
+        /// the body text's margins differ by at most one column.
+        #[test]
+        fn the_body_text_is_centered(
+            x in 0u16..50,
+            w in 0u16..400,
+            columns in READABLE_MIN..=READABLE_MAX,
+            gutter in 0u16..4,
+            indent in (0u16..7).prop_map(|level| 2 * level),
+        ) {
+            let area = Rect::new(x, 0, w, 5);
+            let s = Settings { readable: Some(columns) };
+            let c = s.readable_column(area, gutter, indent);
+            prop_assert!(c.x >= area.x && c.right() <= area.right());
+            prop_assert_eq!(c.width, (columns + gutter).min(area.width));
+            let left = c.x + gutter + indent - area.x;
+            let right = area.right() - c.right();
+            let stopped = c.x == area.x || c.right() == area.right();
+            prop_assert!(stopped || right == left || right == left + 1);
+        }
     }
 
     #[test]
     fn off_is_the_full_width() {
         let s = Settings { readable: None };
         let wide = Rect::new(0, 1, 300, 20);
-        assert_eq!(s.readable_column(wide, 2), wide);
+        assert_eq!(s.readable_column(wide, 2, 4), wide);
     }
 }

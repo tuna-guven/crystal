@@ -535,27 +535,31 @@ impl Pager {
         let area = grid.area();
         let (top, rest) = area.split_top(1);
         let (body, bottom) = rest.split_bottom(1);
-        let body = settings.readable_column(body, GUTTER);
+        // The column's width does not depend on the indent: the page is
+        // rendered for it, then placed by its body indent.
+        let column = settings.readable_column(body, GUTTER, 0).width;
         self.rows = usize::from(body.height).max(1);
         // What the mouse can point at: only what this frame draws.
         self.drawn.clear();
         self.clickable.clear();
         let previewing = self.preview == Some(self.note) && editor_text.is_some();
-        if self.page.is_none() || self.width != body.width {
+        if self.page.is_none() || self.width != column {
             let note = notes.note(self.note);
             let text = match editor_text {
                 Some(text) if previewing => text,
                 _ => note.body.as_str(),
             };
-            let width = body.width.saturating_sub(GUTTER);
+            let width = column.saturating_sub(GUTTER);
             self.page = Some(render(text, kind_of(note.title.as_str()), width));
-            self.width = body.width;
+            self.width = column;
             self.selected = None;
             // Sections do not depend on the width; a fold past the end
             // (a shorter preview) is dropped.
             let count = self.page.as_ref().map_or(0, |p| p.sections().len());
             self.folded.retain(|&i| i < count);
         }
+        let indent = self.page.as_ref().map_or(0, Page::body_indent);
+        let body = settings.readable_column(body, GUTTER, indent);
         if let (Some(jump), Some(page)) = (self.jump.take(), &self.page) {
             let line = match &jump {
                 Jump::Heading(h) => page.heading_line(h),
@@ -1177,12 +1181,13 @@ mod tests {
             note(2, "", "b", "B"),
         ]);
         let mut p = Pager::open(0);
-        // 140 columns: the column is 107 wide (2 + 105), 16 columns left
-        // of it, 17 right; the text starts at 18, the section's at 20.
+        // 140 columns: the column is 107 wide (2 + 105); its 105 columns
+        // of text are centered, from 17 (the gutter from 15), 18 columns
+        // right of them; the section's text starts at 19.
         let shown = rows(&mut p, &n, 140, 8);
         assert_eq!(shown[0], " home");
-        assert_eq!(shown[1], format!("{}◉ Top", " ".repeat(18)));
-        assert_eq!(shown[3], format!("{}See b here.", " ".repeat(20)));
+        assert_eq!(shown[1], format!("{}◉ Top", " ".repeat(17)));
+        assert_eq!(shown[3], format!("{}See b here.", " ".repeat(19)));
         assert!(shown[7].starts_with(HINTS.get(..10).unwrap_or(HINTS)));
         let long = "word ".repeat(40);
         let wide = notes(vec![note(1, "", "w", &long)]);
@@ -1194,15 +1199,15 @@ mod tests {
                 .all(|r| width(r) <= 105)
         );
         // The marker shows in the gutter left of the text.
-        p.key(at(MouseEvent::Move, 17, 1), &n);
+        p.key(at(MouseEvent::Move, 16, 1), &n);
         assert_eq!(
             rows(&mut p, &n, 140, 8)[1],
-            format!("{}v ◉ Top", " ".repeat(16))
+            format!("{}v ◉ Top", " ".repeat(15))
         );
         // Where `b` was at full width: nothing; on `b` in the column: followed.
         p.key(at(MouseEvent::Press, 8, 3), &n);
         assert_eq!(p.note, 0);
-        p.key(at(MouseEvent::Press, 24, 3), &n);
+        p.key(at(MouseEvent::Press, 23, 3), &n);
         assert_eq!(rows(&mut p, &n, 140, 8)[0], " b");
         // A resize to 60 columns renders the page for the full width.
         p.key(Key::Backspace, &n);

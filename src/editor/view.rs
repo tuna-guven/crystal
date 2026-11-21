@@ -315,11 +315,15 @@ impl View {
         self.list = None;
 
         let live = self.live && editor.text().len() <= LIVE_MAX;
-        // The viewer's column, so Ctrl+E does not move the text sideways.
-        let body = if live {
-            settings.readable_column(body, GUTTER)
-        } else {
-            body
+        // The viewer's column, placed by the same body indent, so Ctrl+E
+        // does not move the text sideways.
+        let parsed = live.then(|| live::parse(editor.text()));
+        let body = match &parsed {
+            Some(parsed) => {
+                let indent = parsed.layout.body_indent(editor.text());
+                settings.readable_column(body, GUTTER, indent)
+            }
+            None => body,
         };
         // `[+]` and `live` stay visible however long the name. Laid out as
         // the viewer's title (`pager.rs`): the name one column in, the
@@ -389,10 +393,9 @@ impl View {
         let width = usize::from(area.width - 1);
         self.area = Some(area);
         self.look = Look::default();
-        if live {
+        if let Some(parsed) = parsed {
             let cursor = editor.cursor();
             let selection = editor.selection().unwrap_or(cursor..cursor);
-            let parsed = live::parse(text);
             self.look = Look::new(parsed, text, cursor, &selection, &mut self.folds, width);
         }
         // Back from the viewer (Ctrl+E): its screen, the cursor left where
@@ -1111,17 +1114,17 @@ mod tests {
         let text = "intro\n\n# Top\n\nSee here.";
         let mut ed = Editor::new(text).unwrap();
         let mut view = View::live();
-        // 140 columns: the column from 16, the text from 18, the
-        // section's text from 20, as in the viewer.
+        // 140 columns: the column from 15, the text from 17, the
+        // section's text from 19, as in the viewer.
         let shown = rows(&drawn(&mut ed, &mut view, 140, 10));
         let at = |row: &str, word: &str| row.find(word);
         let row = |word| shown.iter().find(|r| r.contains(word)).unwrap().as_str();
-        assert_eq!(at(row("intro"), "intro"), Some(18));
-        assert_eq!(at(row("Top"), "◉ Top"), Some(18));
-        assert_eq!(at(row("See"), "See"), Some(20));
+        assert_eq!(at(row("intro"), "intro"), Some(17));
+        assert_eq!(at(row("Top"), "◉ Top"), Some(17));
+        assert_eq!(at(row("See"), "See"), Some(19));
         let y = u16::try_from(shown.iter().position(|r| r.contains("See")).unwrap()).unwrap();
-        // Column 22 is `See`'s second `e`; left of the text, its start.
-        assert_eq!(view.position_at(ed.text(), 22, y, false), Some(16));
+        // Column 21 is `See`'s second `e`; left of the text, its start.
+        assert_eq!(view.position_at(ed.text(), 21, y, false), Some(16));
         assert_eq!(view.position_at(ed.text(), 5, y, false), Some(14));
         // Long text wraps at the column, not the screen.
         let long = "word ".repeat(40);
@@ -1132,6 +1135,69 @@ mod tests {
         let mut ed = Editor::new(text).unwrap();
         let shown = rows(&drawn(&mut ed, &mut View::default(), 140, 10));
         assert_eq!(shown[1], "1 intro");
+    }
+
+    /// The body text is centered, not the column: in a note whose lines
+    /// sit mostly under `##` headings (4 columns in), the column moves
+    /// left so that text has equal margins; headings stand out left of
+    /// it. The viewer and live mode put it in the same columns.
+    #[test]
+    fn the_body_text_is_centered_in_both_modes() {
+        use crate::md::render::{Kind, render};
+        use crate::notes::tests::{note, notes};
+        use crate::pager::Pager;
+        let text = "# Title\n\n## A\n\none\n\ntwo\n\n## B\n\nthree\n\nfour";
+        assert_eq!(render(text, Kind::Markdown, 80).body_indent(), 4);
+        // 140 columns: the body text is 101 columns wide (105 less the
+        // indent), 19 blank columns left of it and 20 right; so it starts
+        // at 19, the `##` headings at 17, the `#` title at 15.
+        let col = |rows: &[String], word: &str| {
+            let row = rows.iter().find(|r| r.contains(word)).unwrap();
+            row.chars().position(|c| !c.is_whitespace())
+        };
+        let mut ed = Editor::new(text).unwrap();
+        // The cursor on the last line, so no markup shows as written.
+        ed.mouse(
+            MouseEvent::Press,
+            Some(text.len()),
+            std::time::Instant::now(),
+        );
+        let live = rows(&drawn(&mut ed, &mut View::live(), 140, 20));
+        let n = notes(vec![note(1, "", "n", text)]);
+        let mut grid = Grid::new(140, 20);
+        Pager::open(0).draw(&mut grid, &n, None, Settings::default());
+        let viewer = rows(&grid);
+        for shown in [&live, &viewer] {
+            assert_eq!(col(shown, "one"), Some(19));
+            assert_eq!(col(shown, "○ A"), Some(17));
+            assert_eq!(col(shown, "Title"), Some(15));
+        }
+    }
+
+    /// The viewer and live mode count the same lines with the same
+    /// indents, whatever the width: tables, code, quotes, lists and a
+    /// Setext heading included.
+    #[test]
+    fn body_indent_is_the_same_in_both_modes() {
+        use crate::md::render::{Kind, render};
+        let notes = [
+            "",
+            "plain\ntext",
+            "# A\n\nx\n\n## B\n\ny\n\nz",
+            "## B\n\n| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n\n# A\n\nx\n\ny",
+            "# A\n\n```\ncode\n\nmore\n```\n\n### C\n\n- one\n- two\n\n> q\n> r",
+            "Title\n=====\n\nx\n\n## B\n\ny\n\nz\n\n   \n\nw",
+            "x\n\ny\n\n# A\n\nz",
+            // The underline counted would tip it from 2 to 0.
+            "Title\n=====\n\nx\n\n## B\n\ny",
+        ];
+        for text in notes {
+            let live = live::parse(text).layout.body_indent(text);
+            for width in [20, 80, 300] {
+                let page = render(text, Kind::Markdown, width).body_indent();
+                assert_eq!(live, page, "width {width}: {text:?}");
+            }
+        }
     }
 
     /// A drag in a code block keeps the rows it started on: the fences

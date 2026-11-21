@@ -215,6 +215,33 @@ pub struct Page {
     /// for a line holding no note text, with `CONTINUES` set on a line
     /// that wraps on from the one above.
     numbers: Vec<u32>,
+    /// The section indent most of the note's lines have (`Indents`).
+    body_indent: u16,
+}
+
+/// Counts a note's lines by their section's indent (two columns per
+/// heading level), so the readable column can center the body text: the
+/// indent most lines have. Counted by note line, never by row, so the
+/// width does not change it; live mode counts the same way.
+#[derive(Default)]
+pub struct Indents([u32; 7]);
+
+impl Indents {
+    pub fn add(&mut self, indent: u16) {
+        let level = usize::from(indent / 2).min(6);
+        self.0[level] = self.0[level].saturating_add(1);
+    }
+
+    /// The indent most lines have; on a tie the smaller, 0 for none.
+    pub fn most(&self) -> u16 {
+        let mut best = 0;
+        for level in 1..self.0.len() {
+            if self.0[level] > self.0[best] {
+                best = level;
+            }
+        }
+        2 * best as u16
+    }
 }
 
 /// Marks a line number as continued from the line above. A note holds at
@@ -308,6 +335,11 @@ impl Page {
     }
 
     /// The sections, in page order.
+    /// The section indent most of the note's lines have, in columns.
+    pub fn body_indent(&self) -> u16 {
+        self.body_indent
+    }
+
     pub fn sections(&self) -> &[Section] {
         &self.sections
     }
@@ -416,6 +448,7 @@ pub fn render(text: &str, kind: Kind, width: u16) -> Page {
         blocks,
         mut sections,
         numbers,
+        indents,
         ..
     } = builder;
     // A section ends where the next heading of its level or higher starts.
@@ -437,6 +470,7 @@ pub fn render(text: &str, kind: Kind, width: u16) -> Page {
         blocks,
         sections,
         numbers,
+        body_indent: indents.most(),
     }
 }
 
@@ -493,6 +527,8 @@ struct Builder<'s> {
     /// Numbers the sanitized note's lines, which keep the note's line
     /// breaks.
     lines: lines::Counter,
+    /// Each numbered line's section indent, counted once.
+    indents: Indents,
 }
 
 /// A table's cells as runs (rows of cells), held until the table ends.
@@ -570,6 +606,7 @@ impl<'s> Builder<'s> {
             numbers: Vec::new(),
             last_number: 0,
             lines: lines::Counter::default(),
+            indents: Indents::default(),
         }
     }
 
@@ -1413,6 +1450,7 @@ impl<'s> Builder<'s> {
         let number = match at.and_then(|at| self.lines.number(self.source.as_str(), at)) {
             Some(line) if line > self.last_number => {
                 self.last_number = line;
+                self.indents.add(self.section_indent);
                 line
             }
             Some(line) if line == self.last_number => line | CONTINUES,

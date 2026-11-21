@@ -24,7 +24,8 @@ use std::ops::Range;
 
 use pulldown_cmark::{Alignment, Event, Tag, TagEnd};
 
-use crate::md::render::{CODE, QUOTE_BAR, heading_mark};
+use crate::md::render::{CODE, Indents, QUOTE_BAR, heading_mark};
+use crate::model::lines::is_blank;
 use crate::ui::grid::{Mods, Style, display_width};
 
 /// Containers deeper than this indent no more, as in the viewer.
@@ -95,6 +96,20 @@ impl Layout {
     pub fn prefix(&self, range: &Range<u32>) -> &[Piece] {
         let (start, end) = (range.start as usize, range.end as usize);
         self.pieces.get(start..end).unwrap_or(&[])
+    }
+
+    /// The section indent most of `text`'s lines have, counted as the
+    /// viewer counts (`Page::body_indent`): the lines it numbers, so not
+    /// blank lines, fences or a table's `|---|` line (`is_blank`), nor a
+    /// Setext heading's underline (`skip`).
+    pub fn body_indent(&self, text: &str) -> u16 {
+        let mut indents = Indents::default();
+        for (line, laid) in text.split('\n').zip(&self.lines) {
+            if !laid.skip && !is_blank(line) {
+                indents.add(laid.section);
+            }
+        }
+        indents.most()
     }
 }
 
