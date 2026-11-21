@@ -947,7 +947,12 @@ mod tests {
                 editor.key_in(Key::Char(c), &mut clipboard, session.notes());
             }
             assert!(editor.suggestions().is_some(), "the list is open");
-            view.draw(&mut grid, &mut editor, "plan");
+            view.draw(
+                &mut grid,
+                &mut editor,
+                "plan",
+                crate::settings::Settings::default(),
+            );
             view.draw_suggestions(&mut grid, &editor, session.notes());
             editor.key_in(Key::Enter, &mut clipboard, session.notes());
             // `[[#` scans the text's own headings (the canary is in its
@@ -956,7 +961,12 @@ mod tests {
                 editor.key_in(Key::Char(c), &mut clipboard, session.notes());
             }
             assert!(editor.suggestions().is_some(), "the heading list is open");
-            view.draw(&mut grid, &mut editor, "plan");
+            view.draw(
+                &mut grid,
+                &mut editor,
+                "plan",
+                crate::settings::Settings::default(),
+            );
             view.draw_suggestions(&mut grid, &editor, session.notes());
             editor.key_in(Key::Enter, &mut clipboard, session.notes());
             // `[[CANARY#^Text` lists the canary note's blocks (the editor
@@ -968,7 +978,12 @@ mod tests {
                 editor.key_in(Key::Char(c), &mut clipboard, session.notes());
             }
             assert!(editor.suggestions().is_some(), "the block list is open");
-            view.draw(&mut grid, &mut editor, "plan");
+            view.draw(
+                &mut grid,
+                &mut editor,
+                "plan",
+                crate::settings::Settings::default(),
+            );
             view.draw_suggestions(&mut grid, &editor, session.notes());
             let action = editor.key_in(Key::Enter, &mut clipboard, session.notes());
             assert_eq!(action, crate::editor::EditorAction::LinkBlock);
@@ -990,7 +1005,12 @@ mod tests {
             assert!(editor.link_block(&request), "the link is written");
             editor.key_in(Key::Ctrl('a'), &mut clipboard, session.notes());
             editor.key_in(Key::Ctrl('c'), &mut clipboard, session.notes());
-            view.draw(&mut grid, &mut editor, "plan");
+            view.draw(
+                &mut grid,
+                &mut editor,
+                "plan",
+                crate::settings::Settings::default(),
+            );
             assert!(
                 in_memory(&CANARY_MASKED).is_some(),
                 "the scan finds a live canary"

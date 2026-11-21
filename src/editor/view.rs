@@ -77,6 +77,7 @@ use super::suggest::Source;
 use crate::md::render::CODE;
 use crate::model::lines;
 use crate::pager::{GUTTER, MARKER, NOTICE, put_notice};
+use crate::settings::Settings;
 use crate::shell::keys::MouseEvent;
 use crate::ui::grid::{Color, Grid, Mods, Style};
 use crate::ui::layout::Rect;
@@ -287,8 +288,10 @@ impl View {
     }
 
     /// Draws `editor` on `grid`, with `name` on the top row, and tells the
-    /// editor how many rows a page is.
-    pub fn draw(&mut self, grid: &mut Grid, editor: &mut Editor, name: &str) {
+    /// editor how many rows a page is. Live mode puts the text in the
+    /// viewer's column (`settings`' readable line length); the plain
+    /// editor keeps the full width.
+    pub fn draw(&mut self, grid: &mut Grid, editor: &mut Editor, name: &str, settings: Settings) {
         let area = grid.area();
         let (title, rest) = area.split_top(1);
         let (body, bottom) = rest.split_bottom(1);
@@ -312,6 +315,12 @@ impl View {
         self.list = None;
 
         let live = self.live && editor.text().len() <= LIVE_MAX;
+        // The viewer's column, so Ctrl+E does not move the text sideways.
+        let body = if live {
+            settings.readable_column(body, GUTTER)
+        } else {
+            body
+        };
         // `[+]` and `live` stay visible however long the name. Laid out as
         // the viewer's title (`pager.rs`): the name one column in, the
         // marker ending one column before the edge, as `preview ` does.
@@ -886,7 +895,7 @@ mod tests {
 
     pub(super) fn drawn(ed: &mut Editor, view: &mut View, width: u16, height: u16) -> Grid {
         let mut grid = Grid::new(width, height);
-        view.draw(&mut grid, ed, "work/plan");
+        view.draw(&mut grid, ed, "work/plan", Settings::default());
         grid
     }
 
@@ -1091,6 +1100,38 @@ mod tests {
         );
         assert!(shown[3].starts_with("Ctrl+"), "{}", shown[3]);
         assert_eq!(shown[3].chars().count(), 60, "at the right end");
+    }
+
+    /// On a wide screen live mode uses the viewer's centered column (105
+    /// columns of text after the gutter), so Ctrl+E does not move the
+    /// text; a click lands on the character drawn under it. The plain
+    /// editor keeps the full width.
+    #[test]
+    fn live_mode_uses_the_readable_column() {
+        let text = "intro\n\n# Top\n\nSee here.";
+        let mut ed = Editor::new(text).unwrap();
+        let mut view = View::live();
+        // 140 columns: the column from 16, the text from 18, the
+        // section's text from 20, as in the viewer.
+        let shown = rows(&drawn(&mut ed, &mut view, 140, 10));
+        let at = |row: &str, word: &str| row.find(word);
+        let row = |word| shown.iter().find(|r| r.contains(word)).unwrap().as_str();
+        assert_eq!(at(row("intro"), "intro"), Some(18));
+        assert_eq!(at(row("Top"), "◉ Top"), Some(18));
+        assert_eq!(at(row("See"), "See"), Some(20));
+        let y = u16::try_from(shown.iter().position(|r| r.contains("See")).unwrap()).unwrap();
+        // Column 22 is `See`'s second `e`; left of the text, its start.
+        assert_eq!(view.position_at(ed.text(), 22, y, false), Some(16));
+        assert_eq!(view.position_at(ed.text(), 5, y, false), Some(14));
+        // Long text wraps at the column, not the screen.
+        let long = "word ".repeat(40);
+        let mut ed = Editor::new(&long).unwrap();
+        let shown = rows(&drawn(&mut ed, &mut View::live(), 140, 10));
+        assert!(shown[1..4].iter().all(|r| r.trim().chars().count() <= 105));
+        // The plain editor: numbers and text from the left edge.
+        let mut ed = Editor::new(text).unwrap();
+        let shown = rows(&drawn(&mut ed, &mut View::default(), 140, 10));
+        assert_eq!(shown[1], "1 intro");
     }
 
     /// A drag in a code block keeps the rows it started on: the fences

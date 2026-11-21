@@ -299,7 +299,7 @@ fn run_loop(
                             Target::Note(note) => notes.name(*note),
                             Target::New { name, .. } => name.as_str(),
                         });
-                        e.view.draw(grid, &mut e.editor, name);
+                        e.view.draw(grid, &mut e.editor, name, settings);
                         // The link suggestions over it, named from the
                         // session's notes (borrowed, never copied).
                         e.view.draw_suggestions(grid, &e.editor, notes);
