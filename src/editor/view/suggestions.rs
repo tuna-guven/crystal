@@ -15,6 +15,7 @@
 use super::View;
 use crate::editor::Editor;
 use crate::editor::suggest::ROWS;
+use crate::md::render::CODE_BG;
 use crate::notes::Notes;
 use crate::ui::grid::{Color, Grid, Mods, Style, display_width};
 use crate::ui::layout::Rect;
@@ -24,8 +25,9 @@ impl View {
     /// (see the module comment), its names from `notes`. Nothing when the
     /// list is closed, the cursor was not drawn, or there is no room.
     pub fn draw_suggestions(&mut self, grid: &mut Grid, editor: &Editor, notes: &Notes) {
-        /// The suggestion list's rows: the gray of code blocks in the viewer.
-        const LIST: Style = Style::PLAIN.bg(Color::Indexed(236));
+        /// The suggestion list's rows: the gray of code blocks in the viewer,
+        /// with fixed light text (252) so it reads on light themes too.
+        const LIST: Style = Style::PLAIN.fg(Color::Indexed(252)).bg(CODE_BG);
         const LIST_FOLDER: Style = LIST.mods(Mods::DIM);
         const LIST_HIGHLIGHT: Style = LIST.mods(Mods::REVERSED);
         const LIST_HIGHLIGHT_FOLDER: Style = LIST.mods(Mods::REVERSED.union(Mods::DIM));
@@ -177,7 +179,7 @@ mod tests {
 
     /// The cells of row `y` in the list's gray, as (first column, text).
     fn gray_run(grid: &Grid, y: u16) -> Option<(u16, String)> {
-        let gray = |x: u16| grid.cell(x, y).unwrap().style().bg == Color::Indexed(236);
+        let gray = |x: u16| grid.cell(x, y).unwrap().style().bg == CODE_BG;
         let first = (0..grid.width()).find(|&x| gray(x))?;
         let text = (first..grid.width())
             .take_while(|&x| gray(x))
@@ -392,7 +394,7 @@ mod tests {
                     let cell = grid.cell(x, y).unwrap();
                     prop_assert!(!cell.symbol().chars().any(char::is_control));
                     prop_assert!(!cell.symbol().chars().any(crate::ui::grid::is_forbidden));
-                    let gray = cell.style().bg == Color::Indexed(236);
+                    let gray = cell.style().bg == CODE_BG;
                     // The mouse finds an entry exactly where one is drawn,
                     // and the highlighted entry is the reversed row.
                     let entry = view.suggestion_at(x, y);

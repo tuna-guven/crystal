@@ -94,10 +94,11 @@ const SPACES: &str = "                ";
 
 const PLAIN: Style = Style::PLAIN;
 const DIM: Style = Style::PLAIN.mods(Mods::DIM);
-/// The background code stands out on: 256-color dark gray.
-const CODE_BG: Color = Color::Indexed(236);
-/// Inline code and the inside of a code block's box.
-pub const CODE: Style = Style::PLAIN.fg(Color::Yellow).bg(CODE_BG);
+/// The background code stands out on: 256-color dark gray. Fixed, so text
+/// on it gets a fixed color too and reads on light and dark themes alike.
+pub const CODE_BG: Color = Color::Indexed(236);
+/// Inline code and the inside of a code block's box: light gold (221).
+pub const CODE: Style = Style::PLAIN.fg(Color::Indexed(221)).bg(CODE_BG);
 pub const QUOTE_BAR: Style = Style::PLAIN.fg(Color::DarkGray);
 pub const LINK: Style = Style::PLAIN.fg(Color::Cyan).mods(Mods::UNDERLINED);
 
