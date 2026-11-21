@@ -25,7 +25,7 @@ use crate::md::blocks::{add_id, blocks};
 use crate::md::render::{Kind, kind_of, shown};
 use crate::model::{NoteText, lines};
 use crate::notes::Notes;
-use crate::pager::{Pager, PagerAction, WEB_LINK};
+use crate::pager::{Pager, PagerAction};
 use crate::session::{Change, SaveError, Session};
 use crate::shell::keys::{Key, MouseEvent};
 use crate::shell::{self, ERROR_STYLE, Shell};
@@ -621,7 +621,7 @@ fn follow(
     shell: &mut Shell,
 ) -> Option<Mode> {
     if web {
-        e.editor.tell(WEB_LINK);
+        e.editor.tell_web(target);
         return None;
     }
     // The text may have changed since the frame the click is on.

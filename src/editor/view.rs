@@ -76,16 +76,15 @@ use super::live;
 use super::suggest::Source;
 use crate::md::render::CODE;
 use crate::model::lines;
-use crate::pager::{GUTTER, MARKER};
+use crate::pager::{GUTTER, MARKER, put_notice};
 use crate::shell::keys::MouseEvent;
-use crate::ui::grid::{Color, Grid, Mods, Style};
+use crate::ui::grid::{Grid, Mods, Style};
 use crate::ui::layout::Rect;
 use crate::ui::widgets::status_line;
 
 /// The title bar: the note's name in bold on the terminal's background.
 const TITLE: Style = Style::PLAIN.mods(Mods::BOLD);
 const HINT: Style = Style::PLAIN.mods(Mods::DIM);
-const NOTICE: Style = Style::PLAIN.fg(Color::Yellow);
 const SELECTED: Style = Style::PLAIN.mods(Mods::REVERSED);
 const CURSOR: Style = Style::PLAIN.mods(Mods::REVERSED.union(Mods::UNDERLINED));
 /// The cursor just outside a selection (at its end after a drag, a double
@@ -289,9 +288,11 @@ impl View {
             Some(Source::Blocks(_)) => BLOCK_HINTS,
         };
         match editor.notice() {
-            Some(notice) => grid.put_str(bottom.x, bottom.y, notice, NOTICE, bottom.width),
-            None => grid.put_str(bottom.x, bottom.y, hints, HINT, bottom.width),
-        };
+            Some(notice) => put_notice(grid, bottom, notice, editor.web()),
+            None => {
+                grid.put_str(bottom.x, bottom.y, hints, HINT, bottom.width);
+            }
+        }
         if rows == 0 || body.width < 2 {
             self.area = None;
             return;
@@ -613,7 +614,7 @@ mod tests {
     use super::*;
     use crate::shell::keys::{Key, MouseEvent};
     use crate::ui::clipboard::Clipboard;
-    use crate::ui::grid::{is_invisible, is_pictographic};
+    use crate::ui::grid::{Color, is_invisible, is_pictographic};
     use proptest::prelude::*;
 
     pub(super) fn rows(grid: &Grid) -> Vec<String> {
@@ -1662,7 +1663,17 @@ mod tests {
         };
         assert_eq!(&text[target], "Note#Head");
         let site = view.mouse(&ed, MouseEvent::Press, 13, 1);
-        assert!(matches!(site, Click::Link { web: true, .. }), "{site:?}");
+        let Click::Link { target, web: true } = site else {
+            panic!("{site:?}");
+        };
+        // Told, the bottom line shows its address before the notice.
+        ed.tell_web(target);
+        let bottom = rows(&drawn(&mut ed, &mut view, 60, 4))[3].clone();
+        assert!(
+            bottom.starts_with("https://example.org  Web links"),
+            "{bottom}"
+        );
+        drawn(&mut ed, &mut view, 40, 4);
         // Its release is the view's too, so the editor keeps any notice.
         assert_eq!(view.mouse(&ed, MouseEvent::Release, 13, 1), Click::Taken);
         assert_eq!(view.mouse(&ed, MouseEvent::Release, 13, 1), Click::Editor);

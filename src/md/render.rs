@@ -164,8 +164,9 @@ pub struct Clickable {
 pub enum LinkTarget {
     /// A `[[link]]`: an index into the page's links.
     Note(usize),
-    /// A web link, opened by the terminal (Ctrl+click), never by Crystal.
-    Web,
+    /// A web link, opened by the terminal (Ctrl+click), never by Crystal:
+    /// an index into the page's addresses (`Page::url`).
+    Web(u32),
 }
 
 /// An Obsidian `[[link]]` on the page: its target as written (`name`,
@@ -254,6 +255,12 @@ impl Page {
             Text::Fixed(s) => s,
             Text::Rule => "",
         }
+    }
+
+    /// A clickable link's address (`LinkTarget::Web`), as drawn into the
+    /// terminal's escape sequence.
+    pub fn url(&self, index: u32) -> Option<&str> {
+        self.urls.get(index as usize).map(|url| self.text_of(url))
     }
 
     /// The note line (from 1) that starts on line `index`, if one does:
@@ -352,7 +359,7 @@ impl Page {
             }
             let target = match (run.link, run.url) {
                 (Some(link), _) => Some(LinkTarget::Note(link as usize)),
-                (None, Some(_)) => Some(LinkTarget::Web),
+                (None, Some(url)) => Some(LinkTarget::Web(url)),
                 (None, None) => None,
             };
             if let Some(target) = target.filter(|_| columns > 0) {

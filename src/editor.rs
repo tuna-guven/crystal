@@ -39,6 +39,7 @@ pub mod view;
 
 use std::ops::Range;
 use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
 
 use crate::shell::keys::{Key, MouseEvent};
 use crate::ui::clipboard::Clipboard;
@@ -96,6 +97,8 @@ pub struct Editor {
     /// Ctrl+Q was pressed once with unsaved changes.
     quit_armed: bool,
     notice: Option<&'static str>,
+    /// The address of the web link last clicked, shown with `WEB_LINK`.
+    web: Option<Zeroizing<String>>,
     page: usize,
     /// The left button went down on the text and is not released yet:
     /// only then does a drag select.
@@ -137,6 +140,7 @@ impl Editor {
             dirty: false,
             quit_armed: false,
             notice: None,
+            web: None,
             page: DEFAULT_PAGE,
             pressed: false,
             last_press: None,
@@ -183,6 +187,11 @@ impl Editor {
 
     pub fn notice(&self) -> Option<&'static str> {
         self.notice
+    }
+
+    /// The address of the web link last clicked (`tell_web`).
+    pub fn web(&self) -> Option<&str> {
+        self.web.as_deref().map(String::as_str)
     }
 
     /// Whether there are changes since opening or the last save.
@@ -260,6 +269,16 @@ impl Editor {
     /// Shows `notice` until the next key (the session's save results).
     pub fn tell(&mut self, notice: &'static str) {
         self.notice = Some(notice);
+    }
+
+    /// After a click on the web link at `target` in the text: shows its
+    /// address with `WEB_LINK` until the next key (decision 0054).
+    pub fn tell_web(&mut self, target: Range<usize>) {
+        self.web = self
+            .text()
+            .get(target)
+            .map(|url| Zeroizing::new(url.to_owned()));
+        self.notice = Some(crate::pager::WEB_LINK);
     }
 
     /// Rows the view shows, for PgUp and PgDn.

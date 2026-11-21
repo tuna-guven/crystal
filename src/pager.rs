@@ -48,8 +48,8 @@ pub const GUTTER: u16 = 2;
 /// unfolds it. Bold orange (256-color 208), to find at a glance
 /// (decision 0076). The editor's live mode draws the same.
 pub const MARKER: Style = Style::PLAIN.fg(Color::Indexed(208)).mods(Mods::BOLD);
-/// Shown on a click on a web link: the terminal opens it, never Crystal
-/// (decision 0076).
+/// Shown on a click on a web link, after its address: the terminal opens
+/// it, never Crystal (decisions 0054, 0076).
 pub const WEB_LINK: &str = "Web links open with Ctrl+click: the terminal opens them, not Crystal.";
 /// Rows one step of the mouse wheel scrolls (as in the editor, 0073).
 const WHEEL_ROWS: usize = 3;
@@ -111,6 +111,8 @@ pub struct Pager {
     jump: Option<Jump>,
     backlinks: Option<Backlinks>,
     notice: Option<&'static str>,
+    /// The address of the web link last clicked, shown with `WEB_LINK`.
+    web: Option<Zeroizing<String>>,
     /// The note whose text comes from the editor, not from the vault.
     preview: Option<usize>,
 }
@@ -133,6 +135,7 @@ impl Pager {
             jump: None,
             backlinks: None,
             notice: None,
+            web: None,
             preview: None,
         }
     }
@@ -227,6 +230,7 @@ impl Pager {
         }
         let key = key.without_shift();
         self.notice = None;
+        self.web = None;
         if let Some(list) = &mut self.backlinks {
             match key {
                 Key::Up | Key::Char('k') => list.selected = list.selected.saturating_sub(1),
@@ -442,6 +446,7 @@ impl Pager {
             MouseEvent::Move => self.hover = heading.map(|_| row),
             MouseEvent::Press => {
                 self.notice = None;
+                self.web = None;
                 let link = self
                     .clickable
                     .iter()
@@ -454,7 +459,11 @@ impl Pager {
                         self.selected = Some(link);
                         self.follow(notes);
                     }
-                    (Some(LinkTarget::Web), _) => self.notice = Some(WEB_LINK),
+                    (Some(LinkTarget::Web(url)), _) => {
+                        let url = self.page.as_ref().and_then(|p| p.url(url));
+                        self.web = url.map(|u| Zeroizing::new(u.to_owned()));
+                        self.notice = Some(WEB_LINK);
+                    }
                     (None, Some(i)) => self.toggle(i),
                     (None, None) => {}
                 }
@@ -586,10 +595,44 @@ impl Pager {
             }
         }
         match self.notice {
-            Some(notice) => grid.put_str(bottom.x, bottom.y, notice, NOTICE, bottom.width),
-            None => grid.put_str(bottom.x, bottom.y, HINTS, HINT, bottom.width),
-        };
+            Some(notice) => put_notice(
+                grid,
+                bottom,
+                notice,
+                self.web.as_deref().map(String::as_str),
+            ),
+            None => {
+                grid.put_str(bottom.x, bottom.y, HINTS, HINT, bottom.width);
+            }
+        }
     }
+}
+
+/// Draws `notice` on the bottom line; after a click on a web link
+/// (`WEB_LINK`), the link's address `web` before it, checked again, so a
+/// deceptive link text is seen (decision 0054). The editor's live mode
+/// draws its notices the same.
+pub fn put_notice(grid: &mut Grid, bottom: Rect, notice: &str, web: Option<&str>) {
+    let mut used = 0;
+    if notice == WEB_LINK
+        && let Some(url) = web.filter(|url| crate::md::link::clickable(url))
+    {
+        used = grid.put_str(
+            bottom.x,
+            bottom.y,
+            url,
+            NOTICE.mods(Mods::BOLD),
+            bottom.width,
+        );
+        used += grid.put_str(bottom.x + used, bottom.y, "  ", NOTICE, bottom.width - used);
+    }
+    grid.put_str(
+        bottom.x + used,
+        bottom.y,
+        notice,
+        NOTICE,
+        bottom.width - used,
+    );
 }
 
 #[cfg(test)]
@@ -1032,6 +1075,13 @@ mod tests {
         assert_eq!(p.note, 0, "beside the link");
         p.key(at(MouseEvent::Press, 11, 1), &n);
         assert_eq!((p.note, p.notice), (0, Some(WEB_LINK)));
+        // The bottom line shows the link's address before the notice.
+        let shown = rows(&mut p, &n, 60, 10);
+        assert!(
+            shown[9].starts_with("https://example.org  Web links"),
+            "{}",
+            shown[9]
+        );
         p.key(at(MouseEvent::Press, 6, 1), &n);
         assert_eq!(rows(&mut p, &n, 60, 10)[0], " b");
         p.key(Key::Backspace, &n);
