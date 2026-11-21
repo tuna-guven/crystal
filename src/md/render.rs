@@ -3,7 +3,8 @@
 //!
 //! - **Markdown** (every note but `.txt`): pulldown-cmark events, a small
 //!   subset drawn as text with styles: headings (an icon and color per
-//!   level, their sections indented, decision 0052), emphasis, strong,
+//!   level, their sections indented unless the readable column is on,
+//!   decision 0052), emphasis, strong,
 //!   strikethrough, inline code on a gray background, code blocks as a
 //!   gray block (padded to their widest line, long lines wrapped inside
 //!   it), lists (nested, numbered, task
@@ -216,33 +217,6 @@ pub struct Page {
     /// for a line holding no note text, with `CONTINUES` set on a line
     /// that wraps on from the one above.
     numbers: Vec<u32>,
-    /// The section indent most of the note's lines have (`Indents`).
-    body_indent: u16,
-}
-
-/// Counts a note's lines by their section's indent (two columns per
-/// heading level), so the readable column can center the body text: the
-/// indent most lines have. Counted by note line, never by row, so the
-/// width does not change it; live mode counts the same way.
-#[derive(Default)]
-pub struct Indents([u32; 7]);
-
-impl Indents {
-    pub fn add(&mut self, indent: u16) {
-        let level = usize::from(indent / 2).min(6);
-        self.0[level] = self.0[level].saturating_add(1);
-    }
-
-    /// The indent most lines have; on a tie the smaller, 0 for none.
-    pub fn most(&self) -> u16 {
-        let mut best = 0;
-        for level in 1..self.0.len() {
-            if self.0[level] > self.0[best] {
-                best = level;
-            }
-        }
-        2 * best as u16
-    }
 }
 
 /// Marks a line number as continued from the line above. A note holds at
@@ -336,11 +310,6 @@ impl Page {
     }
 
     /// The sections, in page order.
-    /// The section indent most of the note's lines have, in columns.
-    pub fn body_indent(&self) -> u16 {
-        self.body_indent
-    }
-
     pub fn sections(&self) -> &[Section] {
         &self.sections
     }
@@ -422,9 +391,12 @@ impl Page {
 /// (about 140 MB of line data, numbers included), within the 2 GiB
 /// memory budget. Accepted;
 /// laying out only the visible part is the fix if it ever matters.
-pub fn render(text: &str, kind: Kind, width: u16) -> Page {
+/// `indent_sections` indents each heading and its section two columns per
+/// level; off in the readable column, so all text starts at its left edge.
+pub fn render(text: &str, kind: Kind, width: u16, indent_sections: bool) -> Page {
     let source = sanitize(text);
     let mut builder = Builder::new(&source, width);
+    builder.indent_sections = indent_sections;
     match kind {
         Kind::Plain => {
             let all = 0..source.as_str().len();
@@ -449,7 +421,6 @@ pub fn render(text: &str, kind: Kind, width: u16) -> Page {
         blocks,
         mut sections,
         numbers,
-        indents,
         ..
     } = builder;
     // A section ends where the next heading of its level or higher starts.
@@ -471,7 +442,6 @@ pub fn render(text: &str, kind: Kind, width: u16) -> Page {
         blocks,
         sections,
         numbers,
-        body_indent: indents.most(),
     }
 }
 
@@ -516,8 +486,9 @@ struct Builder<'s> {
     /// width is known.
     table: Option<Table>,
     /// Columns every line is indented by for the section it is in, before
-    /// any quote or list prefix.
+    /// any quote or list prefix; always 0 without `indent_sections`.
     section_indent: u16,
+    indent_sections: bool,
     sections: Vec<Section>,
     /// The start of the parser event being read.
     at: usize,
@@ -528,8 +499,6 @@ struct Builder<'s> {
     /// Numbers the sanitized note's lines, which keep the note's line
     /// breaks.
     lines: lines::Counter,
-    /// Each numbered line's section indent, counted once.
-    indents: Indents,
 }
 
 /// A table's cells as runs (rows of cells), held until the table ends.
@@ -582,6 +551,11 @@ pub fn fit_columns(natural: &[usize], room: usize) -> Option<Vec<usize>> {
 }
 
 impl<'s> Builder<'s> {
+    /// A section's indent of `columns`, or 0 without `indent_sections`.
+    fn sectioned(&self, columns: u16) -> u16 {
+        if self.indent_sections { columns } else { 0 }
+    }
+
     fn new(source: &'s SafeText, width: u16) -> Self {
         Self {
             source,
@@ -602,12 +576,12 @@ impl<'s> Builder<'s> {
             blocks: Vec::new(),
             table: None,
             section_indent: 0,
+            indent_sections: true,
             sections: Vec::new(),
             at: 0,
             numbers: Vec::new(),
             last_number: 0,
             lines: lines::Counter::default(),
-            indents: Indents::default(),
         }
     }
 
@@ -794,7 +768,7 @@ impl<'s> Builder<'s> {
                 // it two more. The icon is a hanging marker, so a wrapped
                 // heading lines up under its text.
                 if self.containers.is_empty() {
-                    self.section_indent = 2 * u16::from(level - 1);
+                    self.section_indent = self.sectioned(2 * u16::from(level - 1));
                     self.sections.push(Section {
                         line: self.line_starts.len(),
                         level,
@@ -931,7 +905,7 @@ impl<'s> Builder<'s> {
                 // The icon's marker.
                 self.containers.pop();
                 if self.containers.is_empty() {
-                    self.section_indent = 2 * u16::from(level as u8);
+                    self.section_indent = self.sectioned(2 * u16::from(level as u8));
                 }
                 self.blank = true;
             }
@@ -1451,7 +1425,6 @@ impl<'s> Builder<'s> {
         let number = match at.and_then(|at| self.lines.number(self.source.as_str(), at)) {
             Some(line) if line > self.last_number => {
                 self.last_number = line;
-                self.indents.add(self.section_indent);
                 line
             }
             Some(line) if line == self.last_number => line | CONTINUES,
@@ -1484,7 +1457,7 @@ mod tests {
 
     /// The rendered rows as text, trailing spaces trimmed.
     fn rows(source: &str, kind: Kind, width: u16) -> Vec<String> {
-        let page = render(source, kind, width);
+        let page = render(source, kind, width, true);
         let height = u16::try_from(page.line_count()).unwrap();
         let mut grid = Grid::new(width, height);
         let area = grid.area();
@@ -1541,7 +1514,7 @@ mod tests {
             md("# Title\n\nSome *it* and **bold**.\n\n## Sub", 30),
             ["◉ Title", "", "  Some it and bold.", "", "  ○ Sub"]
         );
-        let page = render("**b** *i* ~~s~~ `c`", Kind::Markdown, 20);
+        let page = render("**b** *i* ~~s~~ `c`", Kind::Markdown, 20, true);
         let styles: Vec<Style> = page.line(0).iter().map(|r| r.style).collect();
         assert!(styles.iter().any(|s| s.mods.contains(Mods::BOLD)));
         assert!(styles.iter().any(|s| s.mods.contains(Mods::ITALIC)));
@@ -1581,7 +1554,7 @@ mod tests {
         let wide = "```\nab cd ef\n```";
         assert_eq!(md(wide, 7), [" ab cd", " ef"]);
         assert_eq!(numbers(wide, Kind::Markdown, 7), [1, 0]);
-        let page = render(wide, Kind::Markdown, 7);
+        let page = render(wide, Kind::Markdown, 7, true);
         let mut grid = Grid::new(7, 2);
         let area = grid.area();
         page.draw(&mut grid, area, 0);
@@ -1592,7 +1565,7 @@ mod tests {
         // With fewer than `MIN_CELL` columns for code: unpadded.
         assert_eq!(md("```\nab cd\n```", 4), ["ab", "cd"]);
         // A short line is gray to the block's edge: space, code, padding.
-        let page = render("```\nab\nc\n```", Kind::Markdown, 20);
+        let page = render("```\nab\nc\n```", Kind::Markdown, 20, true);
         let styles: Vec<Style> = page.line(1).iter().map(|r| r.style).collect();
         assert_eq!(styles, [CODE, CODE, CODE]);
         assert_eq!(md("a\n\n---\n\nb", 5), ["a", "", "─────", "", "b"]);
@@ -1649,7 +1622,7 @@ mod tests {
         );
         // A short row gets empty cells; the header is bold, the border
         // is not. Line 1 is the header: `│ `, then its first cell.
-        let page = render("| a | b |\n|---|---|\n| 1 |", Kind::Markdown, 40);
+        let page = render("| a | b |\n|---|---|\n| 1 |", Kind::Markdown, 40, true);
         assert!(!page.line(1)[0].style.mods.contains(Mods::BOLD));
         assert!(page.line(1)[1].style.mods.contains(Mods::BOLD));
         assert_eq!(
@@ -1669,7 +1642,12 @@ mod tests {
     /// columns a cell is unboxed, its rows wrapping instead of being cut.
     #[test]
     fn table_links_and_wide_rows() {
-        let page = render("| a | b |\n|---|---|\n| [[plan]] | x |", Kind::Markdown, 40);
+        let page = render(
+            "| a | b |\n|---|---|\n| [[plan]] | x |",
+            Kind::Markdown,
+            40,
+            true,
+        );
         assert_eq!(page.link_target(0), "plan");
         assert_eq!(page.link_line(0), Some(3));
         // `│ a │ b │` is 9 columns: boxed at 9, unboxed at 8.
@@ -1717,7 +1695,7 @@ mod tests {
         );
         // Every row fits, at every width down to the unboxed fallback.
         for width in 1..60 {
-            assert_fits(&render(table, Kind::Markdown, width), width).unwrap();
+            assert_fits(&render(table, Kind::Markdown, width, true), width).unwrap();
         }
     }
 
@@ -1773,7 +1751,7 @@ mod tests {
                 "  g"
             ]
         );
-        let page = render("# a\n\n## b", Kind::Markdown, 40);
+        let page = render("# a\n\n## b", Kind::Markdown, 40, true);
         let colors: Vec<Color> = (0..page.line_count())
             .filter_map(|l| {
                 page.line(l)
@@ -1797,6 +1775,7 @@ mod tests {
             "# A\n\n## B\n\nb\n\n### C\n\n## D\n\n> # Q\n\n# E\n\ne",
             Kind::Markdown,
             40,
+            true,
         );
         let got: Vec<(usize, u8, usize)> = page
             .sections()
@@ -1813,7 +1792,7 @@ mod tests {
     #[test]
     fn links_headings_and_blocks_are_located() {
         let source = "# Top\n\nfirst [[a]] then\n[[b#Part|shown]]\n\n## Part\n\nA block. ^blk-1\n\n- item ^x";
-        let page = render(source, Kind::Markdown, 12);
+        let page = render(source, Kind::Markdown, 12, true);
         assert_eq!(page.link_count(), 2);
         assert_eq!(page.link_target(0), "a");
         assert_eq!(page.link_target(1), "b#Part");
@@ -1931,7 +1910,7 @@ mod tests {
     #[test]
     fn clickable_links_mark_their_cells() {
         let source = "go [to **the** site](https://e.org/x) now [f](file:///x)";
-        let page = render(source, Kind::Markdown, 12);
+        let page = render(source, Kind::Markdown, 12, true);
         let height = u16::try_from(page.line_count()).unwrap();
         let mut grid = Grid::new(12, height);
         let area = grid.area();
@@ -1987,7 +1966,7 @@ mod tests {
                 );
             }
             // Every clickable link holds a target `clickable` accepts.
-            let page = render(&source, Kind::Markdown, 60);
+            let page = render(&source, Kind::Markdown, 60, true);
             let height = u16::try_from(page.line_count()).unwrap();
             let mut grid = Grid::new(60, height);
             let area = grid.area();
@@ -2016,12 +1995,12 @@ mod tests {
     fn deep_nesting_is_bounded() {
         let started = std::time::Instant::now();
         let quotes = format!("{}deep", ">".repeat(10_000));
-        let page = render(&quotes, Kind::Markdown, 40);
+        let page = render(&quotes, Kind::Markdown, 40, true);
         assert!(page.line_count() >= 1);
         let lists: String = (0..2_000)
             .map(|i| format!("{}- x\n", "  ".repeat(i)))
             .collect();
-        let page = render(&lists, Kind::Markdown, 40);
+        let page = render(&lists, Kind::Markdown, 40, true);
         assert!(page.line_count() >= 1);
         assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
         let shown = md(&quotes, 40);
@@ -2035,7 +2014,7 @@ mod tests {
         let big = "word ".repeat(200_000);
         let started = std::time::Instant::now();
         for kind in [Kind::Markdown, Kind::Plain] {
-            let page = render(&big, kind, 80);
+            let page = render(&big, kind, 80, true);
             assert!(page.line_count() > 10_000);
         }
         assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
@@ -2093,14 +2072,14 @@ mod tests {
         let source = "# Heading that is long\n\n- item with words\n  1. nested numbered item\n\n> quote with a long line of text\n\n`code` and [link](http://example.org/a/long/path)\n\n> - [ ] quoted task in a list";
         for width in [1, 2, 3, 5, 13, 40] {
             for kind in [Kind::Markdown, Kind::Plain] {
-                assert_fits(&render(source, kind, width), width).unwrap();
+                assert_fits(&render(source, kind, width, true), width).unwrap();
             }
         }
     }
 
     /// Each row's note line, `0` for none.
     fn numbers(source: &str, kind: Kind, width: u16) -> Vec<u32> {
-        let page = render(source, kind, width);
+        let page = render(source, kind, width, true);
         (0..page.line_count())
             .map(|i| page.number(i).unwrap_or(0))
             .collect()
@@ -2159,7 +2138,7 @@ mod tests {
         // Plain text: every line its own, blanks without.
         assert_eq!(numbers("aaa bbb\n\nc", Kind::Plain, 4), [1, 0, 0, 2]);
         // Each row's line, wrapped ones included, for copying.
-        let page = render("# T\n\naaa bbb\n\n| x |\n|-|", Kind::Markdown, 8);
+        let page = render("# T\n\naaa bbb\n\n| x |\n|-|", Kind::Markdown, 8, true);
         let lines: Vec<_> = (0..page.line_count()).map(|i| page.note_line(i)).collect();
         assert_eq!(
             lines,
@@ -2203,7 +2182,7 @@ mod tests {
         #[test]
         fn any_text_renders_safely(source in proptest::prelude::any::<String>(), width in 1u16..40) {
             for kind in [Kind::Markdown, Kind::Plain] {
-                let page = render(&source, kind, width);
+                let page = render(&source, kind, width, true);
                 assert_fits(&page, width).map_err(proptest::test_runner::TestCaseError::fail)?;
                 let height = u16::try_from(page.line_count().min(200)).unwrap();
                 let mut grid = Grid::new(width, height);
@@ -2232,7 +2211,7 @@ mod tests {
             width in 1u16..30,
         ) {
             let source: String = parts.concat();
-            let page = render(&source, Kind::Markdown, width);
+            let page = render(&source, Kind::Markdown, width, true);
             assert_fits(&page, width).map_err(proptest::test_runner::TestCaseError::fail)?;
         }
     }

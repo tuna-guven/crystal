@@ -24,8 +24,7 @@ use std::ops::Range;
 
 use pulldown_cmark::{Alignment, Event, Tag, TagEnd};
 
-use crate::md::render::{CODE, Indents, QUOTE_BAR, heading_mark};
-use crate::model::lines::is_blank;
+use crate::md::render::{CODE, QUOTE_BAR, heading_mark};
 use crate::ui::grid::{Mods, Style, display_width};
 
 /// Containers deeper than this indent no more, as in the viewer.
@@ -97,20 +96,6 @@ impl Layout {
         let (start, end) = (range.start as usize, range.end as usize);
         self.pieces.get(start..end).unwrap_or(&[])
     }
-
-    /// The section indent most of `text`'s lines have, counted as the
-    /// viewer counts (`Page::body_indent`): the lines it numbers, so not
-    /// blank lines, fences or a table's `|---|` line (`is_blank`), nor a
-    /// Setext heading's underline (`skip`).
-    pub fn body_indent(&self, text: &str) -> u16 {
-        let mut indents = Indents::default();
-        for (line, laid) in text.split('\n').zip(&self.lines) {
-            if !laid.skip && !is_blank(line) {
-                indents.add(laid.section);
-            }
-        }
-        indents.most()
-    }
 }
 
 /// A container a line can be inside, as in the viewer.
@@ -139,7 +124,11 @@ pub struct Builder<'a> {
     /// Where that line ends (kept: found once per line, not per event).
     next_end: usize,
     containers: Vec<Container>,
+    /// The section's indent; always 0 without `indent_sections`.
     section: u16,
+    /// Whether headings indent their sections, as in the viewer: off in
+    /// the readable column (decision 0078).
+    indent_sections: bool,
     /// Inside a code block: the index of its first line laid out.
     code: Option<usize>,
     /// Inside a fenced code block or a heading: a line without content
@@ -166,7 +155,7 @@ pub struct Builder<'a> {
 }
 
 impl<'a> Builder<'a> {
-    pub fn new(text: &'a str) -> Self {
+    pub fn new(text: &'a str, indent_sections: bool) -> Self {
         Self {
             text,
             layout: Layout::default(),
@@ -174,6 +163,7 @@ impl<'a> Builder<'a> {
             next_end: text.find('\n').unwrap_or(text.len()),
             containers: Vec::new(),
             section: 0,
+            indent_sections,
             code: None,
             hide_bare: false,
             heading: None,
@@ -300,7 +290,7 @@ impl<'a> Builder<'a> {
             Tag::Heading { level, .. } => {
                 // Only a heading outside quotes and lists opens a section.
                 if self.containers.is_empty() {
-                    self.section = 2 * (*level as u16 - 1);
+                    self.section = self.sectioned(2 * (*level as u16 - 1));
                     let line = self.text[..at].rfind('\n').map_or(0, |i| i + 1);
                     self.layout.headings.push((line, *level as u8));
                 }
@@ -317,6 +307,11 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// A section's indent of `columns`, or 0 without `indent_sections`.
+    fn sectioned(&self, columns: u16) -> u16 {
+        if self.indent_sections { columns } else { 0 }
+    }
+
     fn close(&mut self, tag: TagEnd, range: &Range<usize>) {
         match tag {
             TagEnd::BlockQuote(_) | TagEnd::List(_) | TagEnd::Item => {
@@ -327,7 +322,7 @@ impl<'a> Builder<'a> {
                 self.containers.pop();
                 self.hide_bare = false;
                 if self.containers.is_empty() {
-                    self.section = 2 * level as u16;
+                    self.section = self.sectioned(2 * level as u16);
                 }
             }
             TagEnd::TableCell => {
@@ -565,7 +560,7 @@ mod tests {
     use pulldown_cmark::Parser;
 
     fn layout(text: &str) -> Layout {
-        let mut builder = Builder::new(text);
+        let mut builder = Builder::new(text, true);
         for (event, range) in Parser::new_ext(text, OPTIONS).into_offset_iter() {
             builder.event(&event, &range);
         }

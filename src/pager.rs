@@ -107,6 +107,9 @@ pub struct Pager {
     /// The text column's width the page was rendered for, gutter
     /// included: the readable line length or the note area's width.
     width: u16,
+    /// Whether the page was rendered with indented sections (only when
+    /// the readable column is off).
+    indented: bool,
     /// The shown line on the top row.
     scroll: usize,
     /// Folded sections, as indices into the page's sections.
@@ -138,6 +141,7 @@ impl Pager {
             history: Vec::new(),
             page: None,
             width: 0,
+            indented: false,
             scroll: 0,
             folded: Vec::new(),
             rows: 1,
@@ -535,31 +539,33 @@ impl Pager {
         let area = grid.area();
         let (top, rest) = area.split_top(1);
         let (body, bottom) = rest.split_bottom(1);
-        // The column's width does not depend on the indent: the page is
-        // rendered for it, then placed by its body indent.
-        let column = settings.readable_column(body, GUTTER, 0).width;
+        // In the readable column no section is indented, so the text is
+        // centered as it is (decision 0078).
+        let body = settings.readable_column(body, GUTTER);
+        let column = body.width;
+        let indented = settings.readable.is_none();
         self.rows = usize::from(body.height).max(1);
         // What the mouse can point at: only what this frame draws.
         self.drawn.clear();
         self.clickable.clear();
         let previewing = self.preview == Some(self.note) && editor_text.is_some();
-        if self.page.is_none() || self.width != column {
+        if self.page.is_none() || self.width != column || self.indented != indented {
             let note = notes.note(self.note);
             let text = match editor_text {
                 Some(text) if previewing => text,
                 _ => note.body.as_str(),
             };
             let width = column.saturating_sub(GUTTER);
-            self.page = Some(render(text, kind_of(note.title.as_str()), width));
+            let kind = kind_of(note.title.as_str());
+            self.page = Some(render(text, kind, width, indented));
             self.width = column;
+            self.indented = indented;
             self.selected = None;
             // Sections do not depend on the width; a fold past the end
             // (a shorter preview) is dropped.
             let count = self.page.as_ref().map_or(0, |p| p.sections().len());
             self.folded.retain(|&i| i < count);
         }
-        let indent = self.page.as_ref().map_or(0, Page::body_indent);
-        let body = settings.readable_column(body, GUTTER, indent);
         if let (Some(jump), Some(page)) = (self.jump.take(), &self.page) {
             let line = match &jump {
                 Jump::Heading(h) => page.heading_line(h),
@@ -712,9 +718,23 @@ mod tests {
         ])
     }
 
+    /// The readable column off: sections indented, the full width. Tests
+    /// of the column pass `Settings::default()` to `rows_with`.
+    pub(crate) const INDENTED: Settings = Settings { readable: None };
+
     fn rows(pager: &mut Pager, notes: &Notes, width: u16, height: u16) -> Vec<String> {
+        rows_with(pager, notes, width, height, INDENTED)
+    }
+
+    fn rows_with(
+        pager: &mut Pager,
+        notes: &Notes,
+        width: u16,
+        height: u16,
+        settings: Settings,
+    ) -> Vec<String> {
         let mut grid = Grid::new(width, height);
-        pager.draw(&mut grid, notes, None, Settings::default());
+        pager.draw(&mut grid, notes, None, settings);
         (0..height)
             .map(|y| {
                 (0..width)
@@ -744,7 +764,7 @@ mod tests {
         let draft = "# Draft\n\nNot saved yet, see [[c]].";
         let mut grid = Grid::new(60, 8);
         let mut p = Pager::preview(0, 1, 0);
-        p.draw(&mut grid, &n, Some(draft), Settings::default());
+        p.draw(&mut grid, &n, Some(draft), INDENTED);
         let shown = |grid: &Grid, y| -> String {
             (0..60).map(|x| grid.cell(x, y).unwrap().symbol()).collect()
         };
@@ -754,14 +774,14 @@ mod tests {
         // A followed link shows the saved note, not the draft.
         p.key(Key::Char('n'), &n);
         p.key(Key::Enter, &n);
-        p.draw(&mut grid, &n, Some(draft), Settings::default());
+        p.draw(&mut grid, &n, Some(draft), INDENTED);
         assert!(shown(&grid, 0).starts_with(" c"));
         assert!(!shown(&grid, 0).contains("preview"));
         assert!((1..7).any(|y| shown(&grid, y).contains("Back to home")));
         assert_eq!(p.key(Key::Ctrl('e'), &n), PagerAction::Edit(2));
         // A plain `view` ignores any text it is handed.
         let mut p = Pager::open(0);
-        p.draw(&mut grid, &n, Some(draft), Settings::default());
+        p.draw(&mut grid, &n, Some(draft), INDENTED);
         assert!(!(1..7).any(|y| shown(&grid, y).contains("Not saved yet")));
         assert_eq!(p.key(Key::Ctrl('e'), &n), PagerAction::Edit(0));
     }
@@ -777,7 +797,7 @@ mod tests {
         let rows = |line, row| -> Vec<String> {
             let mut grid = Grid::new(40, 8);
             let mut p = Pager::preview(0, line, row);
-            p.draw(&mut grid, &n, Some(&draft), Settings::default());
+            p.draw(&mut grid, &n, Some(&draft), INDENTED);
             (1..7)
                 .map(|y| {
                     let row: String = (0..40).map(|x| grid.cell(x, y).unwrap().symbol()).collect();
@@ -806,10 +826,10 @@ mod tests {
         let draft: String = (1..=30).map(|i| format!("para {i}\n\n")).collect();
         let mut grid = Grid::new(40, 8);
         let mut p = Pager::preview(0, 12, 0);
-        p.draw(&mut grid, &n, Some(&draft), Settings::default());
+        p.draw(&mut grid, &n, Some(&draft), INDENTED);
         assert_eq!(p.top_line(), Some((12, 0)));
         p.key(Key::Char('j'), &n);
-        p.draw(&mut grid, &n, Some(&draft), Settings::default());
+        p.draw(&mut grid, &n, Some(&draft), INDENTED);
         assert_eq!(p.top_line(), Some((13, 1)));
     }
 
@@ -851,7 +871,7 @@ mod tests {
         let n = sample();
         let mut p = Pager::open(1);
         let mut grid = Grid::new(40, 10);
-        p.draw(&mut grid, &n, None, Settings::default());
+        p.draw(&mut grid, &n, None, INDENTED);
         assert!((1..9).all(|y| grid.cell(0, y).unwrap().symbol() == " "));
         assert_eq!(grid.cell(1, 1).unwrap().symbol(), " ");
         assert_eq!(grid.cell(2, 1).unwrap().symbol(), "◉");
@@ -1037,7 +1057,7 @@ mod tests {
         let mut grid = Grid::new(40, 12);
         let gutter = |p: &mut Pager, grid: &mut Grid| -> Vec<String> {
             grid.reset();
-            p.draw(grid, &n, None, Settings::default());
+            p.draw(grid, &n, None, INDENTED);
             (1..11)
                 .map(|y| grid.cell(0, y).unwrap().symbol().to_owned())
                 .collect()
@@ -1183,35 +1203,39 @@ mod tests {
         let mut p = Pager::open(0);
         // 140 columns: the column is 107 wide (2 + 105); its 105 columns
         // of text are centered, from 17 (the gutter from 15), 18 columns
-        // right of them; the section's text starts at 19.
-        let shown = rows(&mut p, &n, 140, 8);
+        // right of them; the section's text too, not indented.
+        let shown = rows_with(&mut p, &n, 140, 8, Settings::default());
         assert_eq!(shown[0], " home");
         assert_eq!(shown[1], format!("{}◉ Top", " ".repeat(17)));
-        assert_eq!(shown[3], format!("{}See b here.", " ".repeat(19)));
+        assert_eq!(shown[3], format!("{}See b here.", " ".repeat(17)));
         assert!(shown[7].starts_with(HINTS.get(..10).unwrap_or(HINTS)));
         let long = "word ".repeat(40);
         let wide = notes(vec![note(1, "", "w", &long)]);
         let mut q = Pager::open(0);
         let width = |row: &str| row.trim().chars().count();
         assert!(
-            rows(&mut q, &wide, 140, 8)[1..4]
+            rows_with(&mut q, &wide, 140, 8, Settings::default())[1..4]
                 .iter()
                 .all(|r| width(r) <= 105)
         );
         // The marker shows in the gutter left of the text.
         p.key(at(MouseEvent::Move, 16, 1), &n);
         assert_eq!(
-            rows(&mut p, &n, 140, 8)[1],
+            rows_with(&mut p, &n, 140, 8, Settings::default())[1],
             format!("{}v ◉ Top", " ".repeat(15))
         );
         // Where `b` was at full width: nothing; on `b` in the column: followed.
         p.key(at(MouseEvent::Press, 8, 3), &n);
         assert_eq!(p.note, 0);
-        p.key(at(MouseEvent::Press, 23, 3), &n);
-        assert_eq!(rows(&mut p, &n, 140, 8)[0], " b");
-        // A resize to 60 columns renders the page for the full width.
+        p.key(at(MouseEvent::Press, 21, 3), &n);
+        assert_eq!(rows_with(&mut p, &n, 140, 8, Settings::default())[0], " b");
+        // A resize to 60 columns renders the page for the full width,
+        // still without indents.
         p.key(Key::Backspace, &n);
-        assert_eq!(rows(&mut p, &n, 60, 8)[3], "    See b here.");
+        assert_eq!(
+            rows_with(&mut p, &n, 60, 8, Settings::default())[3],
+            "  See b here."
+        );
     }
 
     /// With folds, paging and the ends count shown lines only, and the
@@ -1250,7 +1274,7 @@ mod tests {
         let shown = rows(&mut p, &n, 40, 4);
         assert_eq!(shown[0], " work/todo");
         let mut grid = Grid::new(40, 4);
-        p.draw(&mut grid, &n, None, Settings::default());
+        p.draw(&mut grid, &n, None, INDENTED);
         assert!((0..40).all(|x| grid.cell(x, 0).unwrap().style() == TITLE));
         assert!(!TITLE.mods.contains(Mods::REVERSED));
     }
@@ -1382,7 +1406,7 @@ mod tests {
                 // A marker shows only on the row the mouse is over, on a
                 // heading's row: `>` if its section is folded, else `v`.
                 let mut grid = Grid::new(width, height);
-                p.draw(&mut grid, &n, None, Settings::default());
+                p.draw(&mut grid, &n, None, INDENTED);
                 for y in 1..height.saturating_sub(1) {
                     let symbol = grid.cell(0, y).unwrap().symbol();
                     if symbol != " " && p.backlinks.is_none() {

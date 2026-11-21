@@ -13,19 +13,20 @@ use crate::ui::grid::is_forbidden;
 use crate::vault::{codec, padme};
 
 /// The renderer on hostile note text (A3): the first byte picks the
-/// width (0 to 255 columns), the second Markdown or plain text, the rest
+/// width (0 to 255 columns), the second Markdown or plain text (bit 0)
+/// with or without indented sections (bit 1), the rest
 /// is the note, as UTF-8 with invalid bytes replaced (notes are UTF-8).
 pub fn render(data: &[u8]) {
-    let [width, kind, text @ ..] = data else {
+    let [width, kind_byte, text @ ..] = data else {
         return;
     };
-    let kind = if kind & 1 == 0 {
+    let kind = if kind_byte & 1 == 0 {
         Kind::Markdown
     } else {
         Kind::Plain
     };
     let text = String::from_utf8_lossy(text);
-    let _ = render_note(&text, kind, u16::from(*width));
+    let _ = render_note(&text, kind, u16::from(*width), kind_byte & 2 == 0);
 }
 
 /// The key decoder on hostile terminal input: keys, pastes and mouse

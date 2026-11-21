@@ -88,7 +88,7 @@ impl Cells {
         if !text[start..line_end(text, start)].contains('|') {
             return None;
         }
-        let layout = live::parse(text).layout;
+        let layout = live::parse(text, true).layout;
         let line_start = |i: usize| layout.lines.get(i).map_or(text.len(), |l| l.markup.start);
         layout.tables.iter().find_map(|table| {
             let first = line_start(table.lines.start);
@@ -334,7 +334,7 @@ pub fn copied(text: &str, range: Range<usize>) -> (Option<Range<usize>>, Range<u
         return (None, start..end);
     }
     let line_of = |at: usize| text[..at].rfind('\n').map_or(0, |i| i + 1);
-    let layout = live::parse(text).layout;
+    let layout = live::parse(text, true).layout;
     let line_start = |i: usize| layout.lines.get(i).map_or(text.len(), |l| l.markup.start);
     // Each table: its first line's start, its body's first line's start,
     // the start of its `|---|` line, and its last line's end.

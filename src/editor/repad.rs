@@ -63,7 +63,7 @@ impl Repad {
 /// The table whose lines hold `at`, padded; `None` outside a table, for
 /// a table refused (see the module's header), or one already padded.
 pub fn repad(text: &str, at: usize) -> Option<Repad> {
-    let layout = live::parse(text).layout;
+    let layout = live::parse(text, true).layout;
     let line_start = |i: usize| layout.lines.get(i).map_or(text.len(), |l| l.markup.start);
     let table = layout.tables.iter().find(|table| {
         let end = table
@@ -218,7 +218,7 @@ fn same_cells(text: &str, range: &Range<usize>, padded: &str, table: &Table) -> 
     edited.push_str(&text[..range.start]);
     edited.push_str(padded);
     edited.push_str(&text[range.end..]);
-    let layout = live::parse(&edited).layout;
+    let layout = live::parse(&edited, true).layout;
     let Some(new) = layout.tables.iter().find(|new| {
         layout
             .lines

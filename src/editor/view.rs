@@ -328,14 +328,12 @@ impl View {
         self.list = None;
 
         let live = self.live && editor.text().len() <= LIVE_MAX;
-        // The viewer's column, placed by the same body indent, so Ctrl+E
-        // does not move the text sideways.
-        let parsed = live.then(|| live::parse(editor.text()));
+        // The viewer's column, sections unindented in it as there, so
+        // Ctrl+E does not move the text sideways.
+        let indented = settings.readable.is_none();
+        let parsed = live.then(|| live::parse(editor.text(), indented));
         let body = match &parsed {
-            Some(parsed) => {
-                let indent = parsed.layout.body_indent(editor.text());
-                settings.readable_column(body, GUTTER, indent)
-            }
+            Some(_) => settings.readable_column(body, GUTTER),
             None => body,
         };
         // `[+]` and `live` stay visible however long the name. Laid out as
@@ -912,9 +910,21 @@ mod tests {
         one_run.then_some((x, y))
     }
 
+    /// Drawn with the readable column off: sections indented, the full
+    /// width. Tests of the column use `drawn_with`.
     pub(super) fn drawn(ed: &mut Editor, view: &mut View, width: u16, height: u16) -> Grid {
+        drawn_with(ed, view, width, height, Settings { readable: None })
+    }
+
+    fn drawn_with(
+        ed: &mut Editor,
+        view: &mut View,
+        width: u16,
+        height: u16,
+        settings: Settings,
+    ) -> Grid {
         let mut grid = Grid::new(width, height);
-        view.draw(&mut grid, ed, "work/plan", Settings::default());
+        view.draw(&mut grid, ed, "work/plan", settings);
         grid
     }
 
@@ -1132,87 +1142,79 @@ mod tests {
         let mut ed = Editor::new(text).unwrap();
         let mut view = View::live();
         // 140 columns: the column from 15, the text from 17, the
-        // section's text from 19, as in the viewer.
-        let shown = rows(&drawn(&mut ed, &mut view, 140, 10));
+        // section's text too (no indent in the column), as in the viewer.
+        let shown = rows(&drawn_with(
+            &mut ed,
+            &mut view,
+            140,
+            10,
+            Settings::default(),
+        ));
         let at = |row: &str, word: &str| row.find(word);
         let row = |word| shown.iter().find(|r| r.contains(word)).unwrap().as_str();
         assert_eq!(at(row("intro"), "intro"), Some(17));
         assert_eq!(at(row("Top"), "◉ Top"), Some(17));
-        assert_eq!(at(row("See"), "See"), Some(19));
+        assert_eq!(at(row("See"), "See"), Some(17));
         let y = u16::try_from(shown.iter().position(|r| r.contains("See")).unwrap()).unwrap();
-        // Column 21 is `See`'s second `e`; left of the text, its start.
-        assert_eq!(view.position_at(ed.text(), 21, y, false), Some(16));
+        // Column 19 is `See`'s second `e`; left of the text, its start.
+        assert_eq!(view.position_at(ed.text(), 19, y, false), Some(16));
         assert_eq!(view.position_at(ed.text(), 5, y, false), Some(14));
         // Long text wraps at the column, not the screen.
         let long = "word ".repeat(40);
         let mut ed = Editor::new(&long).unwrap();
-        let shown = rows(&drawn(&mut ed, &mut View::live(), 140, 10));
+        let shown = rows(&drawn_with(
+            &mut ed,
+            &mut View::live(),
+            140,
+            10,
+            Settings::default(),
+        ));
         assert!(shown[1..4].iter().all(|r| r.trim().chars().count() <= 105));
         // The plain editor: numbers and text from the left edge.
         let mut ed = Editor::new(text).unwrap();
-        let shown = rows(&drawn(&mut ed, &mut View::default(), 140, 10));
+        let shown = rows(&drawn_with(
+            &mut ed,
+            &mut View::default(),
+            140,
+            10,
+            Settings::default(),
+        ));
         assert_eq!(shown[1], "1 intro");
     }
 
-    /// The body text is centered, not the column: in a note whose lines
-    /// sit mostly under `##` headings (4 columns in), the column moves
-    /// left so that text has equal margins; headings stand out left of
-    /// it. The viewer and live mode put it in the same columns.
+    /// In the readable column no section is indented: headings and their
+    /// text start at the column's left edge, 105 columns of text centered
+    /// in 140 (from 17), in the viewer and in live mode alike. With the
+    /// column off, sections are indented two columns per level again.
     #[test]
-    fn the_body_text_is_centered_in_both_modes() {
-        use crate::md::render::{Kind, render};
+    fn the_readable_column_does_not_indent_sections() {
         use crate::notes::tests::{note, notes};
         use crate::pager::Pager;
         let text = "# Title\n\n## A\n\none\n\ntwo\n\n## B\n\nthree\n\nfour";
-        assert_eq!(render(text, Kind::Markdown, 80).body_indent(), 4);
-        // 140 columns: the body text is 101 columns wide (105 less the
-        // indent), 19 blank columns left of it and 20 right; so it starts
-        // at 19, the `##` headings at 17, the `#` title at 15.
         let col = |rows: &[String], word: &str| {
             let row = rows.iter().find(|r| r.contains(word)).unwrap();
             row.chars().position(|c| !c.is_whitespace())
         };
-        let mut ed = Editor::new(text).unwrap();
-        // The cursor on the last line, so no markup shows as written.
-        ed.mouse(
-            MouseEvent::Press,
-            Some(text.len()),
-            std::time::Instant::now(),
-        );
-        let live = rows(&drawn(&mut ed, &mut View::live(), 140, 20));
         let n = notes(vec![note(1, "", "n", text)]);
-        let mut grid = Grid::new(140, 20);
-        Pager::open(0).draw(&mut grid, &n, None, Settings::default());
-        let viewer = rows(&grid);
-        for shown in [&live, &viewer] {
-            assert_eq!(col(shown, "one"), Some(19));
-            assert_eq!(col(shown, "○ A"), Some(17));
-            assert_eq!(col(shown, "Title"), Some(15));
-        }
-    }
-
-    /// The viewer and live mode count the same lines with the same
-    /// indents, whatever the width: tables, code, quotes, lists and a
-    /// Setext heading included.
-    #[test]
-    fn body_indent_is_the_same_in_both_modes() {
-        use crate::md::render::{Kind, render};
-        let notes = [
-            "",
-            "plain\ntext",
-            "# A\n\nx\n\n## B\n\ny\n\nz",
-            "## B\n\n| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n\n# A\n\nx\n\ny",
-            "# A\n\n```\ncode\n\nmore\n```\n\n### C\n\n- one\n- two\n\n> q\n> r",
-            "Title\n=====\n\nx\n\n## B\n\ny\n\nz\n\n   \n\nw",
-            "x\n\ny\n\n# A\n\nz",
-            // The underline counted would tip it from 2 to 0.
-            "Title\n=====\n\nx\n\n## B\n\ny",
-        ];
-        for text in notes {
-            let live = live::parse(text).layout.body_indent(text);
-            for width in [20, 80, 300] {
-                let page = render(text, Kind::Markdown, width).body_indent();
-                assert_eq!(live, page, "width {width}: {text:?}");
+        let off = Settings { readable: None };
+        for (settings, title, a, one) in [(Settings::default(), 17, 17, 17), (off, 2, 4, 6)] {
+            let mut ed = Editor::new(text).unwrap();
+            // The cursor on the last line, so no markup shows as written.
+            ed.mouse(
+                MouseEvent::Press,
+                Some(text.len()),
+                std::time::Instant::now(),
+            );
+            let mut grid = Grid::new(140, 20);
+            View::live().draw(&mut grid, &mut ed, "n", settings);
+            let live = rows(&grid);
+            let mut grid = Grid::new(140, 20);
+            Pager::open(0).draw(&mut grid, &n, None, settings);
+            let viewer = rows(&grid);
+            for shown in [&live, &viewer] {
+                assert_eq!(col(shown, "Title"), Some(title), "{shown:?}");
+                assert_eq!(col(shown, "○ A"), Some(a), "{shown:?}");
+                assert_eq!(col(shown, "one"), Some(one), "{shown:?}");
             }
         }
     }
@@ -1686,7 +1688,7 @@ mod tests {
             }
             // Every section folded (step LF1): one the cursor is in opens.
             let mut view = View::live();
-            for (heading, _) in live::parse(ed.text()).layout.headings {
+            for (heading, _) in live::parse(ed.text(), true).layout.headings {
                 view.toggle_fold(heading);
             }
             drawn(&mut ed, &mut view, width, height);
@@ -1908,7 +1910,7 @@ mod tests {
     #[test]
     fn live_inline_code_is_styled_as_in_the_viewer() {
         let text = "Plain `cp` and **bold `cb` end** and ~~gone `cs`~~ and *it `ci`*\n\nx";
-        let page = crate::md::render::render(text, crate::md::render::Kind::Markdown, 70);
+        let page = crate::md::render::render(text, crate::md::render::Kind::Markdown, 70, true);
         let mut viewer = Grid::new(70, 6);
         page.draw(&mut viewer, Rect::new(0, 0, 70, 6), 0);
         let mut ed = Editor::new(text).unwrap();
@@ -1931,7 +1933,8 @@ mod tests {
     fn live_rules_are_the_viewers() {
         for width in [24u16, 60] {
             let text = "a\n\n---\n\n> b\n>\n> ***\n\nc";
-            let page = crate::md::render::render(text, crate::md::render::Kind::Markdown, width);
+            let page =
+                crate::md::render::render(text, crate::md::render::Kind::Markdown, width, true);
             let mut viewer = Grid::new(width, 12);
             page.draw(&mut viewer, Rect::new(0, 0, width, 12), 0);
             let mut ed = Editor::new(text).unwrap();
@@ -1989,7 +1992,7 @@ mod tests {
             "Alpha", "bravo", "Charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india",
             "juliet", "kilo", "lima", "mike",
         ];
-        let page = crate::md::render::render(text, crate::md::render::Kind::Markdown, 60);
+        let page = crate::md::render::render(text, crate::md::render::Kind::Markdown, 60, true);
         let mut viewer = Grid::new(60, 40);
         page.draw(&mut viewer, Rect::new(0, 0, 60, 40), 0);
         // Live, the cursor at the end of the last line, plain text.
@@ -2590,7 +2593,7 @@ mod tests {
                     | Hashes differ | Nothing was signed. |\n\nend";
         // The viewer's page 40 wide; the editor's text area too, right of
         // the gutter.
-        let page = crate::md::render::render(text, crate::md::render::Kind::Markdown, 40);
+        let page = crate::md::render::render(text, crate::md::render::Kind::Markdown, 40, true);
         let mut viewer = Grid::new(40, 20);
         page.draw(&mut viewer, Rect::new(0, 0, 40, 20), 0);
         let mut ed = Editor::new(text).unwrap();
@@ -2653,7 +2656,7 @@ mod tests {
     #[test]
     fn live_tables_stay_boxed_while_edited() {
         let text = "| a | bb |  |\n|---|---|---|\n| c | d | e |\n\nend";
-        let empty = live::parse(text).layout.tables[0].rows[0].1[2].start;
+        let empty = live::parse(text, true).layout.tables[0].rows[0].1[2].start;
         let bb = text.find("bb").unwrap();
         let mut clip = Clipboard::default();
         let mut ed = Editor::new(text).unwrap();
@@ -2740,7 +2743,7 @@ mod tests {
     fn live_missing_cells_hold_no_cursor() {
         let text = "|a|b|\n|-|-|\né(é\r\n\nend";
         let next = text.find("\r\n").unwrap() + 2;
-        assert_eq!(live::parse(text).layout.tables[0].rows[1].1.len(), 1);
+        assert_eq!(live::parse(text, true).layout.tables[0].rows[1].1.len(), 1);
         let mut ed = Editor::new(text).unwrap();
         ed.jump_to(next);
         let grid = drawn(&mut ed, &mut View::live(), 11, 7);
@@ -2896,7 +2899,7 @@ mod tests {
             "whiskey",
             "zulu",
         ];
-        let page = crate::md::render::render(text, crate::md::render::Kind::Markdown, 70);
+        let page = crate::md::render::render(text, crate::md::render::Kind::Markdown, 70, true);
         let mut viewer = Grid::new(70, 50);
         page.draw(&mut viewer, Rect::new(0, 0, 70, 50), 0);
         let mut ed = Editor::new(text).unwrap();

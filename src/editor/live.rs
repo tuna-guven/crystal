@@ -156,8 +156,9 @@ pub fn fragment_at(body: &str, fragment: &Fragment<'_>) -> Option<usize> {
     }
 }
 
-/// Parses `text` into its runs and elements.
-pub fn parse(text: &str) -> Parsed {
+/// Parses `text` into its runs and elements; `indent_sections` as in the
+/// viewer's `render`. The runs and text offsets never depend on it.
+pub fn parse(text: &str, indent_sections: bool) -> Parsed {
     let mut out = Runs {
         text,
         runs: Vec::new(),
@@ -170,7 +171,7 @@ pub fn parse(text: &str) -> Parsed {
         hide: false,
     };
     let mut stack = vec![top];
-    let mut lines = layout::Builder::new(text);
+    let mut lines = layout::Builder::new(text, indent_sections);
     let mut links = Vec::new();
     // The fenced code block being read: its start, and its fences so far.
     let mut fence: Option<(usize, Vec<Range<usize>>)> = None;
@@ -487,7 +488,7 @@ mod tests {
     use proptest::prelude::*;
 
     fn runs(text: &str) -> Vec<Run> {
-        parse(text).runs
+        parse(text, true).runs
     }
 
     /// The text as live mode shows it: hidden bytes left out, fixed
@@ -608,7 +609,7 @@ mod tests {
     #[test]
     fn links_record_their_targets() {
         let text = "see [[Note#Head|alias]], [site](https://example.org) and [rel](notes.md)";
-        let links = parse(text).links;
+        let links = parse(text, true).links;
         let targets: Vec<(&str, bool)> = links
             .iter()
             .map(|link| (&text[link.target.clone()], link.web))
@@ -638,7 +639,7 @@ mod tests {
     #[test]
     fn tables_record_cells_and_widths() {
         let text = "> | a  | **bold** |\n> |:-|--:|\n> | `日本` |";
-        let parsed = parse(text);
+        let parsed = parse(text, true);
         let [table] = parsed.layout.tables.as_slice() else {
             panic!("one table");
         };
@@ -649,7 +650,7 @@ mod tests {
             .map(|(line, cells)| (*line, cells.iter().map(|c| &text[c.clone()]).collect()))
             .collect();
         assert_eq!(cells, [(0, vec!["a", "**bold**"]), (2, vec!["`日本`"])]);
-        let short = parse("| a | b | c |\n|-|-|-|\n| x |\n||  |\n| y | |\nz");
+        let short = parse("| a | b | c |\n|-|-|-|\n| x |\n||  |\n| y | |\nz", true);
         let lens: Vec<usize> = short.layout.tables[0]
             .rows
             .iter()
@@ -659,7 +660,7 @@ mod tests {
         assert_eq!(table.widths, [4, 4]);
         // In a list, after a paragraph: its own lines.
         let text = "- x\n\n  | a |\n  |---|\n  | b |\nafter";
-        let table = &parse(text).layout.tables[0];
+        let table = &parse(text, true).layout.tables[0];
         assert_eq!(table.lines, 2..5);
         assert_eq!(table.widths, [1]);
     }
@@ -686,7 +687,7 @@ mod tests {
         /// so a cursor there reveals it (step LR1).
         #[test]
         fn hidden_bytes_lie_in_elements(text in "([*_`#\\[\\]()|>~!\\\\ a\n\r-]|é|日){0,80}") {
-            let parsed = parse(&text);
+            let parsed = parse(&text, true);
             // Per byte: two elements' hidden markup can make one run. A
             // heading's `#`s are its line's markup, which the view reveals.
             for run in parsed.runs.iter().filter(|run| run.show != Show::Text) {
