@@ -166,9 +166,11 @@ pub struct View {
     /// Scrolled away from the cursor (the wheel, `place`): the cursor and
     /// selection then. Frames keep `top` until they, or the text, change.
     free: Option<(usize, Option<Range<usize>>)>,
-    /// The mouse's cell at the last press or drag, and the cursor the next
-    /// frame found: the selection's band reaches the mouse right of the
-    /// text, until the cursor moves.
+    /// The mouse's column at the last press and at the last press or
+    /// drag, and the cursor the next frame found: the selection's band
+    /// starts and ends where the mouse did, also right of the text, until
+    /// the cursor moves. Columns only: the rows are the selection's ends',
+    /// as live mode may lay the rows out anew after the press.
     pointer: Option<(u16, u16, Option<usize>)>,
 }
 
@@ -192,8 +194,10 @@ impl View {
         // The wheel scrolls the screen, never the cursor, in both modes;
         // over the list of link suggestions it is the list's.
         let wheel = matches!(event, MouseEvent::WheelUp | MouseEvent::WheelDown);
-        if matches!(event, MouseEvent::Press | MouseEvent::Drag) {
-            self.pointer = Some((column, row, None));
+        match (event, self.pointer) {
+            (MouseEvent::Press, _) => self.pointer = Some((column, column, None)),
+            (MouseEvent::Drag, Some((press, _, _))) => self.pointer = Some((press, column, None)),
+            _ => {}
         }
         if wheel && self.suggestion_at(column, row).is_none() {
             self.pointer = None;
@@ -394,6 +398,8 @@ impl View {
         // The numbers given before the first row shown.
         let mut number = lines::count(&text[..line_start(text, self.top.line())]);
         self.heading_rows.clear();
+        // Where each text row's text ends, for the selection's band.
+        let mut ends = Vec::new();
         let shown = self::rows(text, self.top, width, &self.look);
         for (y, (next, row)) in (area.y..area.bottom()).zip(shown) {
             // The viewer's added blank row: nothing to draw; a table's
@@ -440,32 +446,55 @@ impl View {
                 }
             }
             let row_area = Rect::new(area.x, y, area.width, 1);
-            if let Some(x) = draw_row(grid, row_area, editor, &row, &self.look) {
+            let drew = draw_row(grid, row_area, editor, &row, &self.look);
+            if let Some(x) = drew.cursor {
                 self.cursor = Some((x, y));
+            }
+            if let Some(end) = drew.end {
+                ends.push((y, end));
             }
         }
         self.pointer = match self.pointer {
-            Some((x, y, None)) => Some((x, y, Some(editor.cursor()))),
+            Some((press, now, None)) => Some((press, now, Some(editor.cursor()))),
             Some((_, _, Some(cursor))) if cursor != editor.cursor() => None,
             pointer => pointer.filter(|_| editor.selection().is_some()),
         };
-        self.band(grid, editor, area, width);
+        self.band(grid, editor, area, width, &ends);
     }
 
     /// The selection drawn as one band, as in Claude Code (only its look:
     /// what is copied is the selected text): blue edge to edge on a row it
     /// runs through, from its start to the right edge on its first row,
-    /// from the left edge to its end on its last; on the cursor's row, up
-    /// to the mouse right of the text.
-    fn band(&self, grid: &mut Grid, editor: &Editor, area: Rect, width: usize) {
+    /// from the left edge to its end on its last. Where the mouse pressed
+    /// and is now, right of the text, the band starts and ends there.
+    /// `ends`: where each text row's text ends.
+    fn band(
+        &self,
+        grid: &mut Grid,
+        editor: &Editor,
+        area: Rect,
+        width: usize,
+        ends: &[(u16, u16)],
+    ) {
         let Some(selection) = editor.selection() else {
             return;
         };
         let (start, end) = (selection.start, selection.end);
         let blue = |grid: &Grid, x: u16, y: u16| {
-            let cursor = self.cursor == Some((x, y));
-            cursor || grid.cell(x, y).is_some_and(|c| c.style().bg == SELECTED_BG)
+            grid.cell(x, y).is_some_and(|c| c.style().bg == SELECTED_BG)
         };
+        // The cursor at the selection's start is in the band; at its end,
+        // just after it.
+        let cursor_at_start = self.cursor.filter(|_| editor.cursor() == start);
+        // The mouse's columns at the selection's start and end: the
+        // cursor's end is where it is now, the other where it pressed.
+        let mouse = self.pointer.map(|(press, now, _)| {
+            if editor.cursor() == end {
+                (press, now)
+            } else {
+                (now, press)
+            }
+        });
         let shown = self::rows(editor.text(), self.top, width, &self.look);
         for (y, (next, row)) in (area.y..area.bottom()).zip(shown) {
             let (left, right) = if row.drawn {
@@ -478,27 +507,49 @@ impl View {
                 let from_row = start < range.end || (row.ends_line && start == range.end);
                 (left, end > range.end && from_row)
             };
+            let text_end = ends.iter().find(|&&(at, _)| at == y).map(|&(_, x)| x);
             let mut cells = (area.x..area.right()).filter(|&x| blue(grid, x, y));
-            let (from, to) = match (left, right) {
-                (true, true) => (area.x, area.right()),
-                (true, false) => match cells.next_back() {
-                    Some(x) => (area.x, x + 1),
-                    None => continue,
-                },
-                (false, true) => match cells.next() {
-                    Some(x) => (x, area.right()),
-                    None => continue,
-                },
-                (false, false) => continue,
+            let (first, last) = (cells.next(), cells.next_back());
+            let last = last.or(first);
+            let cursor = cursor_at_start.filter(|&(_, cy)| cy == y).map(|(x, _)| x);
+            let first = match (first, cursor) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
             };
-            grid.set_bg(from, y, to - from, SELECTED_BG);
-        }
-        if let (Some((x, y, _)), Some((cx, cy))) = (self.pointer, self.cursor)
-            && y == cy
-            && x > cx
-            && x < area.right()
-        {
-            grid.set_bg(cx, cy, x - cx + 1, SELECTED_BG);
+            let mut from = if left {
+                Some(area.x)
+            } else {
+                first.or(text_end.filter(|_| right))
+            };
+            let mut to = if right {
+                Some(area.right())
+            } else {
+                last.map(|x| x + 1)
+            };
+            let holds = |at: usize| !row.drawn && row.contains(at);
+            if let Some((sx, ex)) = mouse {
+                if !left && holds(start) {
+                    from = from.map(|x| x.max(sx.min(area.right())));
+                }
+                if !right && holds(end) {
+                    to = to.map(|x| x.max(ex.saturating_add(1).min(area.right())));
+                }
+            }
+            if let (Some(from), Some(to)) = (from, to)
+                && from < to
+            {
+                // A reversed cursor keeps its own look, so it stays seen
+                // (an underlined one is blue under its line).
+                let cursor = self.cursor.filter(|&(_, cy)| cy == y);
+                let kept = cursor
+                    .and_then(|(x, _)| Some((x, grid.cell(x, y)?.style())))
+                    .filter(|(_, style)| style.mods.contains(Mods::REVERSED))
+                    .map(|(x, style)| (x, style.bg));
+                grid.set_bg(from, y, to - from, SELECTED_BG);
+                if let Some((x, bg)) = kept {
+                    grid.set_bg(x, y, 1, bg);
+                }
+            }
         }
     }
 
@@ -695,14 +746,22 @@ fn drawn_style(editor: &Editor, live: &Look, at: usize) -> Style {
     }
 }
 
+/// What `draw_row` drew: the cursor's column, if it is on the row, and
+/// where the row's text ends (none for a boxed table's row).
+struct Drew {
+    cursor: Option<u16>,
+    end: Option<u16>,
+}
+
 /// Draws one row: its graphemes, the selection, and the cursor (after the
 /// last grapheme when it sits at the line's end), each grapheme as `live`
 /// says. Returns the column the cursor was drawn at, if on this row.
-fn draw_row(grid: &mut Grid, area: Rect, editor: &Editor, row: &Row, live: &Look) -> Option<u16> {
+fn draw_row(grid: &mut Grid, area: Rect, editor: &Editor, row: &Row, live: &Look) -> Drew {
     // A boxed table's line: its first screen row, drawn whole from its
     // cells, the cursor in it if there (step TB1).
     if let Some(boxed) = live.boxed_at(row.range.start).filter(|_| !row.drawn) {
-        return draw_boxed(grid, area, editor, live, boxed, 0);
+        let cursor = draw_boxed(grid, area, editor, live, boxed, 0);
+        return Drew { cursor, end: None };
     }
     // Live mode's prefix, then the text right of it.
     let prefix = live.prefix(row.range.start);
@@ -752,23 +811,26 @@ fn draw_row(grid: &mut Grid, area: Rect, editor: &Editor, row: &Row, live: &Look
         let room = area.right().saturating_sub(x);
         grid.put_str(x, area.y, " …", Style::PLAIN.mods(Mods::DIM), room);
     }
-    // The line's end: the cursor there, or a selected line break.
+    // The line's end: the cursor there (a selected line break is the
+    // band's, `View::band`).
     if row.ends_line {
         let style = style_at(row.range.end);
-        let shows_break = row.next.is_some() && style.bg == SELECTED_BG;
-        if style == CURSOR || style == CURSOR_BESIDE || shows_break {
+        if style == CURSOR || style == CURSOR_BESIDE {
             // The column kept free on the right holds it, unless a single
             // grapheme wider than the row filled the row: then the last
             // cell, so the cursor is never off screen.
             let column = u16::try_from(column).unwrap_or(u16::MAX);
             let x = area.x + column.min(area.width - 1);
             grid.put_str(x, area.y, " ", style, 1);
-            if style.bg != SELECTED_BG {
-                cursor = Some(x);
-            }
+            cursor = Some(x);
         }
     }
-    cursor
+    let column = u16::try_from(column).unwrap_or(u16::MAX);
+    let end = area.x.saturating_add(column).min(area.right());
+    Drew {
+        cursor,
+        end: Some(end),
+    }
 }
 
 #[cfg(test)]
@@ -1099,6 +1161,42 @@ mod tests {
             })
             .collect();
         assert_eq!(blue, "#############.......");
+    }
+
+    /// Dragged up from far right of one line to far right of another, in a
+    /// code block in a list: the band starts where the mouse is and ends
+    /// where it pressed, in live and plain mode, though live mode lays the
+    /// rows out anew when the selection shows the block's fences.
+    #[test]
+    fn the_band_follows_the_mouse_right_of_the_text() {
+        let text = "- Plug in:\n  ```sh\n  echo test \\\n    && verify\n  ```\n- Store it.\n\n## Checks\n\nRun.";
+        for live in [true, false] {
+            let mut ed = Editor::new(text).unwrap();
+            let mut view = if live { View::live() } else { View::default() };
+            let now = std::time::Instant::now();
+            let shown = rows(&drawn(&mut ed, &mut view, 60, 14));
+            let y = |rows: &[String], w: &str| rows.iter().position(|r| r.contains(w)).unwrap();
+            let press_y = u16::try_from(y(&shown, "Checks")).unwrap();
+            let press = view.position_at(ed.text(), 55, press_y, false);
+            view.mouse(&ed, MouseEvent::Press, 55, press_y);
+            ed.mouse(MouseEvent::Press, press, now);
+            let shown = rows(&drawn(&mut ed, &mut view, 60, 14));
+            let drag_y = u16::try_from(y(&shown, "echo")).unwrap();
+            let drag = view.position_at(ed.text(), 50, drag_y, true);
+            view.mouse(&ed, MouseEvent::Drag, 50, drag_y);
+            ed.mouse(MouseEvent::Drag, drag, now);
+            let grid = drawn(&mut ed, &mut view, 60, 14);
+            let shown = rows(&grid);
+            let blue = |row: usize| -> Vec<u16> {
+                let row = u16::try_from(row).unwrap();
+                (0..60)
+                    .filter(|&x| style_at(&grid, x, row).bg == SELECTED_BG)
+                    .collect()
+            };
+            let (first, last) = (blue(y(&shown, "echo")), blue(y(&shown, "Checks")));
+            assert_eq!((first[0], first.last()), (50, Some(&59)), "{live}");
+            assert_eq!(last.last(), Some(&55), "{live}");
+        }
     }
 
     #[test]
