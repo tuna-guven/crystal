@@ -248,7 +248,10 @@ its style), wiped on reset and drop, written only through
 `Grid::put_str`, with writes outside it clipped, never a panic;
 `ui::frame` turns the difference of two grids into cursor moves and
 styles on the `/dev/tty` fd. 16 and 256 colors, bold, dim, italic,
-underline, reverse and crossed out; no blink, hidden text or RGB. Three
+underline, reverse and crossed out; no blink, hidden text or RGB. Colors
+are the terminal's own, so they follow its theme; a fixed 256-color
+background (code gray, selection blue) carries a fixed text color, so it
+reads on light and dark themes alike. Three
 small, exactly pinned crates instead: `unicode-width` (no `cjk` tables),
 `unicode-segmentation`, and `pulldown-cmark` without default features (no
 HTML writer; Crystal renders and sanitizes every span, [0037](#0037)).
@@ -519,7 +522,7 @@ longer than the row, a space one column past the row staying at its
 end (in the plain editor too). Drawn as written are only the elements the
 cursor is in or beside (an inline tag, inline code, a rule, a heading's
 closing `#`s, a code block's fences while the cursor is in the block,
-its code staying yellow on gray in its box), a line's leading markup while
+its code staying gold on gray in its box), a line's leading markup while
 the cursor is in it; while there is a selection nothing is but those fences (a blue
 background under the styled text, as in Claude Code); a heading
 keeps its icon and color while the cursor is in its text, so typing in
@@ -590,7 +593,7 @@ Esc or Ctrl+C there quits. An outside `SIGTSTP` locks first, then
 suspends. The `restore` question after an unlock waits with the vault
 decrypted, so it has the same limit: with no key for 5 minutes, Crystal
 quits and accepts nothing. There are no settings; colors follow the
-terminal's theme.
+terminal's theme ([0032](#0032)).
 
 ## 0049 The shell starts at the top, like a normal shell {#0049}
 
