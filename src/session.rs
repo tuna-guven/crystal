@@ -926,7 +926,12 @@ mod tests {
             shell.draw(&mut grid);
 
             let mut pager = Pager::open(0);
-            pager.draw(&mut grid, session.notes(), None);
+            pager.draw(
+                &mut grid,
+                session.notes(),
+                None,
+                crate::settings::Settings::default(),
+            );
 
             // The editor as app::run drives it, with link suggestions:
             // `[[` and the canary open the list on the canary's note; it is

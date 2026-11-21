@@ -27,6 +27,7 @@ use crate::model::{NoteText, lines};
 use crate::notes::Notes;
 use crate::pager::{History, Pager, PagerAction, Spot};
 use crate::session::{Change, SaveError, Session};
+use crate::settings::Settings;
 use crate::shell::keys::{Key, MouseEvent};
 use crate::shell::{self, ERROR_STYLE, Shell};
 use crate::term::{Event, Idle, Signals, TerminalGuard, WAKE_CHECK};
@@ -266,6 +267,8 @@ fn run_loop(
     let mut input = Zeroizing::new([0u8; 256]);
     let mut keys = Vec::new();
     let mut mode = Mode::Shell;
+    // In memory only: every unlock starts from the defaults (decision 0078).
+    let settings = Settings::default();
     // A question `rm` or `edit` asked, until the next line.
     // `keys.drain(..)` drops the keys left when the loop breaks.
     let mut question: Option<Question> = None;
@@ -288,9 +291,9 @@ fn run_loop(
             let notes = session.notes();
             match &mut mode {
                 Mode::Shell => shell.draw(grid),
-                Mode::View(pager) => pager.draw(grid, notes, None),
+                Mode::View(pager) => pager.draw(grid, notes, None, settings),
                 Mode::Edit(e) => match &mut e.preview {
-                    Some(pager) => pager.draw(grid, notes, Some(e.editor.text())),
+                    Some(pager) => pager.draw(grid, notes, Some(e.editor.text()), settings),
                     None => {
                         let (name, _) = shown(match &e.target {
                             Target::Note(note) => notes.name(*note),

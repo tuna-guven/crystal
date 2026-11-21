@@ -29,6 +29,7 @@ use zeroize::Zeroizing;
 
 use crate::md::render::{Clickable, LinkTarget, Page, Section, kind_of, render, shown};
 use crate::notes::{Fragment, Notes};
+use crate::settings::Settings;
 use crate::shell::keys::{Key, MouseEvent};
 use crate::ui::grid::{Color, Grid, Mods, Style};
 use crate::ui::layout::Rect;
@@ -103,7 +104,8 @@ pub struct Pager {
     note: usize,
     history: History,
     page: Option<Page>,
-    /// The note area's width the page was rendered for, gutter included.
+    /// The text column's width the page was rendered for, gutter
+    /// included: the readable line length or the note area's width.
     width: u16,
     /// The shown line on the top row.
     scroll: usize,
@@ -520,11 +522,20 @@ impl Pager {
 
     /// The title row, the note, the key line.
     /// Draws the pager. `editor_text` is the editor's current text while
-    /// this pager previews it, else `None`.
-    pub fn draw(&mut self, grid: &mut Grid, notes: &Notes, editor_text: Option<&str>) {
+    /// this pager previews it, else `None`. The note goes in a centered
+    /// column no wider than `settings`' readable line length; the title
+    /// and the key line keep the full width.
+    pub fn draw(
+        &mut self,
+        grid: &mut Grid,
+        notes: &Notes,
+        editor_text: Option<&str>,
+        settings: Settings,
+    ) {
         let area = grid.area();
         let (top, rest) = area.split_top(1);
         let (body, bottom) = rest.split_bottom(1);
+        let body = settings.readable_column(body, GUTTER);
         self.rows = usize::from(body.height).max(1);
         // What the mouse can point at: only what this frame draws.
         self.drawn.clear();
@@ -699,7 +710,7 @@ mod tests {
 
     fn rows(pager: &mut Pager, notes: &Notes, width: u16, height: u16) -> Vec<String> {
         let mut grid = Grid::new(width, height);
-        pager.draw(&mut grid, notes, None);
+        pager.draw(&mut grid, notes, None, Settings::default());
         (0..height)
             .map(|y| {
                 (0..width)
@@ -729,7 +740,7 @@ mod tests {
         let draft = "# Draft\n\nNot saved yet, see [[c]].";
         let mut grid = Grid::new(60, 8);
         let mut p = Pager::preview(0, 1, 0);
-        p.draw(&mut grid, &n, Some(draft));
+        p.draw(&mut grid, &n, Some(draft), Settings::default());
         let shown = |grid: &Grid, y| -> String {
             (0..60).map(|x| grid.cell(x, y).unwrap().symbol()).collect()
         };
@@ -739,14 +750,14 @@ mod tests {
         // A followed link shows the saved note, not the draft.
         p.key(Key::Char('n'), &n);
         p.key(Key::Enter, &n);
-        p.draw(&mut grid, &n, Some(draft));
+        p.draw(&mut grid, &n, Some(draft), Settings::default());
         assert!(shown(&grid, 0).starts_with(" c"));
         assert!(!shown(&grid, 0).contains("preview"));
         assert!((1..7).any(|y| shown(&grid, y).contains("Back to home")));
         assert_eq!(p.key(Key::Ctrl('e'), &n), PagerAction::Edit(2));
         // A plain `view` ignores any text it is handed.
         let mut p = Pager::open(0);
-        p.draw(&mut grid, &n, Some(draft));
+        p.draw(&mut grid, &n, Some(draft), Settings::default());
         assert!(!(1..7).any(|y| shown(&grid, y).contains("Not saved yet")));
         assert_eq!(p.key(Key::Ctrl('e'), &n), PagerAction::Edit(0));
     }
@@ -762,7 +773,7 @@ mod tests {
         let rows = |line, row| -> Vec<String> {
             let mut grid = Grid::new(40, 8);
             let mut p = Pager::preview(0, line, row);
-            p.draw(&mut grid, &n, Some(&draft));
+            p.draw(&mut grid, &n, Some(&draft), Settings::default());
             (1..7)
                 .map(|y| {
                     let row: String = (0..40).map(|x| grid.cell(x, y).unwrap().symbol()).collect();
@@ -791,10 +802,10 @@ mod tests {
         let draft: String = (1..=30).map(|i| format!("para {i}\n\n")).collect();
         let mut grid = Grid::new(40, 8);
         let mut p = Pager::preview(0, 12, 0);
-        p.draw(&mut grid, &n, Some(&draft));
+        p.draw(&mut grid, &n, Some(&draft), Settings::default());
         assert_eq!(p.top_line(), Some((12, 0)));
         p.key(Key::Char('j'), &n);
-        p.draw(&mut grid, &n, Some(&draft));
+        p.draw(&mut grid, &n, Some(&draft), Settings::default());
         assert_eq!(p.top_line(), Some((13, 1)));
     }
 
@@ -836,7 +847,7 @@ mod tests {
         let n = sample();
         let mut p = Pager::open(1);
         let mut grid = Grid::new(40, 10);
-        p.draw(&mut grid, &n, None);
+        p.draw(&mut grid, &n, None, Settings::default());
         assert!((1..9).all(|y| grid.cell(0, y).unwrap().symbol() == " "));
         assert_eq!(grid.cell(1, 1).unwrap().symbol(), " ");
         assert_eq!(grid.cell(2, 1).unwrap().symbol(), "◉");
@@ -1022,7 +1033,7 @@ mod tests {
         let mut grid = Grid::new(40, 12);
         let gutter = |p: &mut Pager, grid: &mut Grid| -> Vec<String> {
             grid.reset();
-            p.draw(grid, &n, None);
+            p.draw(grid, &n, None, Settings::default());
             (1..11)
                 .map(|y| grid.cell(0, y).unwrap().symbol().to_owned())
                 .collect()
@@ -1155,6 +1166,49 @@ mod tests {
         assert_eq!(rows(&mut p, &n, 40, 8)[0], " b");
     }
 
+    /// On a wide screen the note is a centered column, 105 columns of text
+    /// after the gutter; the title and the key line keep the full width.
+    /// Clicks and the heading marker follow the column, and a narrower
+    /// screen gets the full width again.
+    #[test]
+    fn a_wide_screen_centers_the_text() {
+        let n = notes(vec![
+            note(1, "", "home", "# Top\n\nSee [[b]] here."),
+            note(2, "", "b", "B"),
+        ]);
+        let mut p = Pager::open(0);
+        // 140 columns: the column is 107 wide (2 + 105), 16 columns left
+        // of it, 17 right; the text starts at 18, the section's at 20.
+        let shown = rows(&mut p, &n, 140, 8);
+        assert_eq!(shown[0], " home");
+        assert_eq!(shown[1], format!("{}◉ Top", " ".repeat(18)));
+        assert_eq!(shown[3], format!("{}See b here.", " ".repeat(20)));
+        assert!(shown[7].starts_with(HINTS.get(..10).unwrap_or(HINTS)));
+        let long = "word ".repeat(40);
+        let wide = notes(vec![note(1, "", "w", &long)]);
+        let mut q = Pager::open(0);
+        let width = |row: &str| row.trim().chars().count();
+        assert!(
+            rows(&mut q, &wide, 140, 8)[1..4]
+                .iter()
+                .all(|r| width(r) <= 105)
+        );
+        // The marker shows in the gutter left of the text.
+        p.key(at(MouseEvent::Move, 17, 1), &n);
+        assert_eq!(
+            rows(&mut p, &n, 140, 8)[1],
+            format!("{}v ◉ Top", " ".repeat(16))
+        );
+        // Where `b` was at full width: nothing; on `b` in the column: followed.
+        p.key(at(MouseEvent::Press, 8, 3), &n);
+        assert_eq!(p.note, 0);
+        p.key(at(MouseEvent::Press, 24, 3), &n);
+        assert_eq!(rows(&mut p, &n, 140, 8)[0], " b");
+        // A resize to 60 columns renders the page for the full width.
+        p.key(Key::Backspace, &n);
+        assert_eq!(rows(&mut p, &n, 60, 8)[3], "    See b here.");
+    }
+
     /// With folds, paging and the ends count shown lines only, and the
     /// last screen is full.
     #[test]
@@ -1191,7 +1245,7 @@ mod tests {
         let shown = rows(&mut p, &n, 40, 4);
         assert_eq!(shown[0], " work/todo");
         let mut grid = Grid::new(40, 4);
-        p.draw(&mut grid, &n, None);
+        p.draw(&mut grid, &n, None, Settings::default());
         assert!((0..40).all(|x| grid.cell(x, 0).unwrap().style() == TITLE));
         assert!(!TITLE.mods.contains(Mods::REVERSED));
     }
@@ -1323,7 +1377,7 @@ mod tests {
                 // A marker shows only on the row the mouse is over, on a
                 // heading's row: `>` if its section is folded, else `v`.
                 let mut grid = Grid::new(width, height);
-                p.draw(&mut grid, &n, None);
+                p.draw(&mut grid, &n, None, Settings::default());
                 for y in 1..height.saturating_sub(1) {
                     let symbol = grid.cell(0, y).unwrap().symbol();
                     if symbol != " " && p.backlinks.is_none() {

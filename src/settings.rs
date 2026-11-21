@@ -32,11 +32,12 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// The part of `area` the text goes in: its middle columns, at most
-    /// the readable line length, or all of it when that is off.
-    pub fn readable_column(self, area: Rect) -> Rect {
+    /// The part of `area` the text and its `gutter` (the columns left of
+    /// it) go in: its middle columns, the text at most the readable line
+    /// length; all of `area` when that is off.
+    pub fn readable_column(self, area: Rect, gutter: u16) -> Rect {
         match self.readable {
-            Some(columns) => area.centered(columns),
+            Some(columns) => area.centered(columns.saturating_add(gutter)),
             None => area,
         }
     }
@@ -52,19 +53,20 @@ mod tests {
         assert_eq!(s.readable, Some(105));
         let n = s.readable.unwrap_or(0);
         assert!((READABLE_MIN..=READABLE_MAX).contains(&n));
+        // 105 columns of text after a 2-column gutter, 49 left, 49 right.
         assert_eq!(
-            s.readable_column(Rect::new(0, 1, 205, 20)),
-            Rect::new(50, 1, 105, 20)
+            s.readable_column(Rect::new(0, 1, 205, 20), 2),
+            Rect::new(49, 1, 107, 20)
         );
         // A narrower terminal keeps its full width.
         let narrow = Rect::new(0, 1, 90, 20);
-        assert_eq!(s.readable_column(narrow), narrow);
+        assert_eq!(s.readable_column(narrow, 2), narrow);
     }
 
     #[test]
     fn off_is_the_full_width() {
         let s = Settings { readable: None };
         let wide = Rect::new(0, 1, 300, 20);
-        assert_eq!(s.readable_column(wide), wide);
+        assert_eq!(s.readable_column(wide, 2), wide);
     }
 }
