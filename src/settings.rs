@@ -2,15 +2,10 @@
 //! from the defaults; they will move inside `vault.age`. None may loosen
 //! security.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "used by the viewer, live mode and `set` (RL3 to RL5)"
-    )
-)]
-
 use crate::ui::layout::Rect;
+
+/// The setting's name, as `set` takes and shows it.
+pub const READABLE: &str = "readable_line_length";
 
 /// The narrowest and widest readable line length, in columns.
 pub const READABLE_MIN: u16 = 105;
@@ -32,6 +27,31 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// `set NAME VALUE`: changes the setting or says why not, in fixed
+    /// text that never repeats what was typed.
+    pub fn set(&mut self, name: &str, value: &str) -> Result<(), &'static str> {
+        if name != READABLE {
+            return Err("no such setting (set alone lists them)");
+        }
+        self.readable = match value {
+            "off" => None,
+            _ => Some(
+                value
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|n| (READABLE_MIN..=READABLE_MAX).contains(n))
+                    .ok_or("readable_line_length takes 105 to 305 columns, or off")?,
+            ),
+        };
+        Ok(())
+    }
+
+    /// Each setting as `set` shows it: `readable_line_length 105`.
+    pub fn shown(self) -> Vec<String> {
+        let value = self.readable.map_or("off".to_owned(), |n| n.to_string());
+        vec![format!("{READABLE} {value}")]
+    }
+
     /// The part of `area` the text and its `gutter` (the columns left of
     /// it) go in: the text at most the readable line length; all of
     /// `area` when that is off or `area` is not wider. Placed so the body
@@ -104,6 +124,30 @@ mod tests {
             let stopped = c.x == area.x || c.right() == area.right();
             prop_assert!(stopped || right == left || right == left + 1);
         }
+    }
+
+    #[test]
+    fn set_checks_name_and_value() {
+        let mut s = Settings::default();
+        assert_eq!(s.shown(), ["readable_line_length 105"]);
+        assert_eq!(s.set(READABLE, "140"), Ok(()));
+        assert_eq!(s.readable, Some(140));
+        assert_eq!(s.set(READABLE, "off"), Ok(()));
+        assert_eq!(
+            (s.readable, s.shown()),
+            (None, vec!["readable_line_length off".to_owned()])
+        );
+        assert_eq!(s.set(READABLE, "305"), Ok(()));
+        // Refused: the value stays as it was.
+        for bad in [
+            "104", "306", "0", "-1", "80%", "", " 140", "OFF", "1e2", "99999999",
+        ] {
+            assert!(s.set(READABLE, bad).is_err(), "{bad:?}");
+        }
+        assert!(s.set("readable", "140").is_err());
+        assert_eq!(s.readable, Some(305));
+        // The messages are fixed: nothing typed comes back.
+        assert!(!s.set("secret", "x").unwrap_err().contains("secret"));
     }
 
     #[test]

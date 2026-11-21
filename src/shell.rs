@@ -52,8 +52,8 @@ Commands:
   mv OLD NEW    rename or move a note; [[links]] to it follow
   rm NAME       delete a note for good, after you type y
   links         every [[link]] that leads nowhere
-  help          this list
-  clear         clear the screen (Ctrl+L)
+  set           the settings; set readable_line_length N (105 to 305, or off)
+  help, clear   this list; clear the screen (Ctrl+L)
   lock          wipe the notes from memory and ask for the passphrase again
   quit          lock the vault and leave (also exit, or Ctrl+D on an empty line)
 Names with spaces go in quotes: search \"two words\".

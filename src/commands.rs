@@ -1,5 +1,6 @@
 //! The shell's vault commands (decision 0033): `ls`,
-//! `tags`, `find`, `search`, `links`, and the ones that leave the shell:
+//! `tags`, `find`, `search`, `links`, `set` (the settings, kept in
+//! memory, decision 0078), and the ones that leave the shell:
 //! `view` (the pager) and `edit` (the editor, decision 0045, which also
 //! creates a missing note, decision 0038). Each writes its answer into the
 //! shell's scrollback, which sanitizes it; every line holding note text is
@@ -10,6 +11,7 @@ use zeroize::Zeroizing;
 use crate::md::render::{Kind, shown};
 use crate::model::name::{check_folder, check_segment, unique_key};
 use crate::notes::{Found, Notes, cmp_ci};
+use crate::settings::Settings;
 use crate::shell::{ERROR_STYLE, Shell};
 use crate::ui::grid::{Color, Mods, Style};
 
@@ -53,7 +55,13 @@ pub enum Open {
 
 /// Runs `words` (the first is the command); unknown commands are reported.
 /// Returns where to go when the command was `view`, `edit`, `mv` or `rm`.
-pub fn run(notes: &Notes, words: &[Zeroizing<String>], shell: &mut Shell) -> Option<Open> {
+/// `set` changes `settings`.
+pub fn run(
+    notes: &Notes,
+    words: &[Zeroizing<String>],
+    shell: &mut Shell,
+    settings: &mut Settings,
+) -> Option<Open> {
     let args: Vec<&str> = words.iter().skip(1).map(|w| w.as_str()).collect();
     let rest = joined(&args);
     match words.first().map(|w| w.as_str()) {
@@ -62,6 +70,7 @@ pub fn run(notes: &Notes, words: &[Zeroizing<String>], shell: &mut Shell) -> Opt
         Some("find") => find(notes, &rest, shell),
         Some("search") => search(notes, &rest, shell),
         Some("links") => links(notes, shell),
+        Some("set") => set(settings, &args, shell),
         Some("view") => return view(notes, &rest, shell).map(Open::View),
         Some("edit") => return edit(notes, &args, shell),
         Some("mv") => return mv(notes, &args, shell),
@@ -286,6 +295,24 @@ fn links(notes: &Notes, shell: &mut Shell) {
             ],
             Style::PLAIN,
         );
+    }
+}
+
+/// `set` shows the settings; `set NAME VALUE` changes one, then shows
+/// them. They hold no note text.
+fn set(settings: &mut Settings, args: &[&str], shell: &mut Shell) {
+    let result = match args {
+        [] => Ok(()),
+        [name, value] => settings.set(name, value),
+        _ => Err("usage: set NAME VALUE, or set alone to show the settings"),
+    };
+    match result {
+        Ok(()) => {
+            for line in settings.shown() {
+                shell.print(&line, Style::PLAIN);
+            }
+        }
+        Err(message) => shell.print(message, ERROR_STYLE),
     }
 }
 
@@ -599,7 +626,7 @@ mod tests {
     fn output(notes: &Notes, line: &str) -> Vec<String> {
         let mut shell = Shell::new(&VaultName::new("diary".into()).unwrap());
         let words = crate::shell::parse::words(line).unwrap();
-        let viewed = run(notes, &words, &mut shell);
+        let viewed = run(notes, &words, &mut shell, &mut Settings::default());
         assert!(viewed.is_none() || line.starts_with("view"));
         let mut grid = Grid::new(80, 40);
         shell.draw(&mut grid);
@@ -723,7 +750,7 @@ mod tests {
             .collect();
         let mut shell = Shell::new(&VaultName::new("diary".into()).unwrap());
         let words = crate::shell::parse::words("search needle").unwrap();
-        run(&notes(many), &words, &mut shell);
+        run(&notes(many), &words, &mut shell, &mut Settings::default());
         // Each note: its name and at most 3 lines; exactly 100 lines in
         // all, then one line saying more were not shown.
         let shown = shell.output_len();
@@ -756,7 +783,14 @@ mod tests {
             note(3, "", "plan.txt", ""),
         ]);
         let mut shell = Shell::new(&VaultName::new("diary".into()).unwrap());
-        let mut open = |line: &str| run(&n, &crate::shell::parse::words(line).unwrap(), &mut shell);
+        let mut open = |line: &str| {
+            run(
+                &n,
+                &crate::shell::parse::words(line).unwrap(),
+                &mut shell,
+                &mut Settings::default(),
+            )
+        };
         assert!(matches!(open("view work/todo"), Some(Open::View(0))));
         assert!(matches!(open("view TODO"), Some(Open::View(0))));
         assert!(matches!(open("view work/todo.txt"), Some(Open::View(0))));
@@ -772,7 +806,14 @@ mod tests {
     fn edit_opens_or_offers_to_create() {
         let n = sample();
         let mut shell = Shell::new(&VaultName::new("diary".into()).unwrap());
-        let mut open = |line: &str| run(&n, &crate::shell::parse::words(line).unwrap(), &mut shell);
+        let mut open = |line: &str| {
+            run(
+                &n,
+                &crate::shell::parse::words(line).unwrap(),
+                &mut shell,
+                &mut Settings::default(),
+            )
+        };
         assert!(matches!(
             open("edit roadmap"),
             Some(Open::Edit {
@@ -809,7 +850,14 @@ mod tests {
         );
         // `--live` opens a note live and never creates one (step LE1).
         let mut shell = Shell::new(&VaultName::new("diary".into()).unwrap());
-        let mut open = |line: &str| run(&n, &crate::shell::parse::words(line).unwrap(), &mut shell);
+        let mut open = |line: &str| {
+            run(
+                &n,
+                &crate::shell::parse::words(line).unwrap(),
+                &mut shell,
+                &mut Settings::default(),
+            )
+        };
         assert!(matches!(
             open("edit --live roadmap"),
             Some(Open::Edit {
@@ -852,7 +900,7 @@ mod tests {
         fn edit_keeps_the_name_as_typed(name in "[a/ .]{1,12}") {
             let mut shell = Shell::new(&VaultName::new("diary".into()).unwrap());
             let words = [Zeroizing::new("edit".to_owned()), Zeroizing::new(name.clone())];
-            if let Some(Open::Create { folder, title }) = run(&sample(), &words, &mut shell) {
+            if let Some(Open::Create { folder, title }) = run(&sample(), &words, &mut shell, &mut Settings::default()) {
                 let joined = if folder.is_empty() {
                     title.to_string()
                 } else {
@@ -870,7 +918,14 @@ mod tests {
     fn mv_and_rm_check_their_names() {
         let n = sample();
         let mut shell = Shell::new(&VaultName::new("diary".into()).unwrap());
-        let mut open = |line: &str| run(&n, &crate::shell::parse::words(line).unwrap(), &mut shell);
+        let mut open = |line: &str| {
+            run(
+                &n,
+                &crate::shell::parse::words(line).unwrap(),
+                &mut shell,
+                &mut Settings::default(),
+            )
+        };
         match open("mv roadmap \"work/plans/Road map\"") {
             Some(Open::Move {
                 note: 0,
@@ -914,7 +969,12 @@ mod tests {
         };
         let moved = |line: &str| {
             let mut shell = Shell::new(&VaultName::new("diary".into()).unwrap());
-            match run(&n(), &crate::shell::parse::words(line).unwrap(), &mut shell) {
+            match run(
+                &n(),
+                &crate::shell::parse::words(line).unwrap(),
+                &mut shell,
+                &mut Settings::default(),
+            ) {
                 Some(Open::Move {
                     note,
                     folder,
@@ -959,11 +1019,15 @@ mod tests {
     fn view_resolves_names_and_links_lists_broken_ones() {
         let n = sample();
         let mut shell = Shell::new(&VaultName::new("diary".into()).unwrap());
-        let mut view =
-            |line: &str| match run(&n, &crate::shell::parse::words(line).unwrap(), &mut shell) {
-                Some(Open::View(note)) => Some(note),
-                _ => None,
-            };
+        let mut view = |line: &str| match run(
+            &n,
+            &crate::shell::parse::words(line).unwrap(),
+            &mut shell,
+            &mut Settings::default(),
+        ) {
+            Some(Open::View(note)) => Some(note),
+            _ => None,
+        };
         assert_eq!(view("view roadmap"), Some(0));
         assert_eq!(view("view \"work/meeting 2026-11-07\""), Some(1));
         assert_eq!(view("view ideas"), Some(2), "a full name wins");
@@ -991,6 +1055,42 @@ mod tests {
                 "a: [[a#Nowhere]] that note has no such heading"
             ]
         );
+    }
+
+    #[test]
+    fn set_shows_and_changes_settings() {
+        let n = sample();
+        assert_eq!(output(&n, "set"), ["readable_line_length 105"]);
+        assert_eq!(
+            output(&n, "set readable_line_length off"),
+            ["readable_line_length off"]
+        );
+        assert_eq!(
+            output(&n, "set readable_line_length 80"),
+            ["readable_line_length takes 105 to 305 columns, or off"]
+        );
+        assert_eq!(
+            output(&n, "set width 120"),
+            ["no such setting (set alone lists them)"]
+        );
+        for line in ["set readable_line_length", "set a b c"] {
+            assert_eq!(
+                output(&n, line),
+                ["usage: set NAME VALUE, or set alone to show the settings"]
+            );
+        }
+        // Kept from one command to the next; a refused value changes
+        // nothing.
+        let mut shell = Shell::new(&VaultName::new("diary".into()).unwrap());
+        let mut settings = Settings::default();
+        for line in [
+            "set readable_line_length 200",
+            "set readable_line_length 99",
+        ] {
+            let words = crate::shell::parse::words(line).unwrap();
+            assert!(run(&n, &words, &mut shell, &mut settings).is_none());
+        }
+        assert_eq!(settings.readable, Some(200));
     }
 
     #[test]

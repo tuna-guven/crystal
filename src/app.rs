@@ -268,7 +268,7 @@ fn run_loop(
     let mut keys = Vec::new();
     let mut mode = Mode::Shell;
     // In memory only: every unlock starts from the defaults (decision 0078).
-    let settings = Settings::default();
+    let mut settings = Settings::default();
     // A question `rm` or `edit` asked, until the next line.
     // `keys.drain(..)` drops the keys left when the loop breaks.
     let mut question: Option<Question> = None;
@@ -379,7 +379,12 @@ fn run_loop(
                                             continue;
                                         }
                                     }
-                                    match commands::run(session.notes(), &words, shell) {
+                                    match commands::run(
+                                        session.notes(),
+                                        &words,
+                                        shell,
+                                        &mut settings,
+                                    ) {
                                         Some(Open::View(note)) => {
                                             mode = Mode::View(Box::new(Pager::open(note)));
                                         }

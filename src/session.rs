@@ -920,7 +920,12 @@ mod tests {
             let crate::shell::Action::Command(words) = shell.key(Key::Enter) else {
                 panic!("search was not a command");
             };
-            commands::run(session.notes(), &words, &mut shell);
+            commands::run(
+                session.notes(),
+                &words,
+                &mut shell,
+                &mut crate::settings::Settings::default(),
+            );
             shell.key(Key::Up);
             let mut grid = Grid::new(80, 24);
             shell.draw(&mut grid);

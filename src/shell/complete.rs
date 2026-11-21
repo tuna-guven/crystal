@@ -6,9 +6,9 @@
 use zeroize::Zeroizing;
 
 /// Every command word, for completing the first word.
-pub const COMMANDS: [&str; 14] = [
+pub const COMMANDS: [&str; 15] = [
     "clear", "edit", "exit", "find", "help", "links", "lock", "ls", "mv", "quit", "rm", "search",
-    "tags", "view",
+    "set", "tags", "view",
 ];
 
 /// The word the cursor is at the end of. It is what was typed, which may be
