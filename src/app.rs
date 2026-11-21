@@ -12,6 +12,7 @@
 //! wiped on the way out.
 
 use std::error::Error;
+use std::io::Write;
 use std::time::Duration;
 
 use zeroize::Zeroizing;
@@ -33,7 +34,7 @@ use crate::shell::{self, ERROR_STYLE, Shell};
 use crate::term::{Event, Idle, Signals, TerminalGuard, WAKE_CHECK};
 use crate::ui::clipboard::Clipboard;
 use crate::ui::grid::Style;
-use crate::ui::screen::{Mouse, Screen};
+use crate::ui::screen::{BACKGROUND_QUERY, Mouse, Screen};
 use crate::vault::codec::MAX_BODY_BYTES;
 
 const COPIED: &str = "Copied inside Crystal; it never leaves it.";
@@ -263,6 +264,10 @@ fn run_loop(
     clipboard: &mut Clipboard,
 ) -> Result<Outcome, Box<dyn Error>> {
     let mut screen = Screen::new(terminal.size()?);
+    // The terminal's background color: its answer arrives as a `Theme`
+    // key; one that never answers keeps the colors for dark backgrounds
+    // (decision 0079).
+    terminal.output().write_all(BACKGROUND_QUERY)?;
     let mut decoder = shell::keys::Decoder::new();
     let mut input = Zeroizing::new([0u8; 256]);
     let mut keys = Vec::new();
@@ -325,6 +330,14 @@ fn run_loop(
             Event::Keys(n) => {
                 // A read that filled `input` has more bytes waiting.
                 decoder.feed(&input[..n], n < input.len(), &mut keys);
+                // The background's answer is no key the user pressed.
+                keys.retain(|key| match key {
+                    Key::Theme { light } => {
+                        screen.set_light(*light);
+                        false
+                    }
+                    _ => true,
+                });
                 if is_activity(&keys) {
                     last_input = Idle::start();
                 } else if idle_passed(last_input.elapsed(), idle) {

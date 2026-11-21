@@ -42,6 +42,10 @@ pub enum Mouse {
     Motion,
 }
 
+/// Asks the terminal for its background color (OSC 11, ended by ST);
+/// the answer is read as `Key::Theme` (decision 0079).
+pub const BACKGROUND_QUERY: &[u8] = b"\x1b]11;?\x1b\\";
+
 pub struct Screen {
     /// What the terminal shows.
     shown: Grid,
@@ -51,6 +55,8 @@ pub struct Screen {
     full: bool,
     /// Which mouse reports the terminal sends, as last written.
     mouse: Mouse,
+    /// The terminal's background is light (decision 0079).
+    light: bool,
 }
 
 impl Screen {
@@ -61,13 +67,25 @@ impl Screen {
             next: Grid::new(columns, rows),
             full: true,
             mouse: Mouse::Off,
+            light: false,
         }
     }
 
     /// After a resize or a resume: new buffers of the new size, and a full
-    /// redraw on the next frame.
+    /// redraw on the next frame. The background stays as it was answered.
     pub fn redraw_all(&mut self, size: (u16, u16)) {
+        let light = self.light;
         *self = Self::new(size);
+        self.light = light;
+    }
+
+    /// The terminal answered its background color (decision 0079): the
+    /// next frame redraws everything in the colors for it.
+    pub fn set_light(&mut self, light: bool) {
+        if light != self.light {
+            self.light = light;
+            self.full = true;
+        }
     }
 
     /// The size widgets draw into, as (columns, rows).
@@ -86,7 +104,7 @@ impl Screen {
     ) -> io::Result<()> {
         self.next.reset();
         render(&mut self.next);
-        let mut out = FrameWriter::new(out);
+        let mut out = FrameWriter::new(out).light(self.light);
         // Until this frame is written, assume a full redraw is needed: if
         // a write fails, the terminal may show any mix of two frames.
         if mem::replace(&mut self.full, true) {
