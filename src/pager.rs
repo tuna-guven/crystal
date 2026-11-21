@@ -86,10 +86,22 @@ struct Backlinks {
     selected: usize,
 }
 
+/// Where a note left by following a link was: the viewer's scroll, or,
+/// left in the editor, the note line on its top row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spot {
+    Scroll(usize),
+    Line(u32),
+}
+
+/// The notes left by following links, last last: one history for the
+/// viewer and the editor, kept across Ctrl+E, so Backspace goes back
+/// however a note was reached.
+pub type History = Vec<(usize, Spot)>;
+
 pub struct Pager {
     note: usize,
-    /// Notes left by following links, with their scroll.
-    history: Vec<(usize, usize)>,
+    history: History,
     page: Option<Page>,
     /// The note area's width the page was rendered for, gutter included.
     width: u16,
@@ -162,6 +174,17 @@ impl Pager {
             .iter()
             .enumerate()
             .find_map(|(row, &index)| Some((page.number(index)?, row)))
+    }
+
+    /// The history this viewer goes back through (from the editor).
+    pub fn with_history(mut self, history: History) -> Self {
+        self.history = history;
+        self
+    }
+
+    /// The history as it is now (for the editor Ctrl+E opens).
+    pub fn history(&self) -> &History {
+        &self.history
     }
 
     fn lines(&self) -> usize {
@@ -414,7 +437,7 @@ impl Pager {
     /// Opens `note` (or jumps within this one), remembering where we were.
     fn go(&mut self, note: usize, jump: Option<Jump>) {
         if note != self.note {
-            self.history.push((self.note, self.scroll));
+            self.history.push((self.note, Spot::Scroll(self.scroll)));
             self.note = note;
             self.page = None;
             self.scroll = 0;
@@ -426,13 +449,15 @@ impl Pager {
 
     fn back(&mut self) {
         match self.history.pop() {
-            Some((note, scroll)) => {
+            Some((note, spot)) => {
                 self.note = note;
                 self.page = None;
-                self.scroll = scroll;
                 self.folded.clear();
                 self.selected = None;
-                self.jump = None;
+                (self.scroll, self.jump) = match spot {
+                    Spot::Scroll(scroll) => (scroll, None),
+                    Spot::Line(line) => (0, Some(Jump::Line(line as usize, 0))),
+                };
             }
             None => self.notice = Some("This is the first note you opened."),
         }

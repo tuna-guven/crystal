@@ -1122,7 +1122,10 @@ click on a link not drawn as written follows it as here: an internal
 one opens its note live at its heading or `^block` (with unsaved
 changes Crystal says to save first, nothing is lost), a web one only
 says to Ctrl+click it; the press's drag and release go nowhere else.
-Keys stay the editor's: no n/N, Enter or Backspace to go back.
+Keys stay the editor's: no n/N, Enter or Backspace to go back. One
+history serves the viewer and the editor, kept across Ctrl+E, so the
+viewer's Backspace goes back however a note was reached; q in any
+viewer goes to the shell, and an editor Crystal opens itself is live.
 Markers always shown, and gray, were tried and dropped: too much on the
 screen, and too faint to find. The keyboard cursor and its
 orange `>` are gone: j/k and the arrows scroll a row, the wheel three,

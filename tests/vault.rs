@@ -1410,6 +1410,49 @@ fn preview_edits_the_note_a_link_led_to() {
     assert!(ok, "{output}");
 }
 
+/// One history and the same keys however a note was reached: Backspace
+/// in the viewer goes back across Ctrl+E (alpha's preview, a link to
+/// omega, Ctrl+E to edit omega, Ctrl+E again, Backspace: alpha); q in
+/// any viewer goes to the shell; Ctrl+E from `view` opens a live editor.
+#[test]
+fn viewer_keys_are_the_same_however_a_note_was_reached() {
+    let (home, _) = home_with_vault("viewer_history");
+    let mut steps = pass_step(PASS);
+    steps.push((SHELL_READY, b"edit omega\r".to_vec()));
+    steps.push(("Create", b"y\r".to_vec()));
+    steps.push(("Markdown", b"\r".to_vec()));
+    steps.push(("Ctrl+S save", b"zz\x13\x11".to_vec()));
+    steps.push((SHELL_READY, b"quit\r".to_vec()));
+    let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
+    assert!(ok, "{output}");
+
+    let mut steps = pass_step(PASS);
+    steps.push((SHELL_READY, b"edit alpha\r".to_vec()));
+    steps.push(("Create", b"y\r".to_vec()));
+    steps.push(("Markdown", b"\r".to_vec()));
+    steps.push(("Ctrl+S save", b"see [[omega]]\x13".to_vec()));
+    // alpha's preview, the link to omega, Ctrl+E edits omega (live).
+    steps.push(("Saved.", b"\x05".to_vec()));
+    steps.push(("preview", b"n\r".to_vec()));
+    steps.push(("zz", b"\x05".to_vec()));
+    // omega's preview: Backspace is alpha's, q the shell.
+    steps.push(("live", b"\x05".to_vec()));
+    // (Frames draw only what changed: waits are on whole words drawn.)
+    steps.push(("q shell", b"\x7f".to_vec()));
+    steps.push(("omega", b"q".to_vec()));
+    // From `view`, Ctrl+E opens the editor live.
+    steps.push((SHELL_READY, b"view alpha\r".to_vec()));
+    steps.push(("q shell", b"\x05".to_vec()));
+    steps.push(("live", b"\x11".to_vec()));
+    steps.push((SHELL_READY, b"quit\r".to_vec()));
+    let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
+    assert!(ok, "{output}");
+    assert!(
+        !visible(&output).contains("first note you opened"),
+        "{output}"
+    );
+}
+
 /// The mouse in the editor (decision 0073): a click places the cursor, a
 /// drag selects, a double click a word, a triple click a line, and typing
 /// replaces the selection. Reports are turned on

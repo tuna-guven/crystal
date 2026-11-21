@@ -25,7 +25,7 @@ use crate::md::blocks::{add_id, blocks};
 use crate::md::render::{Kind, kind_of, shown};
 use crate::model::{NoteText, lines};
 use crate::notes::Notes;
-use crate::pager::{Pager, PagerAction};
+use crate::pager::{History, Pager, PagerAction, Spot};
 use crate::session::{Change, SaveError, Session};
 use crate::shell::keys::{Key, MouseEvent};
 use crate::shell::{self, ERROR_STYLE, Shell};
@@ -189,6 +189,9 @@ struct Editing {
     view: View,
     target: Target,
     preview: Option<Pager>,
+    /// The notes left by following links before this one, for the
+    /// viewer's Backspace (`Pager::with_history`).
+    history: History,
 }
 
 /// Why a session ended.
@@ -426,11 +429,14 @@ fn run_loop(
                         Mode::View(pager) => match pager.key(key, session.notes()) {
                             PagerAction::Stay => {}
                             PagerAction::Close => mode = Mode::Shell,
+                            // The editor Crystal opens itself is live (a
+                            // text note: plain), the history kept.
                             PagerAction::Edit(note) => {
-                                let top = pager.top_line();
-                                mode = edit(session.notes(), Target::Note(note), false, shell);
+                                let (top, history) = (pager.top_line(), pager.history().clone());
+                                mode = edit(session.notes(), Target::Note(note), true, shell);
                                 if let Mode::Edit(e) = &mut mode {
                                     keep_screen(e, top);
+                                    e.history = history;
                                 }
                             }
                             PagerAction::Copy(note) => {
@@ -446,33 +452,42 @@ fn run_loop(
                         Mode::Edit(e) => {
                             if let Some(pager) = &mut e.preview {
                                 let action = pager.key(key, session.notes());
-                                let top = pager.top_line();
+                                let (top, history) = (pager.top_line(), pager.history().clone());
                                 match action {
                                     PagerAction::Stay => {}
-                                    // Ctrl+E on a note a link led to: that
-                                    // note in the editor, live if this one
-                                    // is; with unsaved changes, back here
+                                    // Ctrl+E on another note (a link or
+                                    // Backspace led there): that note in
+                                    // the editor, live, the history kept;
+                                    // with unsaved changes, back here
                                     // first, so nothing is lost.
                                     PagerAction::Edit(note) if !e.target.is(note) => {
                                         if e.editor.is_dirty() {
                                             e.preview = None;
                                             e.editor.tell(SAVE_FIRST);
                                         } else {
-                                            let live = e.view.is_live();
                                             let target = Target::Note(note);
-                                            mode = edit(session.notes(), target, live, shell);
+                                            mode = edit(session.notes(), target, true, shell);
                                             if let Mode::Edit(e) = &mut mode {
                                                 keep_screen(e, top);
+                                                e.history = history;
                                             }
                                         }
                                     }
-                                    // Ctrl+E on the note being edited, q or
-                                    // Esc: back to the editor, at what was
-                                    // being read.
-                                    PagerAction::Close | PagerAction::Edit(_) => {
+                                    // Ctrl+E on the note being edited: back
+                                    // to the editor, at what was being read.
+                                    PagerAction::Edit(_) => {
                                         e.preview = None;
+                                        e.history = history;
                                         keep_screen(e, top);
                                     }
+                                    // q or Esc: to the shell, as from any
+                                    // viewer; unsaved changes (a demo
+                                    // note) go back to the editor first.
+                                    PagerAction::Close if e.editor.is_dirty() => {
+                                        e.preview = None;
+                                        e.editor.tell(UNSAVED);
+                                    }
+                                    PagerAction::Close => mode = Mode::Shell,
                                     // The text previewed is the editor's,
                                     // unsaved; a note reached by a link is
                                     // its saved one.
@@ -564,7 +579,9 @@ fn run_loop(
                                     match e.target {
                                         _ if e.editor.is_dirty() && !demo => {}
                                         Target::Note(note) => {
-                                            e.preview = Some(Pager::preview(note, line, row));
+                                            let history = e.history.clone();
+                                            let pager = Pager::preview(note, line, row);
+                                            e.preview = Some(pager.with_history(history));
                                         }
                                         Target::New { .. } => e.editor.tell(
                                             "A new note is shown rendered once Ctrl+S saved it.",
@@ -667,10 +684,16 @@ fn follow(
         }
         Ok((note, fragment)) => {
             let mut mode = edit(notes, Target::Note(note), true, shell);
-            if let (Mode::Edit(next), Some(fragment)) = (&mut mode, fragment)
-                && let Some(at) = fragment_at(notes.note(note).body.as_str(), &fragment)
-            {
-                next.editor.jump_to(at);
+            if let Mode::Edit(next) = &mut mode {
+                // This note, at its top line, for the viewer's Backspace.
+                let top = e.view.top_line(e.editor.text());
+                next.history = e.history.clone();
+                next.history.push((from, Spot::Line(top)));
+                if let Some(at) =
+                    fragment.and_then(|f| fragment_at(notes.note(note).body.as_str(), &f))
+                {
+                    next.editor.jump_to(at);
+                }
             }
             Some(mode)
         }
@@ -718,6 +741,7 @@ fn edit(notes: &Notes, target: Target, live: bool, shell: &mut Shell) -> Mode {
             },
             target,
             preview: None,
+            history: History::new(),
         })),
         // The vault's own body limit makes this unreachable.
         Err(_) => {

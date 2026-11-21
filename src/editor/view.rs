@@ -639,6 +639,15 @@ impl View {
             .map(|above| -above)
     }
 
+    /// The note line (from 1, as `model::lines` numbers them) the top row
+    /// is on, or the next numbered one after a blank: where the viewer's
+    /// Backspace comes back to.
+    pub fn top_line(&self, text: &str) -> u32 {
+        let start = line_start(text, self.top.line().min(text.len()));
+        let before = text.get(..start).map_or(0, lines::count);
+        u32::try_from(before + 1).unwrap_or(u32::MAX)
+    }
+
     /// Shows the line starting at `at` on screen row `row` (from 0) in the
     /// next frame: where the viewer was, back from it with Ctrl+E.
     pub fn place(&mut self, at: usize, row: usize) {
