@@ -48,7 +48,7 @@ pub const GUTTER: u16 = 2;
 /// it: `v` for an open section, `>` for a folded one; a click folds or
 /// unfolds it. Bold orange (256-color 208), to find at a glance
 /// (decision 0076). The editor's live mode draws the same.
-pub const MARKER: Style = Style::PLAIN.fg(Color::Indexed(208)).mods(Mods::BOLD);
+pub const MARKER: Style = Style::PLAIN.fg(Color::Indexed(215)).mods(Mods::BOLD);
 /// Shown on a click on a web link, after its address: the terminal opens
 /// it, never Crystal (decisions 0054, 0076).
 pub const WEB_LINK: &str = "Web links open with Ctrl+click: the terminal opens them, not Crystal.";
@@ -1070,7 +1070,7 @@ mod tests {
         assert_eq!(shown[4], "v");
         assert_eq!(shown.iter().filter(|s| *s != " ").count(), 1);
         assert_eq!(grid.cell(0, 5).unwrap().style(), MARKER);
-        assert_eq!(MARKER.fg, Color::Indexed(208));
+        assert_eq!(MARKER.fg, Color::Indexed(215));
         assert!(MARKER.mods.contains(Mods::BOLD));
         // Folded by a click: `>`; unfolded again: `v`.
         p.key(at(MouseEvent::Press, 0, 5), &n);

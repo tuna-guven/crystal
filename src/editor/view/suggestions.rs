@@ -26,8 +26,8 @@ impl View {
     /// list is closed, the cursor was not drawn, or there is no room.
     pub fn draw_suggestions(&mut self, grid: &mut Grid, editor: &Editor, notes: &Notes) {
         /// The suggestion list's rows: the gray of code blocks in the viewer,
-        /// with fixed light text (252) so it reads on light themes too.
-        const LIST: Style = Style::PLAIN.fg(Color::Indexed(252)).bg(CODE_BG);
+        /// with Dracula's foreground (255), swapped on light themes.
+        const LIST: Style = Style::PLAIN.fg(Color::Indexed(255)).bg(CODE_BG);
         const LIST_FOLDER: Style = LIST.mods(Mods::DIM);
         const LIST_HIGHLIGHT: Style = LIST.mods(Mods::REVERSED);
         const LIST_HIGHLIGHT_FOLDER: Style = LIST.mods(Mods::REVERSED.union(Mods::DIM));

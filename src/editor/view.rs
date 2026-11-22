@@ -86,14 +86,16 @@ use crate::ui::widgets::status_line;
 /// The title bar: the note's name in bold on the terminal's background.
 const TITLE: Style = Style::PLAIN.mods(Mods::BOLD);
 const HINT: Style = Style::PLAIN.mods(Mods::DIM);
-/// The selection's background, as Claude Code's: a dark blue under each
-/// character's own color and look (256-color 24, `#005f87`).
-const SELECTED_BG: Color = Color::Indexed(24);
-/// Text in the terminal's own color turns white (231) on the blue, so a
-/// light theme's dark text stays readable; colored text keeps its color.
-const SELECTED_FG: Color = Color::Indexed(231);
+/// The selection's background: a Dracula purple-gray (256-color 60,
+/// `#5f5f87`) under each character's own color and look; Alucard's on a
+/// light theme (decision 0079).
+const SELECTED_BG: Color = Color::Indexed(60);
+/// Text in the terminal's own color turns Dracula's foreground (255) on
+/// it; colored text keeps its color.
+const SELECTED_FG: Color = Color::Indexed(255);
 
-/// `style` selected: on the blue, in white if it had the terminal's color.
+/// `style` selected: on the selection color, in its foreground if it had
+/// the terminal's color.
 fn selected(style: Style) -> Style {
     let style = style.bg(SELECTED_BG);
     if style.fg == Color::Default {

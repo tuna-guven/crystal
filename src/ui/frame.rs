@@ -185,20 +185,21 @@ fn write_style<W: Write>(out: &mut FrameWriter<W>, style: Style) -> io::Result<(
     out.write_all(b"m")
 }
 
-/// A fixed color chosen for a dark background, as on a light one
-/// (decision 0079): the code gray 236 becomes light gray 254, the code
-/// gold 221 dark gold 130, the list's light text 252 dark gray 236, the
-/// selection blue 24 light blue 153 and its white 231 black 16, the
-/// quote bar's bright black (often pale on light themes) mid gray 243.
-/// The terminal's own colors already follow its theme.
+/// A fixed color, Dracula's for a dark background, as Alucard's (Dracula
+/// light) on a light one (decision 0079), each the nearest of the 256:
+/// the code and list gray 238 becomes light gray 254, the code green 84
+/// dark green 28, the foreground 255 dark gray 235, the selection 60
+/// lavender 189, the quote bar's comment 61 olive 101, the heading
+/// marker's orange 215 dark orange 130. The terminal's own colors already
+/// follow its theme.
 fn for_light(color: Color) -> Color {
     match color {
-        Color::Indexed(236) => Color::Indexed(254),
-        Color::Indexed(221) => Color::Indexed(130),
-        Color::Indexed(252) => Color::Indexed(236),
-        Color::Indexed(24) => Color::Indexed(153),
-        Color::Indexed(231) => Color::Indexed(16),
-        Color::DarkGray => Color::Indexed(243),
+        Color::Indexed(238) => Color::Indexed(254),
+        Color::Indexed(84) => Color::Indexed(28),
+        Color::Indexed(255) => Color::Indexed(235),
+        Color::Indexed(60) => Color::Indexed(189),
+        Color::Indexed(61) => Color::Indexed(101),
+        Color::Indexed(215) => Color::Indexed(130),
         other => other,
     }
 }
@@ -541,10 +542,10 @@ mod tests {
     fn light_backgrounds_swap_the_fixed_colors() {
         let shown = Grid::new(4, 1);
         let mut next = Grid::new(4, 1);
-        let code = Style::PLAIN.fg(Color::Indexed(221)).bg(Color::Indexed(236));
+        let code = Style::PLAIN.fg(Color::Indexed(84)).bg(Color::Indexed(238));
         next.put_str(0, 0, "c", code, 1);
         next.put_str(1, 0, "r", Style::PLAIN.fg(Color::Red), 1);
-        next.put_str(2, 0, "q", Style::PLAIN.fg(Color::DarkGray), 1);
+        next.put_str(2, 0, "q", Style::PLAIN.fg(Color::Indexed(61)), 1);
         let written = |light: bool| {
             let mut bytes = Vec::new();
             draw(
@@ -557,11 +558,11 @@ mod tests {
         };
         assert_eq!(
             written(false),
-            "\x1b[0m\x1b[1;1H\x1b[0;38;5;221;48;5;236mc\x1b[0;31mr\x1b[0;90mq\x1b[0m"
+            "\x1b[0m\x1b[1;1H\x1b[0;38;5;84;48;5;238mc\x1b[0;31mr\x1b[0;38;5;61mq\x1b[0m"
         );
         assert_eq!(
             written(true),
-            "\x1b[0m\x1b[1;1H\x1b[0;38;5;130;48;5;254mc\x1b[0;31mr\x1b[0;38;5;243mq\x1b[0m"
+            "\x1b[0m\x1b[1;1H\x1b[0;38;5;28;48;5;254mc\x1b[0;31mr\x1b[0;38;5;101mq\x1b[0m"
         );
         assert_eq!(next.cell(0, 0).unwrap().style(), code);
     }
