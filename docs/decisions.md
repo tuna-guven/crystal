@@ -522,8 +522,8 @@ longer than the row, a space one column past the row staying at its
 end (in the plain editor too). Drawn as written are only the elements the
 cursor is in or beside (an inline tag, inline code, a rule, a heading's
 closing `#`s, a code block's fences while the cursor is in the block,
-its code staying green on gray in its box), a line's leading markup while
-the cursor is in it; while there is a selection nothing is but those fences (a blue
+its code staying yellow on gray in its box), a line's leading markup while
+the cursor is in it; while there is a selection nothing is but those fences (a purple-gray
 background under the styled text, as in Claude Code); a heading
 keeps its icon and color while the cursor is in its text, so typing in
 it stays in its style. What is not being edited works as in the
@@ -1192,10 +1192,11 @@ by BEL or ST, light when its luminance is over half) and `ESC [ ? 997 ;
 1 n` (dark) or `; 2 n` (light) are kept; every other OSC string or `?`
 report is dropped whole, never typed, and none is activity for
 auto-lock. Every way out of the screen and every prompt turns the
-reports off, so none reaches the shell or a passphrase. The fixed colors
-follow Dracula, each the nearest of the 256: its current-line gray for
-code and the link list, green code, its comment color for quote bars,
-orange heading markers, a purple-gray selection; on a light background
-`ui::frame` writes Alucard's (Dracula light) instead. A terminal that
-never answers keeps the dark set. No setting and no new syscall: writes
-and reads on the `/dev/tty` fd.
+reports off, so none reaches the shell or a passphrase. Code is the
+terminal's own yellow on a dark gray box (236), which `ui::frame` writes
+light yellow (230) on a light background; the other fixed colors follow
+Dracula, each the nearest of the 256 (its comment color for quote bars,
+orange heading markers, a purple-gray selection), and Alucard's (Dracula
+light) on a light background. A terminal that never answers keeps the
+dark set. No setting and no new syscall: writes and reads on the
+`/dev/tty` fd.

@@ -95,13 +95,13 @@ const SPACES: &str = "                ";
 
 const PLAIN: Style = Style::PLAIN;
 const DIM: Style = Style::PLAIN.mods(Mods::DIM);
-/// The background code stands out on: Dracula's current-line gray
-/// (`#44475a`, 256-color 238). Fixed, so text on it gets a fixed color
-/// too; `ui::frame` swaps both for Alucard's on a light theme
-/// (decision 0079).
-pub const CODE_BG: Color = Color::Indexed(238);
-/// Inline code and the inside of a code block's box: Dracula green (84).
-pub const CODE: Style = Style::PLAIN.fg(Color::Indexed(84)).bg(CODE_BG);
+/// The background code stands out on: 256-color dark gray 236;
+/// `ui::frame` writes it light yellow on a light theme (decision 0079).
+pub const CODE_BG: Color = Color::Indexed(236);
+/// Inline code and the inside of a code block's box: the terminal's own
+/// yellow, light in dark themes and dark in light ones, so it reads on
+/// either box.
+pub const CODE: Style = Style::PLAIN.fg(Color::Yellow).bg(CODE_BG);
 /// A quote's bar: Dracula's comment color (61).
 pub const QUOTE_BAR: Style = Style::PLAIN.fg(Color::Indexed(61));
 pub const LINK: Style = Style::PLAIN.fg(Color::Cyan).mods(Mods::UNDERLINED);

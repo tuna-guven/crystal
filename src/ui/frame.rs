@@ -185,17 +185,16 @@ fn write_style<W: Write>(out: &mut FrameWriter<W>, style: Style) -> io::Result<(
     out.write_all(b"m")
 }
 
-/// A fixed color, Dracula's for a dark background, as Alucard's (Dracula
-/// light) on a light one (decision 0079), each the nearest of the 256:
-/// the code and list gray 238 becomes light gray 254, the code green 84
-/// dark green 28, the foreground 255 dark gray 235, the selection 60
+/// A fixed color for a dark background, as on a light one (decision
+/// 0079), each the nearest of the 256: the code and list box's dark gray
+/// 236 becomes light yellow 230 (code text is the terminal's own yellow,
+/// dark in light themes), the foreground 255 dark gray 235, the selection 60
 /// lavender 189, the quote bar's comment 61 olive 101, the heading
 /// marker's orange 215 dark orange 130. The terminal's own colors already
 /// follow its theme.
 fn for_light(color: Color) -> Color {
     match color {
-        Color::Indexed(238) => Color::Indexed(254),
-        Color::Indexed(84) => Color::Indexed(28),
+        Color::Indexed(236) => Color::Indexed(230),
         Color::Indexed(255) => Color::Indexed(235),
         Color::Indexed(60) => Color::Indexed(189),
         Color::Indexed(61) => Color::Indexed(101),
@@ -542,7 +541,7 @@ mod tests {
     fn light_backgrounds_swap_the_fixed_colors() {
         let shown = Grid::new(4, 1);
         let mut next = Grid::new(4, 1);
-        let code = Style::PLAIN.fg(Color::Indexed(84)).bg(Color::Indexed(238));
+        let code = Style::PLAIN.fg(Color::Yellow).bg(Color::Indexed(236));
         next.put_str(0, 0, "c", code, 1);
         next.put_str(1, 0, "r", Style::PLAIN.fg(Color::Red), 1);
         next.put_str(2, 0, "q", Style::PLAIN.fg(Color::Indexed(61)), 1);
@@ -558,11 +557,11 @@ mod tests {
         };
         assert_eq!(
             written(false),
-            "\x1b[0m\x1b[1;1H\x1b[0;38;5;84;48;5;238mc\x1b[0;31mr\x1b[0;38;5;61mq\x1b[0m"
+            "\x1b[0m\x1b[1;1H\x1b[0;33;48;5;236mc\x1b[0;31mr\x1b[0;38;5;61mq\x1b[0m"
         );
         assert_eq!(
             written(true),
-            "\x1b[0m\x1b[1;1H\x1b[0;38;5;28;48;5;254mc\x1b[0;31mr\x1b[0;38;5;101mq\x1b[0m"
+            "\x1b[0m\x1b[1;1H\x1b[0;33;48;5;230mc\x1b[0;31mr\x1b[0;38;5;101mq\x1b[0m"
         );
         assert_eq!(next.cell(0, 0).unwrap().style(), code);
     }
