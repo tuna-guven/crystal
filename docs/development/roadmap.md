@@ -48,7 +48,7 @@ About 1 500 to 1 800 lines in all.
 
 | Step | What | Check |
 | --- | --- | --- |
-| MD0 | Decision 0080 written first, as the target: the syntax supported, the compatibility rule, the declined list; frontmatter `tags:` counted as tags; dependencies.md's renderer row. Docs only | `mdbook build` |
+| MD0 (done) | Decision 0080 written first, as the target: the syntax supported, the compatibility rule, the declined list; frontmatter `tags:` counted as tags; dependencies.md's renderer row. Docs only | `mdbook build` |
 | MD1 | One parser options constant, `md::OPTIONS`, used by `render`, `blocks`, `notes` (two places) and live mode; today `blocks` and `notes` lack strikethrough. About 10 lines | A property test: the links, tags and blocks found are the same with the indexer's and the renderer's parse |
 | MD2 | Frontmatter: `ENABLE_YAML_STYLE_METADATA_BLOCKS`; today a leading `---` block shows as a rule and a setext heading. Drawn as a small properties block, keys dimmed, values plain; a line Crystal cannot read stays as written, dimmed. `md::props`, a small reader for `key: value`, `[a, b]` and `- a` lists; no YAML crate. About 120 lines | Golden tests; the escape corpus with frontmatter stays inert |
 | MD3 | Frontmatter in the index: `tags:` (and `tag:`) count as tags, as in Obsidian; nothing else in frontmatter is scanned for `#tags`, links or blocks (a YAML `# comment` is no tag). About 40 lines | `tags` and `find` tests |

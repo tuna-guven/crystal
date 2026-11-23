@@ -1200,3 +1200,21 @@ orange heading markers, a purple-gray selection), and Alucard's (Dracula
 light) on a light background. A terminal that never answers keeps the
 dark set. No setting and no new syscall: writes and reads on the
 `/dev/tty` fd.
+
+## 0080 Notes speak GitHub and Obsidian Markdown, nothing of their own {#0080}
+
+*2026-11-23.* Asked for usability, with no security benefit. Besides
+CommonMark, tables, strikethrough, task lists and `[[links]]`, notes
+gain frontmatter (shown as properties; `tags:` counts as tags, and
+nothing else in it is scanned for tags, links or blocks), footnotes
+(`[^1]` and inline `^[…]`, definitions shown where written), callouts
+(`> [!type] Title`, folded by `-`, GitHub's alerts included),
+`==highlight==`, `%%comments%%`, bare `https://`, `http://` and `www.`
+links (each still passing the OSC 8 check of [0054](#0054)), and math
+shown as TeX, common commands turned into Unicode. Every parse uses the
+same options, so the index and the screen never disagree. Crystal adds
+no syntax of its own: anything beyond these is a callout type or a
+frontmatter key, so a note reads the same in Obsidian and on GitHub.
+Not rendered: images, Mermaid, embedded notes (a link, [0034](#0034)),
+two-dimensional math and HTML, each a parser or decoder on hostile text
+for little gain.
