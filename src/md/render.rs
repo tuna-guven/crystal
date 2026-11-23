@@ -11,9 +11,9 @@
 //!   items), block quotes, rules, tables boxed with aligned columns, links
 //!   (clickable, decision 0054, when
 //!   `md::link::clickable` accepts the target, else with their address
-//!   dimmed after them), Obsidian `[[links]]`, images as `[image: alt]`, raw HTML
-//!   dimmed and literal. A line break in the note stays a line break, as
-//!   in Obsidian's reading view. Nothing is ever opened or followed here.
+//!   dimmed after them), Obsidian `[[links]]` (an `![[embed]]` too),
+//!   images as `[image: alt]`, raw HTML dimmed and literal. A line break
+//!   in the note stays a line break, as in Obsidian's reading view. Nothing is ever opened or followed here.
 //! - **Line numbers:** each row records the number of the note line that
 //!   starts on it, from the parser's source offsets (decision 0053),
 //!   counting lines with text only (`model::lines`, decision 0055);
@@ -35,12 +35,11 @@ use std::ops::Range;
 
 use zeroize::Zeroizing;
 
-use pulldown_cmark::{
-    Alignment, CowStr, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd,
-};
+use pulldown_cmark::{Alignment, CowStr, Event, HeadingLevel, LinkType, Parser, Tag, TagEnd};
 
 use super::link::clickable;
 use super::safe::{SafeText, sanitize};
+use super::{OPTIONS, heading_text, push_wiped};
 use crate::model::lines;
 use crate::ui::grid::{Color, Grid, Mods, Style, display_width};
 #[cfg(test)]
@@ -119,12 +118,6 @@ pub fn heading_mark(level: HeadingLevel) -> (&'static str, Style) {
     };
     (icon, PLAIN.fg(color).mods(Mods::BOLD))
 }
-
-/// The Markdown the renderer reads; the editor's live mode reads the same.
-pub const OPTIONS: Options = Options::ENABLE_TABLES
-    .union(Options::ENABLE_STRIKETHROUGH)
-    .union(Options::ENABLE_TASKLISTS)
-    .union(Options::ENABLE_WIKILINKS);
 
 /// Where a run's text comes from.
 #[derive(Clone)]
@@ -475,6 +468,9 @@ struct Builder<'s> {
     styles: Vec<Style>,
     /// Link addresses to show at the end of each open link.
     links: Vec<Option<Text>>,
+    /// For each open image, whether it is an `![[embed]]`, drawn as the
+    /// note link it is (decision 0080).
+    embeds: Vec<bool>,
     /// A blank line goes before the next block.
     blank: bool,
     /// The `[[link]]` being read, if any.
@@ -484,6 +480,8 @@ struct Builder<'s> {
     urls: Vec<Text>,
     page_links: Vec<PageLink>,
     headings: Vec<(Zeroizing<String>, usize)>,
+    /// The heading being read: its text by `md::heading_text`.
+    heading: Option<Zeroizing<String>>,
     blocks: Vec<(Zeroizing<String>, usize)>,
     /// The table being read: drawn whole at its end, once every column's
     /// width is known.
@@ -570,12 +568,14 @@ impl<'s> Builder<'s> {
             content: Vec::new(),
             styles: vec![PLAIN],
             links: Vec::new(),
+            embeds: Vec::new(),
             blank: false,
             current_link: None,
             current_url: None,
             urls: Vec::new(),
             page_links: Vec::new(),
             headings: Vec::new(),
+            heading: None,
             blocks: Vec::new(),
             table: None,
             section_indent: 0,
@@ -595,19 +595,6 @@ impl<'s> Builder<'s> {
             Text::Fixed(s) => s,
             Text::Rule => "",
         }
-    }
-
-    /// The block's text from content run `from` on, for a heading.
-    fn content_text(&self, from: usize) -> Zeroizing<String> {
-        let parts: Vec<&str> = self.content[from..]
-            .iter()
-            .map(|r| self.text_of(&r.text))
-            .collect();
-        let mut text = Zeroizing::new(String::with_capacity(parts.iter().map(|p| p.len()).sum()));
-        for part in parts {
-            text.push_str(part);
-        }
-        text
     }
 
     /// A trailing ` ^id` on the block: hidden, and its line recorded.
@@ -697,11 +684,17 @@ impl<'s> Builder<'s> {
     }
 
     fn markdown(&mut self) {
-        let options = OPTIONS;
         // The parser borrows the sanitized text for 's, apart from `self`.
         let source: &'s SafeText = self.source;
-        for (event, range) in Parser::new_ext(source.as_str(), options).into_offset_iter() {
+        for (event, range) in Parser::new_ext(source.as_str(), OPTIONS).into_offset_iter() {
             self.at = range.start;
+            // A heading's text as the index reads it, not as drawn. Its
+            // source is at least as long (entities only shrink).
+            if let Event::Start(Tag::Heading { .. }) = event {
+                self.heading = Some(Zeroizing::new(String::with_capacity(range.len())));
+            } else if let (Some(h), Some(text)) = (&mut self.heading, heading_text(&event)) {
+                push_wiped(h, text);
+            }
             self.event(event);
         }
         self.flush();
@@ -872,7 +865,24 @@ impl<'s> Builder<'s> {
                 self.links.push(shown);
                 self.push_style(|s| LINK.mods(s.mods | Mods::UNDERLINED));
             }
+            // An embed, `![[name]]`, is a link to the note, as the index
+            // counts it; its note is not drawn here (0080).
+            Tag::Image {
+                link_type: link_type @ LinkType::WikiLink { .. },
+                dest_url,
+                title,
+                id,
+            } => {
+                self.embeds.push(true);
+                self.start(Tag::Link {
+                    link_type,
+                    dest_url,
+                    title,
+                    id,
+                });
+            }
             Tag::Image { .. } => {
+                self.embeds.push(false);
                 self.add(Text::Fixed("[image: "), DIM);
                 self.links.push(None);
                 self.push_style(|_| DIM);
@@ -902,7 +912,7 @@ impl<'s> Builder<'s> {
             }
             TagEnd::Heading(level) => {
                 self.pop_style();
-                let text = self.content_text(0);
+                let text = self.heading.take().unwrap_or_default();
                 self.headings.push((text, self.line_starts.len()));
                 self.flush();
                 // The icon's marker.
@@ -971,6 +981,7 @@ impl<'s> Builder<'s> {
                     self.add(Text::Fixed(")"), DIM);
                 }
             }
+            TagEnd::Image if self.embeds.pop() == Some(true) => self.end(TagEnd::Link),
             TagEnd::Image => {
                 self.pop_style();
                 self.links.pop();
@@ -1790,6 +1801,33 @@ mod tests {
             got,
             [(0, 1, 12), (2, 2, 8), (6, 3, 8), (8, 2, 12), (12, 1, 15)]
         );
+    }
+
+    /// An embed is drawn and followed as the note link the index counts
+    /// (decision 0080); an image stays `[image: alt]`. A heading's text is
+    /// read as the index reads it: no link address, HTML kept, a line
+    /// break one space.
+    #[test]
+    fn embeds_are_links_and_headings_read_as_indexed() {
+        let page = render("see ![[e#H]] and ![x](y.png)", Kind::Markdown, 40, true);
+        assert_eq!(page.link_count(), 1);
+        assert_eq!(page.link_target(0), "e#H");
+        assert_eq!(
+            md("see ![[e#H]] and ![x](y.png)", 40),
+            ["see e#H and [image: x]"]
+        );
+        let page = render(
+            "# [x](rel) <b>y</b>
+
+a
+b
+---",
+            Kind::Markdown,
+            40,
+            true,
+        );
+        assert_eq!(page.heading_line("x <b>y</b>"), Some(0));
+        assert!(page.heading_line("a b").is_some());
     }
 
     #[test]

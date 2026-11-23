@@ -556,7 +556,7 @@ fn code_width(text: &str, line: &Line) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::md::render::OPTIONS;
+    use crate::md::OPTIONS;
     use pulldown_cmark::Parser;
 
     fn layout(text: &str) -> Layout {

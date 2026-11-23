@@ -14,10 +14,11 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, LinkType, Parser, Tag, TagEnd};
 use zeroize::Zeroizing;
 
 use crate::md::render::{Kind, block_id, kind_of};
+use crate::md::{OPTIONS, heading_text, push_wiped};
 use crate::model::Note;
 use crate::model::name::{NameKey, unique_key};
 use crate::vault::codec::VaultContents;
@@ -474,8 +475,10 @@ fn scan(body: &str) -> Scan {
     let mut headings = Vec::new();
     let mut heading: Option<Zeroizing<String>> = None;
     let mut in_code = false;
-    let options = Options::ENABLE_WIKILINKS | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
-    for (event, range) in Parser::new_ext(body, options).into_offset_iter() {
+    for (event, range) in Parser::new_ext(body, OPTIONS).into_offset_iter() {
+        if let (Some(h), Some(text)) = (&mut heading, heading_text(&event)) {
+            push_wiped(h, text);
+        }
         match event {
             Event::Start(Tag::CodeBlock(_)) => in_code = true,
             Event::End(TagEnd::CodeBlock) => in_code = false,
@@ -485,22 +488,11 @@ fn scan(body: &str) -> Scan {
                 heading = Some(Zeroizing::new(String::with_capacity(range.len())));
             }
             Event::End(TagEnd::Heading(_)) => headings.extend(heading.take()),
-            Event::Text(text) if heading.is_some() => {
-                if let Some(h) = &mut heading {
-                    push_wiped(h, &text);
-                }
-                tags_in(&text, &mut tags);
-            }
-            // Inline code is part of a heading's text but holds no tags.
-            Event::Code(text) => {
-                if let Some(h) = &mut heading {
-                    push_wiped(h, &text);
-                }
-            }
+            // Inline code and HTML hold no tags.
             Event::Text(text) if !in_code => tags_in(&text, &mut tags),
             // An embed, `![[name]]`, is parsed as an image; as in Obsidian
-            // it is a link too (backlinks, `links`), shown as a plain link
-            // (decision 0034).
+            // it is a link too (backlinks, `links`), drawn as a link to
+            // the note (decision 0080).
             Event::Start(
                 Tag::Link {
                     link_type: LinkType::WikiLink { .. },
@@ -534,9 +526,8 @@ fn scan(body: &str) -> Scan {
 /// links; empty names
 /// (`[[#heading]]`) are left out.
 fn link_names(body: &str) -> Vec<Range<usize>> {
-    let options = Options::ENABLE_WIKILINKS | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
     let mut names = Vec::new();
-    for (event, range) in Parser::new_ext(body, options).into_offset_iter() {
+    for (event, range) in Parser::new_ext(body, OPTIONS).into_offset_iter() {
         // An embed, `![[name]]`, is parsed as an image; it names a note
         // the same way.
         let dest_url = match event {
@@ -572,18 +563,6 @@ fn link_names(body: &str) -> Vec<Range<usize>> {
 
 /// `#tag` at the start or after whitespace: letters, digits, `_`, `-`,
 /// `/`, and not only digits (`#1` is not a tag).
-/// Appends `text` to `buffer`; if it would not fit, moves to a larger
-/// buffer first so the old one is wiped, never reallocated in place.
-fn push_wiped(buffer: &mut Zeroizing<String>, text: &str) {
-    let needed = buffer.len() + text.len();
-    if needed > buffer.capacity() {
-        let mut larger = Zeroizing::new(String::with_capacity(needed.max(buffer.capacity() * 2)));
-        larger.push_str(buffer);
-        *buffer = larger;
-    }
-    buffer.push_str(text);
-}
-
 fn tags_in(text: &str, out: &mut Vec<Zeroizing<String>>) {
     let mut previous = ' ';
     let mut chars = text.char_indices().peekable();
@@ -958,5 +937,62 @@ pub(crate) mod tests {
         assert_eq!(n.backlinks(1), [0]);
         let broken: Vec<&str> = n.broken_links().iter().map(|(_, t, _)| *t).collect();
         assert_eq!(broken, ["gone"]);
+    }
+
+    /// Notes built from pieces of the Markdown Crystal knows and of the
+    /// syntax it will learn (decision 0080), one block prefix per line.
+    fn markdown() -> impl proptest::strategy::Strategy<Value = String> {
+        use proptest::prelude::*;
+        let prefix = prop::sample::select(vec![
+            "",
+            "",
+            "- ",
+            "1. ",
+            "> ",
+            "> [!tip] ",
+            "# ",
+            "## ",
+            "```",
+            "    ",
+            "| a | b |",
+            "|---|---|",
+            "---",
+            "* [ ] ",
+            "[^1]: ",
+            "$$",
+        ]);
+        let piece = prop::sample::select(vec![
+            "[[a]]", "[[b#H]]", "[[c|d]]", "![[e]]", "[[#H]]", "~~", "~", "`", "*", "_", "#t",
+            "\\", "$", "|", "[^1]", "^[", "]", "==", "%%", " ", "x", "<b>",
+        ]);
+        prop::collection::vec((prefix, prop::collection::vec(piece, 0..8)), 0..10).prop_map(
+            |lines| {
+                lines
+                    .into_iter()
+                    .map(|(p, t)| format!("{p}{}", t.concat()))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            },
+        )
+    }
+
+    proptest::proptest! {
+        /// The index and the screen parse a note the same way (md::OPTIONS):
+        /// the links the index counts are the ones the viewer draws, in
+        /// order, and every indexed heading is one the viewer and live mode
+        /// can jump to.
+        #[test]
+        fn index_and_screen_agree(body in markdown()) {
+            let page = crate::md::render::render(&body, Kind::Markdown, 80, true);
+            let indexed = scan(&body);
+            let drawn: Vec<&str> = (0..page.link_count()).map(|i| page.link_target(i)).collect();
+            let links: Vec<&str> = indexed.links.iter().map(|l| l.as_str()).collect();
+            proptest::prop_assert_eq!(links, drawn);
+            for heading in &indexed.headings {
+                proptest::prop_assert!(page.heading_line(heading).is_some());
+                let jump = crate::editor::live::fragment_at(&body, &Fragment::Heading(heading));
+                proptest::prop_assert!(jump.is_some());
+            }
+        }
     }
 }

@@ -5,7 +5,7 @@
 //! icons, standing in for the line's leading markup).
 //!
 //! The text is parsed with pulldown-cmark, as the viewer parses it
-//! (`render::OPTIONS`), keeping each event's source range. Text the
+//! (`md::OPTIONS`), keeping each event's source range. Text the
 //! parser decodes (entities, escapes) is never used: a run is always a
 //! range of the editor's own text, drawn through the editor's own checks,
 //! or a fixed string from here.
@@ -29,7 +29,8 @@ use zeroize::Zeroizing;
 
 use crate::md::blocks::blocks;
 use crate::md::link::clickable;
-use crate::md::render::{CODE, LINK, OPTIONS, QUOTE_BAR, eq_ci, heading_mark};
+use crate::md::render::{CODE, LINK, QUOTE_BAR, eq_ci, heading_mark};
+use crate::md::{OPTIONS, heading_text};
 use crate::notes::Fragment;
 use crate::ui::grid::{Mods, Style, display_width};
 
@@ -137,12 +138,6 @@ pub fn fragment_at(body: &str, fragment: &Fragment<'_>) -> Option<usize> {
                     Event::Start(Tag::Heading { .. }) => {
                         open = Some((None, Zeroizing::new(String::new())));
                     }
-                    Event::Text(t) | Event::Code(t) => {
-                        if let Some((start, text)) = &mut open {
-                            start.get_or_insert(range.start);
-                            text.push_str(&t);
-                        }
-                    }
                     Event::End(TagEnd::Heading(_)) => {
                         if let Some((start, text)) = open.take()
                             && eq_ci(&text, heading)
@@ -150,7 +145,15 @@ pub fn fragment_at(body: &str, fragment: &Fragment<'_>) -> Option<usize> {
                             return Some(start.unwrap_or(range.start));
                         }
                     }
-                    _ => {}
+                    // The heading's text as the index reads it.
+                    _ => {
+                        if let (Some((start, text)), Some(t)) = (&mut open, heading_text(&event)) {
+                            if !matches!(event, Event::SoftBreak | Event::HardBreak) {
+                                start.get_or_insert(range.start);
+                            }
+                            text.push_str(t);
+                        }
+                    }
                 }
             }
             None
@@ -187,13 +190,22 @@ pub fn parse(text: &str, indent_sections: bool) -> Parsed {
                 let mut inner = frame;
                 // A link a click follows: a `[[link]]`, or a web address
                 // the viewer would make clickable; its target where it is
-                // written (one decoded from escapes is not followed).
-                if let Tag::Link {
-                    link_type,
-                    dest_url,
-                    ..
-                } = &tag
-                {
+                // written (one decoded from escapes is not followed). An
+                // embed, `![[name]]`, is a link to its note (0080).
+                let link = match &tag {
+                    Tag::Link {
+                        link_type,
+                        dest_url,
+                        ..
+                    }
+                    | Tag::Image {
+                        link_type: link_type @ LinkType::WikiLink { .. },
+                        dest_url,
+                        ..
+                    } => Some((link_type, dest_url)),
+                    _ => None,
+                };
+                if let Some((link_type, dest_url)) = link {
                     let wiki = matches!(link_type, LinkType::WikiLink { .. });
                     let found = text[range.clone()].find(&**dest_url);
                     if let Some(i) = found.filter(|_| !dest_url.is_empty())
@@ -229,7 +241,11 @@ pub fn parse(text: &str, indent_sections: bool) -> Parsed {
                     Tag::Emphasis => inner.style = add(frame.style, Mods::ITALIC),
                     Tag::Strong => inner.style = add(frame.style, Mods::BOLD),
                     Tag::Strikethrough => inner.style = add(frame.style, Mods::CROSSED_OUT),
-                    Tag::Link { .. } => inner.style = LINK,
+                    Tag::Link { .. }
+                    | Tag::Image {
+                        link_type: LinkType::WikiLink { .. },
+                        ..
+                    } => inner.style = LINK,
                     Tag::Image { .. } => inner.style = add(frame.style, Mods::DIM),
                     Tag::Heading { level, .. } => inner.style = heading_mark(level).1,
                     // A table's header, bold as in the viewer.
@@ -624,6 +640,11 @@ mod tests {
             [("Note#Head", false), ("https://example.org", true)]
         );
         assert_eq!(&text[links[0].range.clone()], "[[Note#Head|alias]]");
+        // An embed is a note link too (decision 0080); an image is none.
+        let text = "![[Note]] ![x](y.png)";
+        let links = parse(text, true).links;
+        assert_eq!(links.len(), 1);
+        assert_eq!(&text[links[0].target.clone()], "Note");
     }
 
     /// Where a link's fragment leads (step LF3): a heading's text, matched
@@ -636,6 +657,9 @@ mod tests {
         assert_eq!(fragment_at(body, &Fragment::Block("abc")), Some(28));
         assert_eq!(fragment_at(body, &Fragment::Heading("none")), None);
         assert_eq!(fragment_at(body, &Fragment::Block("zzz")), None);
+        // Read as the index reads it: HTML kept, a line break one space.
+        let body = "a <b>\nc\n---\n";
+        assert_eq!(fragment_at(body, &Fragment::Heading("a <b> c")), Some(0));
     }
 
     /// A table's cells and column widths as drawn (step LT1): hidden

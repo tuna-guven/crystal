@@ -1215,6 +1215,6 @@ shown as TeX, common commands turned into Unicode. Every parse uses the
 same options, so the index and the screen never disagree. Crystal adds
 no syntax of its own: anything beyond these is a callout type or a
 frontmatter key, so a note reads the same in Obsidian and on GitHub.
-Not rendered: images, Mermaid, embedded notes (a link, [0034](#0034)),
+Not rendered: images, Mermaid, embedded notes (drawn and followed as a link),
 two-dimensional math and HTML, each a parser or decoder on hostile text
 for little gain.

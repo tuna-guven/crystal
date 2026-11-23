@@ -21,15 +21,11 @@
 
 use std::ops::Range;
 
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use zeroize::Zeroizing;
 
+use super::OPTIONS;
 use super::render::block_id;
-
-/// The note index's parser options (`notes::scan`).
-const OPTIONS: Options = Options::ENABLE_WIKILINKS
-    .union(Options::ENABLE_TABLES)
-    .union(Options::ENABLE_TASKLISTS);
 
 /// A block of a note. No Debug: it points into note text.
 pub struct Block {
