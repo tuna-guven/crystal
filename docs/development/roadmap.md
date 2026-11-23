@@ -32,6 +32,46 @@ scrolls; after `[[` it suggests notes to link, filtered as you type.
 `edit --live` (an experiment) shows the Markdown styled on every line
 but the cursor's, as in Obsidian's live preview.
 
+## Steps MD0 to MD22 (GitHub and Obsidian Markdown, then beyond)
+
+Asked by the user (2026-11-23): notes compatible with GitHub Flavored
+Markdown and Obsidian Flavored Markdown, then beyond; the order below
+agreed the same day. One rule for everything here: what Crystal adds
+reads sensibly in Obsidian and on GitHub, so only syntax they already
+know (callout types, frontmatter keys), never new marks. Each element is
+drawn the same in the viewer and in live mode (`live_rows_are_the_viewers`
+gets a case for each). Declined: images in the terminal (image decoders
+on hostile bytes), Mermaid (stays a code block), transclusion of
+`![[note]]` (stays a link, 0034), two-dimensional math (fractions,
+matrices), rendered HTML. Sizes are lines of code; tests come on top.
+About 1 500 to 1 800 lines in all.
+
+| Step | What | Check |
+| --- | --- | --- |
+| MD0 | Decision 0080 written first, as the target: the syntax supported, the compatibility rule, the declined list; frontmatter `tags:` counted as tags; dependencies.md's renderer row. Docs only | `mdbook build` |
+| MD1 | One parser options constant, `md::OPTIONS`, used by `render`, `blocks`, `notes` (two places) and live mode; today `blocks` and `notes` lack strikethrough. About 10 lines | A property test: the links, tags and blocks found are the same with the indexer's and the renderer's parse |
+| MD2 | Frontmatter: `ENABLE_YAML_STYLE_METADATA_BLOCKS`; today a leading `---` block shows as a rule and a setext heading. Drawn as a small properties block, keys dimmed, values plain; a line Crystal cannot read stays as written, dimmed. `md::props`, a small reader for `key: value`, `[a, b]` and `- a` lists; no YAML crate. About 120 lines | Golden tests; the escape corpus with frontmatter stays inert |
+| MD3 | Frontmatter in the index: `tags:` (and `tag:`) count as tags, as in Obsidian; nothing else in frontmatter is scanned for `#tags`, links or blocks (a YAML `# comment` is no tag). About 40 lines | `tags` and `find` tests |
+| MD4 | Frontmatter in live mode, the same rows; the guide. About 60 lines | `live_rows_are_the_viewers` |
+| MD5 | Footnotes `[^1]`: `ENABLE_FOOTNOTES`. A reference drawn as a superscript number (`¹`, numbered by first reference, as on GitHub), clickable to its definition; a definition drawn where it is written, its number clickable back (moving definitions to the end, as Obsidian's reading view does, could not match live mode, which draws in place). An undefined `[^x]` stays as written. About 150 lines | Golden tests; jump tests in the pager |
+| MD6 | Inline footnotes `^[text]` (Obsidian; pulldown-cmark has none): a superscript number, the text dimmed in place. About 60 lines | Golden tests; not inside code |
+| MD7 | Footnotes in live mode, clicks too; the guide. About 100 lines | `live_rows_are_the_viewers`; click tests |
+| MD8 | Callouts: a quote whose first line is `> [!type] Title` (GitHub's five alerts are the same syntax). Obsidian's types and aliases, case-insensitive, each with a label and a color from both palettes (0079); an unknown type looks like `note`; no title means the type's label. Bar and title in the callout's color, title bold; nested callouts through nested quotes. About 150 lines | Golden tests for every type, light and dark |
+| MD9 | Callout folding: `-` folded at first, `+` open, toggled by a click or Enter on the title, with the heading fold's code. About 50 lines | Pager fold tests |
+| MD10 | Callouts in live mode, folding too; the guide. About 100 lines | `live_rows_are_the_viewers`; fold tests |
+| MD11 | `> [!secret]`: its body drawn as one fixed `•••••••• (click to show)` line (the same for any length, so the length does not show), shown on a click or Enter, hidden again on leaving the note, Ctrl+E and lock. In live mode it is shown only while the cursor is inside, as any line being edited. `search` and the shell show a hit inside it as `[secret]`. A plain callout in Obsidian and on GitHub. About 120 lines | Tests that no grapheme of the body reaches the grid until shown, nor `search`'s output |
+| MD12 | Decision 0081: what `[!secret]` protects (a look over the shoulder, a screen share, a screenshot) and what not (it is in memory and the vault as any note text, and the editor shows it); threat model A1 or a new row; the guide | `mdbook build` |
+| MD13 | Highlight `==text==` (Obsidian; pulldown-cmark has none): pairs found in each block's source outside code, so `==a *b* c==` works across emphasis; an unmatched `==` stays as written. A highlight background in both palettes. About 90 lines | Golden and property tests (pairs never cross a block or code) |
+| MD14 | Highlight in live mode. About 60 lines | `live_rows_are_the_viewers` |
+| MD15 | Comments `%%…%%`, inline and across lines: ranges found on the source outside code spans and blocks, hidden in the viewer. Links and tags inside them indexed or not as Obsidian does, checked against Obsidian in the step. About 110 lines | Golden tests; a comment inside code stays code |
+| MD16 | Comments in live mode, drawn as Obsidian's live preview does (checked in the step); the guide. About 80 lines | `live_rows_are_the_viewers` |
+| MD17 | Bare links (GitHub): `https://`, `http://` and `www.` in text outside code and links, ended by GitHub's rules for trailing punctuation and brackets; `www.` opens as `https://`. Each passes `link::clickable` like any link (A3). About 90 lines | Tests from GitHub's spec examples; the escape corpus |
+| MD18 | Bare links in live mode, clicks too; the guide. About 50 lines | `live_rows_are_the_viewers` |
+| MD19 | Math, first tier: `ENABLE_MATH`, so `_` and `*` inside `$…$` and `$$…$$` are no longer emphasis; TeX drawn as written in the code style, `$$` blocks as code blocks; viewer and live mode. About 30 lines | Golden tests (`$a_1 + b_1$` keeps its underscores) |
+| MD20 | Math, second tier: `md::tex`, about 200 commands to Unicode (Greek letters, operators, relations, arrows, sets, `\sum`, `\int`, `\infty`), `^` and `_` with one character or a braced group as superscript and subscript where Unicode has every character; anything else stays TeX as written. Shared by the viewer and live mode, drawn as fixed replacement text. About 250 lines | Table tests; a property test that unknown input comes out unchanged |
+| MD21 | Task toggle: in the editor (live mode and plain), a click on a task's `[ ]` or `[x]` toggles exactly that marker's one byte as an undoable edit, saved as any edit; nothing changes unless the parser marks those three bytes as a task. The viewer stays read-only. The guide. About 100 lines | Editor tests; undo restores the text |
+| MD22 | Security review of MD0 to MD21 (parser paths on hostile text, the secret callout, bare links); decision 0080 brought up to what was built; status. Docs and fixes only | Every check in CLAUDE.md |
+
 ## Steps LL1 to LL3 (Landlock ABI 10; done)
 
 Asked by the user (2026-11-20) when `landlock` 0.4.8 brought ABI 10:
