@@ -32,7 +32,7 @@ scrolls; after `[[` it suggests notes to link, filtered as you type.
 `edit --live` (an experiment) shows the Markdown styled on every line
 but the cursor's, as in Obsidian's live preview.
 
-## Steps CB1 to CB9 (callouts as boxes, not quotes)
+## Steps CB1 to CB16 (callouts as boxes, not quotes)
 
 Asked 2026-11-29: `> [!note]` and a plain `> ` quote looked alike (the
 same `│` bar, only its color told them apart); draw callouts as Obsidian
@@ -54,11 +54,14 @@ No extra rows above and below the box: live mode keeps the viewer's rows.
 | CB6a (done) | `Look::bar` goes: nothing draws a callout's bar | No dead code |
 | CB7 (done) | Setup guide: `view` and `edit --live` | The book states what is drawn |
 | CB8 (done) | This table | |
-| CB9 | Security review; every check in CLAUDE.md | |
-
-Known, left as is: in live mode a gap row right before a callout nested
-without a blank line takes the inner callout's tint (the viewer the
-outer's), and a boxed table in a callout is not tinted.
+| CB9 (done) | Security review; every check in CLAUDE.md | No findings; `cargo audit` and `cargo deny` flagged RUSTSEC-2026-0620, published that day |
+| CB10 (done) | `Cargo.lock`: `curve25519-dalek` 5.0.0 to 5.1.0 | RUSTSEC-2026-0620 (AVX-512 backend; X25519 and Crystal's build unaffected); the checks pass |
+| CB11 (done) | Decision 0051 notes the version and why | Crypto versions are recorded there |
+| CB12, CB13 (done) | Live layout: `Line::gap_fill`, the tint around a block before it opens; `Look::gap_fill` | The gap before a callout opened right after a block was on the new callout's tint |
+| CB14 (done) | Live boxed tables in a callout: borders, `│`s, padding and text on its tint, to the right edge | They were untinted, the viewer's are not |
+| CB15 (done) | The view: gap rows on `gap_fill`, table borders to the edge; the cell-by-cell test adds both cases | Live mode as the viewer |
+| CB16 (done) | This table | |
+| CB17 (done) | Security review of CB10 to CB15; every check in CLAUDE.md | No findings |
 
 ## Steps LK0 to LK9 (Obsidian parity: Markdown links to notes, aliases, nested tags)
 

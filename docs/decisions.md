@@ -624,7 +624,9 @@ RustCrypto and dalek maintain. The move changed no behaviour: the
 C2SP/CCTV vectors and the stored age files pass unchanged, byte for byte.
 New transitive crates (`hybrid-array`, `ctutils`, `cmov`) were approved.
 The next upgrade follows the same rule: exact pins, and the vectors and
-stored files decide.
+stored files decide. `curve25519-dalek` (under `x25519-dalek`) is at 5.1.0
+for RUSTSEC-2026-0620, an AVX-512 bug that never reached Crystal: X25519
+is unaffected, and Crystal never builds that backend.
 
 ## 0052 The viewer folds sections {#0052}
 

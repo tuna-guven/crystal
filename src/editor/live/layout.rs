@@ -68,6 +68,10 @@ pub struct Line {
     /// In a callout: the innermost one's tint, for its text and the rest
     /// of its rows (CB4).
     pub fill: Option<Color>,
+    /// With `gap`: the gap row's tint, the innermost callout's before the
+    /// block opened, as the viewer's blank row has it; a callout opened
+    /// by this line is not yet around it (CB12).
+    pub gap_fill: Option<Color>,
 }
 
 /// The note's lines, in order, and the pieces their prefixes use.
@@ -167,8 +171,9 @@ pub struct Builder<'a> {
     /// The last line laid out (fences and underlines aside) is blank: the
     /// note's own separator.
     blank_since: bool,
-    /// The next line laid out gets `Line::gap`.
+    /// The next line laid out gets `Line::gap`, and `Line::gap_fill`.
     gap_next: bool,
+    gap_fill_next: Option<Color>,
     /// For each open quote, its index in `Layout::callouts` if it is a
     /// foldable callout.
     callouts: Vec<Option<usize>>,
@@ -208,6 +213,7 @@ impl<'a> Builder<'a> {
             ended: false,
             blank_since: false,
             gap_next: false,
+            gap_fill_next: None,
         }
     }
 
@@ -353,6 +359,7 @@ impl<'a> Builder<'a> {
                 gap: false,
                 code: None,
                 fill: None,
+                gap_fill: None,
             });
             self.next = self.next_end + 1;
             self.next_end = self.end_of(self.next);
@@ -370,12 +377,29 @@ impl<'a> Builder<'a> {
     }
 
     /// A block starts (the viewer's `start_block`): after another, with no
-    /// blank line between them in the note, its first line gets a gap.
+    /// blank line between them in the note, its first line gets a gap, on
+    /// the tint of the callouts open before the block (CB12).
     fn block(&mut self) {
         if self.ended {
             self.gap_next = !self.blank_since && !self.layout.lines.is_empty();
+            self.gap_fill_next = None;
+            if self.gap_next {
+                self.gap_fill_next = self.tint();
+            }
             self.ended = false;
         }
+    }
+
+    /// The innermost open callout's tint, as `prefix` finds it.
+    fn tint(&self) -> Option<Color> {
+        self.containers
+            .iter()
+            .take(MAX_LEVELS)
+            .filter_map(|c| match c {
+                Container::Callout(t) => Some(*t),
+                _ => None,
+            })
+            .next_back()
     }
 
     /// The layout, every line laid out.
@@ -638,6 +662,7 @@ impl<'a> Builder<'a> {
             gap: std::mem::take(&mut self.gap_next),
             code: None,
             fill,
+            gap_fill: self.gap_fill_next.take(),
         });
         self.next = self.next_end + 1;
         self.next_end = self.end_of(self.next);

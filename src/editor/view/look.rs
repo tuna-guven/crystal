@@ -733,6 +733,18 @@ impl Look {
         }
     }
 
+    /// The tint of the viewer's blank row before the line starting at
+    /// `start` (`Drawn::Gap`): the callouts' around it before its block
+    /// opened, so a callout the line opens starts below it (CB13).
+    pub fn gap_fill(&self, start: usize) -> Option<Color> {
+        let lines = &self.layout.lines;
+        let i = lines.partition_point(|line| line.markup.start <= start);
+        i.checked_sub(1)
+            .and_then(|i| lines.get(i))
+            .filter(|line| line.markup.start == start)
+            .and_then(|line| line.gap_fill)
+    }
+
     /// How the grapheme starting at `at` is drawn, and its style. A fixed
     /// string is drawn once, at its run's start; the rest of the run is
     /// hidden.

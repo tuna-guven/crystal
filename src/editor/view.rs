@@ -475,8 +475,17 @@ impl View {
             }
             if row.drawn {
                 let mut x = area.x;
-                for (piece, style) in self.look.pieces(next) {
+                let pieces = self.look.pieces(next);
+                for (piece, style) in pieces {
                     x += grid.put_str(x, y, piece, *style, area.right().saturating_sub(x));
+                }
+                // A table's border in a callout: on its tint (its last
+                // piece's) to the right edge, as the viewer's (CB15).
+                if let Some(&(_, last)) = pieces.last()
+                    && last.bg != Color::Default
+                {
+                    let room = area.right().saturating_sub(x);
+                    grid.fill(Rect::new(x, y, room, 1), Style::PLAIN.bg(last.bg));
                 }
                 if let Some(Drawn::Gap) = self.look.drawn_row(next) {
                     draw_gap(grid, Rect::new(area.x, y, area.width, 1), &self.look, next);
@@ -837,18 +846,24 @@ fn drawn_style(editor: &Editor, live: &Look, at: usize) -> Style {
 /// The viewer's blank row between two blocks (`Drawn::Gap`) before the
 /// line at `next`: in a callout, its tint from the callout's column to
 /// the right edge, as the viewer's blank rows in one (CB6b). Its prefix
-/// pieces give their background only: no bar or marker. A gap before a
-/// callout nested without a blank line takes the inner tint, where the
-/// viewer keeps the outer one.
+/// pieces give their background only: no bar or marker. The tint is the
+/// one around the line's block (`Look::gap_fill`, CB15): a callout the
+/// line opens starts below the gap, its own tint replaced by the outer
+/// one (none at the top level), as in the viewer.
 fn draw_gap(grid: &mut Grid, area: Rect, live: &Look, next: RowStart) {
-    let prefix = live.prefix(next.line());
-    let Some(tint) = prefix.fill else {
+    let Some(tint) = live.gap_fill(next.line()) else {
         return;
     };
+    let prefix = live.prefix(next.line());
     let mut x = area.x.saturating_add(prefix.spaces);
     for (piece, style) in prefix.pieces {
-        // A code line's gray space is the callout's tint here.
-        let bg = if *style == CODE { tint } else { style.bg };
+        // A code line's gray space, and the tint of a callout the line
+        // opens, are the outer callout's tint here.
+        let bg = if *style == CODE || Some(style.bg) == prefix.fill {
+            tint
+        } else {
+            style.bg
+        };
         let blank = &SPACES[..display_width(piece).min(SPACES.len())];
         let room = area.right().saturating_sub(x);
         x += grid.put_str(x, area.y, blank, Style::PLAIN.bg(bg), room);
@@ -2323,13 +2338,16 @@ mod tests {
     /// Callouts in live mode (MD10, CB6b): every word in the viewer's
     /// row and column, the cursor away, and every cell on the viewer's
     /// background: the tinted box to the right edge, its blank and gap
-    /// rows, code keeping its gray; the cursor on the first line shows
-    /// its `[!type]`, still on the tint.
+    /// rows (the gap before a callout on the tint around it, CB15), code
+    /// keeping its gray, a table in one tinted (CB14); the cursor on the
+    /// first line shows its `[!type]`, still on the tint.
     #[test]
     fn live_callouts_are_the_viewers() {
         let text = "> [!tip] Use *alpha*\n> bravo\n\n> [!WARNING]\n> charlie\n\n> [!my_type]\n\n\
                     > > [!quote] delta\n> > echo\n\n> [!info]+ Open hotel\n> india\n\n\
-                    > [!note] kilo\n> - lima\n>\n> ```\n> mike\n> ```\n\njuliet";
+                    > [!note] kilo\n> - lima\n>\n> ```\n> mike\n> ```\n\n\
+                    november\n> [!tip] oscar\n> papa\n> > [!bug] quebec\n> > romeo\n\n\
+                    > [!example] sierra\n> | a | b |\n> |---|---|\n> | tango | u |\n\njuliet";
         let words = [
             "Use",
             "alpha",
@@ -2344,15 +2362,22 @@ mod tests {
             "kilo",
             "lima",
             "mike",
+            "november",
+            "oscar",
+            "papa",
+            "quebec",
+            "romeo",
+            "sierra",
+            "tango",
             "juliet",
         ];
         let page = crate::md::render::render(text, crate::md::render::Kind::Markdown, 70, true);
-        let mut viewer = Grid::new(70, 28);
-        page.draw(&mut viewer, Rect::new(0, 0, 70, 28), 0);
+        let mut viewer = Grid::new(70, 48);
+        page.draw(&mut viewer, Rect::new(0, 0, 70, 48), 0);
         let mut ed = Editor::new(text).unwrap();
         ed.jump_to(text.len());
         let mut view = View::live();
-        let live = drawn(&mut ed, &mut view, 73, 30);
+        let live = drawn(&mut ed, &mut view, 73, 50);
         for word in words {
             let seen = find(&viewer, word).map(|(x, y)| (x + GUTTER, y + 1));
             assert!(

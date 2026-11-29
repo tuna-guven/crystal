@@ -27,10 +27,10 @@ use super::look::{BORDER, BOTTOM, CONTINUED, Drawn, Editing, Hiding, Look};
 use super::rows::{Row, RowStart};
 use super::{drawn_style, put_grapheme};
 use crate::editor::Editor;
-use crate::editor::live::layout::{Layout, Piece, Table};
+use crate::editor::live::layout::{Layout, Piece, Table, on};
 use crate::editor::live::{self, Run, Show, cell_reach, line_end};
 use crate::md::render::{DASHES, QUOTE_BAR, fit_columns};
-use crate::ui::grid::{Grid, Style, display_width};
+use crate::ui::grid::{Color, Grid, Style, display_width};
 use crate::ui::layout::Rect;
 use crate::ui::wrap::{Span, wrap_each};
 
@@ -57,6 +57,9 @@ pub struct Boxed {
     /// reach (`live::cell_reach`, the spaces after the text); none for the
     /// `|---|` line.
     cells: Vec<Range<usize>>,
+    /// In a callout: its tint, under the whole row to the right edge, as
+    /// the viewer draws a table in one (CB14).
+    fill: Option<Color>,
 }
 
 impl Boxed {
@@ -201,6 +204,7 @@ pub fn tables(
             continue;
         }
         let prefix = layout.prefix(&first.rest).to_vec();
+        let fill = first.fill;
         let mut natural = column_widths(text, runs, table);
         // The cursor after spaces typed at a cell's end (step TB6): its
         // column widens to hold it, so it moves as each space goes in.
@@ -217,15 +221,33 @@ pub fn tables(
             continue;
         };
         let widths = &widths;
-        let top = border(&mut layout.pieces, &prefix, widths, ["┌─", "─┬─", "─┐"]);
+        let top = border(
+            &mut layout.pieces,
+            &prefix,
+            widths,
+            ["┌─", "─┬─", "─┐"],
+            fill,
+        );
         drawn.push((start, BORDER, Drawn::Pieces(top)));
         // Between two body rows, as the viewer draws them.
         for &(row, _) in table.rows.iter().skip(2) {
-            let inner = border(&mut layout.pieces, &prefix, widths, ["├─", "─┼─", "─┤"]);
+            let inner = border(
+                &mut layout.pieces,
+                &prefix,
+                widths,
+                ["├─", "─┼─", "─┤"],
+                fill,
+            );
             drawn.push((start_of(row), BORDER, Drawn::Pieces(inner)));
         }
         if after.is_some() {
-            let bottom = border(&mut layout.pieces, &prefix, widths, ["└─", "─┴─", "─┘"]);
+            let bottom = border(
+                &mut layout.pieces,
+                &prefix,
+                widths,
+                ["└─", "─┴─", "─┘"],
+                fill,
+            );
             drawn.push((at, BOTTOM, Drawn::Pieces(bottom)));
         }
         // Its lines (step LW2): the `|---|` line as `├─┼─┤`, a row as
@@ -238,7 +260,7 @@ pub fn tables(
             let rows = match cells {
                 Some((_, cells)) => wrapped(text, runs, cells, widths, end),
                 None => {
-                    border_row(&mut first, widths, ["├─", "─┼─", "─┤"]);
+                    border_row(&mut first, widths, ["├─", "─┼─", "─┤"], fill);
                     Vec::new()
                 }
             };
@@ -270,6 +292,7 @@ pub fn tables(
                     let reach = |cell: &Range<usize>| cell.start..cell_reach(text, cell);
                     cells.iter().map(reach).collect()
                 }),
+                fill,
             });
         }
     }
@@ -346,20 +369,28 @@ fn border(
     prefix: &[Piece],
     widths: &[u16],
     ends: [&'static str; 3],
+    fill: Option<Color>,
 ) -> Range<u32> {
     let mut row = prefix.to_vec();
-    border_row(&mut row, widths, ends);
+    border_row(&mut row, widths, ends, fill);
     store(pieces, &row)
 }
 
 /// Adds a border's `left`, each column's dashes with `mid` between them,
-/// and `right` to `row`, in the viewer's gray.
-fn border_row(row: &mut Vec<Piece>, widths: &[u16], [left, mid, right]: [&'static str; 3]) {
+/// and `right` to `row`, in the viewer's gray, on a callout's tint
+/// (`fill`, CB14).
+fn border_row(
+    row: &mut Vec<Piece>,
+    widths: &[u16],
+    [left, mid, right]: [&'static str; 3],
+    fill: Option<Color>,
+) {
+    let bar = on(QUOTE_BAR, fill);
     for (c, &width) in widths.iter().enumerate() {
-        row.push((if c == 0 { left } else { mid }, QUOTE_BAR));
-        repeat(row, DASHES, width, QUOTE_BAR);
+        row.push((if c == 0 { left } else { mid }, bar));
+        repeat(row, DASHES, width, bar);
     }
-    row.push((right, QUOTE_BAR));
+    row.push((right, bar));
 }
 
 /// Adds `row` to `pieces`; returns its range.
@@ -421,10 +452,17 @@ pub fn draw_boxed(
     for (piece, style) in live.layout.prefix(prefix) {
         x += grid.put_str(x, y, piece, *style, room(x));
     }
+    // In a callout: its tint from here to the right edge, the padding
+    // and the space past the box included (CB14).
+    let fill = boxed.fill;
+    if let Some(tint) = fill {
+        grid.fill(Rect::new(x, y, room(x), 1), Style::PLAIN.bg(tint));
+    }
+    let bar = on(QUOTE_BAR, fill);
     // The `|---|` line has no cells: its prefix is its `├─┼─┤`.
     let cells = boxed.rows.get(row)?;
     for (c, cell) in cells.iter().enumerate() {
-        x += grid.put_str(x, y, if c == 0 { "│ " } else { " │ " }, QUOTE_BAR, room(x));
+        x += grid.put_str(x, y, if c == 0 { "│ " } else { " │ " }, bar, room(x));
         // Spaces typed after the text, the cursor after them, pad as text
         // would (step TB6): a right-aligned cell moves left as they go in.
         let typed = match spot {
@@ -438,7 +476,7 @@ pub fn draw_boxed(
         let mut column = 0;
         for (i, grapheme) in text[cell.clone()].grapheme_indices(true) {
             let at = cell.start + i;
-            let style = drawn_style(editor, live, at);
+            let style = on(drawn_style(editor, live, at), fill);
             let here = x.saturating_add(u16::try_from(column).unwrap_or(u16::MAX));
             if at == cursor {
                 drawn_at = Some(here);
@@ -466,9 +504,9 @@ pub fn draw_boxed(
         }
         x = start.saturating_add(boxed.widths[c]);
     }
-    grid.put_str(x, y, " │", QUOTE_BAR, room(x));
+    grid.put_str(x, y, " │", bar, room(x));
     if let Some(here) = after_text {
-        let style = drawn_style(editor, live, cursor);
+        let style = on(drawn_style(editor, live, cursor), fill);
         grid.put_str(here, y, " ", style, room(here).min(1));
     }
     drawn_at
