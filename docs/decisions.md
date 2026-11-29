@@ -1243,3 +1243,17 @@ target (`links`), its headings and block ids (the `[[` popup) and its
 links (backlinks, `mv`) can show. A footnote in its body takes no
 number, so the numbers shown do not tell what it holds. In Obsidian and
 on GitHub it is a plain callout.
+
+## 0082 Markdown links to notes, aliases and nested tags, as in Obsidian {#0082}
+
+*2026-11-29.* Asked for usability, with no security benefit. A Markdown
+link whose destination names a note, `[text](Folder/My%20note.md#Heading)`
+(percent-encoded and `.md` optional, as Obsidian writes it), is a link as
+`[[Folder/My note#Heading]]` is: drawn as its text and followed, counted
+in backlinks and `links`, rewritten by `mv`. Its path only ever names a
+note in the vault, never a file, so it reaches nothing outside the vault,
+and it is never an OSC 8 target. A note's `aliases` property lists other
+names for it: the `[[` suggestions offer them and write `[[Title|alias]]`,
+as Obsidian does, and an alias is no link target of its own; Obsidian's
+unlinked mentions are not shown. A nested tag, `#a/b`, counts for `#a`
+too: `tags` lists it under its parent, and `ls #a` finds it.

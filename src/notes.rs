@@ -18,6 +18,7 @@ use pulldown_cmark::{Event, LinkType, Tag, TagEnd};
 use zeroize::Zeroizing;
 
 use crate::md::comment::{comments, hidden};
+use crate::md::notelink::note_link;
 use crate::md::props;
 use crate::md::render::{Kind, block_id, kind_of};
 use crate::md::{events, heading_text, push_wiped};
@@ -40,12 +41,31 @@ pub struct Notes {
     by_title: HashMap<NameKey, Vec<usize>>,
     /// By lowercased tag; sorted by `tags()`.
     tags: HashMap<NameKey, TagEntry>,
-    /// `[[link]]` targets per note.
-    links: Vec<Vec<Zeroizing<String>>>,
+    /// The links per note (`[[…]]` and Markdown links to notes).
+    links: Vec<Vec<Link>>,
     /// Heading texts per note.
     headings: Vec<Vec<Zeroizing<String>>>,
     /// Block ids per note.
     blocks: Vec<Vec<Zeroizing<String>>>,
+}
+
+/// How a link was written (LK2, decision 0082).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    /// `[[name#fragment]]`, `![[embed]]`, a property's `[[link]]`.
+    Wiki,
+    /// `[text](path#fragment)` or `![text](path)` naming a note
+    /// (`md::notelink`); one to another file type (`pic.png`) is none, as
+    /// such files are attachments in Obsidian and Crystal has none.
+    Markdown,
+}
+
+/// A link as the index holds it. No Debug: it holds note text.
+pub struct Link {
+    /// The target, `name#fragment`, as a `[[link]]` writes it (a
+    /// Markdown link's path decoded).
+    pub target: Zeroizing<String>,
+    pub form: Form,
 }
 
 /// Where a link points inside its note.
@@ -375,6 +395,15 @@ impl Notes {
                 Found::Ambiguous(_) => return Err(Broken::Ambiguous),
             }
         };
+        self.fragment_in(note, fragment)
+    }
+
+    /// `note` and `fragment`, if it names a heading or block `note` has.
+    fn fragment_in<'t>(
+        &self,
+        note: usize,
+        fragment: Option<Fragment<'t>>,
+    ) -> Result<(usize, Option<Fragment<'t>>), Broken> {
         match &fragment {
             Some(Fragment::Heading(h)) if !self.headings[note].iter().any(|x| eq_ci(x, h)) => {
                 Err(Broken::NoHeading)
@@ -393,29 +422,108 @@ impl Notes {
                 from != note
                     && self.links[from]
                         .iter()
-                        .any(|t| matches!(self.resolve(from, t), Ok((to, _)) if to == note))
+                        .any(|l| matches!(self.resolve_link(from, l), Ok((to, _)) if to == note))
             })
             .collect()
     }
 
-    /// Every link that leads nowhere: (note, target, why).
-    pub fn broken_links(&self) -> Vec<(usize, &str, Broken)> {
+    /// Every link that leads nowhere: (note, link, why).
+    pub fn broken_links(&self) -> Vec<(usize, &Link, Broken)> {
         let mut broken = Vec::new();
         for from in 0..self.len() {
-            for target in &self.links[from] {
-                if let Err(why) = self.resolve(from, target) {
-                    broken.push((from, target.as_str(), why));
+            for link in &self.links[from] {
+                if let Err(why) = self.resolve_link(from, link) {
+                    broken.push((from, link, why));
                 }
             }
         }
         broken
     }
 
-    /// `[[link]]` targets of a note, as written (the pager and `links`
-    /// go through `resolve`, `backlinks` and `broken_links`).
+    /// A note's links, in order (the pager and `links` go through
+    /// `resolve`, `backlinks` and `broken_links`).
     #[cfg(test)]
-    pub fn links(&self, index: usize) -> &[Zeroizing<String>] {
+    pub fn links(&self, index: usize) -> &[Link] {
         &self.links[index]
+    }
+
+    /// Where `link`, in note `from`, leads: a `[[link]]` as `resolve`
+    /// finds it, a Markdown link by its path (`find_path`).
+    pub fn resolve_link<'t>(
+        &self,
+        from: usize,
+        link: &'t Link,
+    ) -> Result<(usize, Option<Fragment<'t>>), Broken> {
+        self.resolve_as(from, &link.target, link.form)
+    }
+
+    /// `resolve_link` for a target written in `form` (the pager's links).
+    pub fn resolve_as<'t>(
+        &self,
+        from: usize,
+        target: &'t str,
+        form: Form,
+    ) -> Result<(usize, Option<Fragment<'t>>), Broken> {
+        match form {
+            Form::Wiki => self.resolve(from, target),
+            Form::Markdown => {
+                let (path, fragment) = split_target(target);
+                let note = if path.is_empty() {
+                    from
+                } else {
+                    match self.find_path(from, path) {
+                        Found::One(index) => index,
+                        Found::None => return Err(Broken::NoNote),
+                        Found::Ambiguous(_) => return Err(Broken::Ambiguous),
+                    }
+                };
+                self.fragment_in(note, fragment)
+            }
+        }
+    }
+
+    /// The note a Markdown link's `path` names from note `from` (LK2,
+    /// decision 0082). Obsidian writes three forms (its "New link
+    /// format": shortest path, relative path, absolute path in vault), and
+    /// each is found. First relative to `from`'s folder (a same-folder
+    /// `plan.md` as the relative format writes it); then a `./` or `../`
+    /// path is nothing (past the vault's top too), another path with a
+    /// `/` is from the vault's top, and a bare name is a title, as a
+    /// `[[link]]`'s. `.md` is optional. A path only ever names a note:
+    /// nothing is opened.
+    pub fn find_path(&self, from: usize, path: &str) -> Found {
+        let folder = self.contents.notes[from].folder.as_str();
+        if let Some(joined) = joined(folder, path)
+            && let Found::One(index) = self.find_full(&joined)
+        {
+            return Found::One(index);
+        }
+        if path.starts_with("./") || path.starts_with("../") {
+            Found::None
+        } else if path.contains('/') {
+            self.find_full(path.trim_start_matches('/'))
+        } else {
+            self.find(path)
+        }
+    }
+
+    /// The note with exactly this full name (any case), `.md` optional;
+    /// never a bare title.
+    fn find_full(&self, name: &str) -> Found {
+        let key = |name: &str| {
+            let (folder, title) = name.rsplit_once('/').unwrap_or(("", name));
+            unique_key(folder, title)
+        };
+        let stripped = name
+            .len()
+            .checked_sub(3)
+            .filter(|&at| name.is_char_boundary(at) && name[at..].eq_ignore_ascii_case(".md"))
+            .map(|at| &name[..at]);
+        let found = self
+            .by_name
+            .get(&key(name))
+            .or_else(|| stripped.and_then(|n| self.by_name.get(&key(n))));
+        found.map_or(Found::None, |&index| Found::One(index))
     }
 
     /// The headings of a note, in order, as links match them: for the
@@ -429,6 +537,29 @@ impl Notes {
 /// the note being edited (decision 0075); zeroizing, like the index.
 pub fn headings_in(body: &str) -> Vec<Zeroizing<String>> {
     scan(body).headings
+}
+
+/// `folder` and then `path`, its `.` and `..` parts taken (LK2): the
+/// full name a relative link names; `None` past the vault's top.
+fn joined(folder: &str, path: &str) -> Option<Zeroizing<String>> {
+    let mut parts: Vec<&str> = folder.split('/').filter(|p| !p.is_empty()).collect();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    let mut name = Zeroizing::new(String::with_capacity(folder.len() + 1 + path.len()));
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            name.push('/');
+        }
+        name.push_str(part);
+    }
+    Some(name)
 }
 
 /// `folder/title`, built once at its final size.
@@ -464,7 +595,7 @@ fn eq_ci(a: &str, b: &str) -> bool {
 #[derive(Default)]
 struct Scan {
     tags: Vec<Zeroizing<String>>,
-    links: Vec<Zeroizing<String>>,
+    links: Vec<Link>,
     headings: Vec<Zeroizing<String>>,
     blocks: Vec<Zeroizing<String>>,
 }
@@ -498,7 +629,10 @@ fn scan(body: &str) -> Scan {
                 let found = props::tags(inner).into_iter().map(|t| &inner[t]);
                 tags.extend(found.map(|t| Zeroizing::new(t.to_owned())));
                 let found = props::links(inner).into_iter().map(|l| &inner[l.target]);
-                links.extend(found.map(|t| Zeroizing::new(t.to_owned())));
+                links.extend(found.map(|t| Link {
+                    target: Zeroizing::new(t.to_owned()),
+                    form: Form::Wiki,
+                }));
             }
             // The heading's source is at least as long as its text
             // (entities only shrink), so the buffer never reallocates.
@@ -527,7 +661,31 @@ fn scan(body: &str) -> Scan {
                     dest_url,
                     ..
                 },
-            ) => links.push(Zeroizing::new(dest_url.to_string())),
+            ) => links.push(Link {
+                target: Zeroizing::new(dest_url.to_string()),
+                form: Form::Wiki,
+            }),
+            // A Markdown link or image naming a note (decision 0082); not
+            // an autolink or an address, which name no note.
+            Event::Start(
+                Tag::Link {
+                    link_type,
+                    dest_url,
+                    ..
+                }
+                | Tag::Image {
+                    link_type,
+                    dest_url,
+                    ..
+                },
+            ) if !matches!(link_type, LinkType::Autolink | LinkType::Email) => {
+                if let Some(found) = note_link(&dest_url).filter(|l| !l.file) {
+                    links.push(Link {
+                        target: found.target,
+                        form: Form::Markdown,
+                    });
+                }
+            }
             _ => {}
         }
     }
@@ -777,7 +935,7 @@ pub(crate) mod tests {
         let broken: Vec<(&str, Broken)> = n
             .broken_links()
             .into_iter()
-            .map(|(_, t, b)| (t, b))
+            .map(|(_, l, b)| (l.target.as_str(), b))
             .collect();
         assert_eq!(
             broken,
@@ -795,10 +953,68 @@ pub(crate) mod tests {
         );
     }
 
+    /// Markdown links to notes (LK2): each of Obsidian's three path forms
+    /// found, relative first; `.md` optional, decoded, a heading or block
+    /// after `#`, the same note; past the vault's top or an address,
+    /// nothing, and a link to another file type (even one a text note
+    /// is named after) no link; backlinks count them, `links` lists the
+    /// broken ones.
+    #[test]
+    fn markdown_links_lead_to_notes() {
+        let body = "[a](plan.md) [b](../top.md) [c](sub/deep.md) [d](work/sub/deep.md) \
+                    [e](./plan) [f](../../x.md) [g](top) [h](../Plan%20B.md#Goals) [i](#Own) \
+                    [j](pic.png) [k](gone.md) ![m](plan.md) [n](https://a.org) <https://b.org> \
+                    [o](../top.md#Nope) [p](deep) [q](todo.txt)\n\n# Own\n";
+        let n = notes(vec![
+            note(1, "work", "index", body),
+            note(2, "work", "plan", ""),
+            note(3, "", "top", ""),
+            note(4, "work/sub", "deep", ""),
+            note(5, "", "Plan B", "# Goals\n"),
+            note(6, "other", "plan", "[x](../work/index.md#Own) [y](/top)"),
+            note(7, "", "todo.txt", ""),
+        ]);
+        let got: Vec<(&str, Result<usize, Broken>)> = n
+            .links(0)
+            .iter()
+            .map(|l| (l.target.as_str(), n.resolve_link(0, l).map(|(to, _)| to)))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("plan.md", Ok(1)),
+                ("../top.md", Ok(2)),
+                ("sub/deep.md", Ok(3)),
+                ("work/sub/deep.md", Ok(3)),
+                ("./plan", Ok(1)),
+                ("../../x.md", Err(Broken::NoNote)),
+                ("top", Ok(2)),
+                ("../Plan B.md#Goals", Ok(4)),
+                ("#Own", Ok(0)),
+                ("gone.md", Err(Broken::NoNote)),
+                ("plan.md", Ok(1)),
+                ("../top.md#Nope", Err(Broken::NoHeading)),
+                ("deep", Ok(3)),
+            ]
+        );
+        assert_eq!(n.backlinks(0), [5]);
+        assert_eq!(n.backlinks(1), [0]);
+        let broken: Vec<(&str, Form)> = n
+            .broken_links()
+            .iter()
+            .map(|(_, l, _)| (l.target.as_str(), l.form))
+            .collect();
+        let md = Form::Markdown;
+        assert_eq!(
+            broken,
+            [("../../x.md", md), ("gone.md", md), ("../top.md#Nope", md)]
+        );
+    }
+
     #[test]
     fn links_from_markdown_only() {
         let n = sample();
-        let links: Vec<&str> = n.links(0).iter().map(|l| l.as_str()).collect();
+        let links: Vec<&str> = n.links(0).iter().map(|l| l.target.as_str()).collect();
         assert_eq!(links, ["ideas"]);
         assert!(n.links(4).is_empty());
     }
@@ -851,7 +1067,7 @@ pub(crate) mod tests {
         let n = notes(vec![note(1, "", "a", body), note(2, "", "plan", "")]);
         let tags: Vec<&str> = n.tags().iter().map(|t| t.shown.as_str()).collect();
         assert_eq!(tags, ["body", "idea/sub", "work"]);
-        let links: Vec<&str> = n.links(0).iter().map(|l| l.as_str()).collect();
+        let links: Vec<&str> = n.links(0).iter().map(|l| l.target.as_str()).collect();
         assert_eq!(links, ["plan#Goals", "plan", "plan"]);
         let page = crate::md::render::render(body, Kind::Markdown, 60, true);
         let drawn: Vec<&str> = (0..page.link_count())
@@ -1014,7 +1230,11 @@ pub(crate) mod tests {
             note(2, "", "b", ""),
         ]);
         assert_eq!(n.backlinks(1), [0]);
-        let broken: Vec<&str> = n.broken_links().iter().map(|(_, t, _)| *t).collect();
+        let broken: Vec<&str> = n
+            .broken_links()
+            .iter()
+            .map(|(_, l, _)| l.target.as_str())
+            .collect();
         assert_eq!(broken, ["gone"]);
     }
 
@@ -1041,8 +1261,35 @@ pub(crate) mod tests {
             "$$",
         ]);
         let piece = prop::sample::select(vec![
-            "[[a]]", "[[b#H]]", "[[c|d]]", "![[e]]", "[[#H]]", "~~", "~", "`", "*", "_", "#t",
-            "\\", "$", "|", "[^1]", "^[", "]", "==", "%%", " ", "x", "<b>",
+            "[[a]]",
+            "[[b#H]]",
+            "[[c|d]]",
+            "![[e]]",
+            "[[#H]]",
+            "[t](a.md)",
+            "[t](b%20c.md#H)",
+            "![i](c)",
+            "[w](https://x.y)",
+            "[p](p.png)",
+            "(",
+            ")",
+            "~~",
+            "~",
+            "`",
+            "*",
+            "_",
+            "#t",
+            "\\",
+            "$",
+            "|",
+            "[^1]",
+            "^[",
+            "]",
+            "==",
+            "%%",
+            " ",
+            "x",
+            "<b>",
         ]);
         prop::collection::vec((prefix, prop::collection::vec(piece, 0..8)), 0..10).prop_map(
             |lines| {
@@ -1070,16 +1317,24 @@ pub(crate) mod tests {
                 .map(|i| page.link_target(i))
                 .collect();
             // A link wholly in a comment (MD15) is indexed, not drawn:
-            // the frontmatter's come first, then one per wikilink event.
+            // the frontmatter's come first, then one per link event the
+            // index counts (a `[[link]]`, or a Markdown one naming a note).
             let comments = comments(&body);
+            let counted = |e: &Event<'_>| match e {
+                Event::Start(
+                    Tag::Link { link_type: LinkType::WikiLink { .. }, .. }
+                    | Tag::Image { link_type: LinkType::WikiLink { .. }, .. },
+                ) => true,
+                Event::Start(
+                    Tag::Link { link_type, dest_url, .. } | Tag::Image { link_type, dest_url, .. },
+                ) => {
+                    !matches!(link_type, LinkType::Autolink | LinkType::Email)
+                        && note_link(dest_url).is_some_and(|l| !l.file)
+                }
+                _ => false,
+            };
             let shown: Vec<bool> = events(&body)
-                .filter(|(e, _)| matches!(
-                    e,
-                    Event::Start(
-                        Tag::Link { link_type: LinkType::WikiLink { .. }, .. }
-                            | Tag::Image { link_type: LinkType::WikiLink { .. }, .. }
-                    )
-                ))
+                .filter(|(e, _)| counted(e))
                 .map(|(_, r)| !hidden(&comments, &body, &r))
                 .collect();
             let front = indexed.links.len() - shown.len();
@@ -1088,7 +1343,7 @@ pub(crate) mod tests {
                 .iter()
                 .enumerate()
                 .filter(|&(i, _)| i < front || shown[i - front])
-                .map(|(_, l)| l.as_str())
+                .map(|(_, l)| l.target.as_str())
                 .collect();
             proptest::prop_assert_eq!(links, drawn);
             for heading in &indexed.headings {

@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 use crate::md::callout::secret_spans;
 use crate::md::render::{Kind, shown};
 use crate::model::name::{check_folder, check_segment, unique_key};
-use crate::notes::{Found, Notes, cmp_ci};
+use crate::notes::{Form, Found, Notes, cmp_ci};
 use crate::settings::Settings;
 use crate::shell::{ERROR_STYLE, Shell};
 use crate::ui::grid::{Color, Mods, Style};
@@ -284,14 +284,19 @@ fn links(notes: &Notes, shell: &mut Shell) {
     if broken.is_empty() {
         shell.print("No broken links.", QUIET);
     }
-    for (from, target, why) in broken {
+    for (from, link, why) in broken {
+        // As written: `[[target]]`, or a Markdown link's `(path)`.
+        let (open, close) = match link.form {
+            Form::Wiki => (": [[", "]] "),
+            Form::Markdown => (": (", ") "),
+        };
         say(
             shell,
             &[
                 shown(notes.name(from)).0,
-                ": [[",
-                target,
-                "]] ",
+                open,
+                link.target.as_str(),
+                close,
                 why.describe(),
             ],
             Style::PLAIN,
@@ -1105,12 +1110,20 @@ mod tests {
             ]
         );
         assert_eq!(output(&sample(), "links"), ["No broken links."]);
-        let broken = notes(vec![note(1, "", "a", "[[missing]] [[a#Nowhere]]")]);
+        let broken = notes(vec![note(
+            1,
+            "",
+            "a",
+            "[[missing]] [[a#Nowhere]] [m](My%20gone.md) ![p](pic.png) [e](%1B%5D0%3Bt%07)",
+        )]);
         assert_eq!(
             output(&broken, "links"),
             [
                 "a: [[missing]] no note with that name",
-                "a: [[a#Nowhere]] that note has no such heading"
+                "a: [[a#Nowhere]] that note has no such heading",
+                "a: (My gone.md) no note with that name",
+                // A decoded escape is spelled out, never sent.
+                "a: (<U+001B>]0;t<U+0007>) no note with that name"
             ]
         );
     }

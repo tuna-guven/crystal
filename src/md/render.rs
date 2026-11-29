@@ -43,6 +43,7 @@ use super::comment::{comments, hidden};
 use super::footnotes::{Inline, Numbers, superscript};
 use super::highlight::{Mark, marks};
 use super::link::clickable;
+use super::notelink::note_link;
 use super::props::{Part, link, rows, widest};
 use super::safe::{SafeText, sanitize};
 use super::tex::{Out, pieces};
@@ -182,6 +183,9 @@ pub enum LinkTarget {
 /// `name#Heading`, `name#^id`, `#Heading`) and the first line it is on.
 struct PageLink {
     target: Text,
+    /// A Markdown link to a note (LK3, decision 0082): its target is a
+    /// decoded path, resolved as such (`Notes::resolve_as`).
+    markdown: bool,
     line: Option<usize>,
     /// A footnote's number instead (MD5): a reference's leads to its
     /// definition, a definition's back to the first reference.
@@ -203,6 +207,7 @@ impl PageLink {
     fn note(target: Text) -> Self {
         Self {
             target,
+            markdown: false,
             line: None,
             foot: None,
             jump: None,
@@ -331,6 +336,12 @@ impl Page {
     /// Link `index`'s target as written (sanitized).
     pub fn link_target(&self, index: usize) -> &str {
         self.text_of(&self.links[index].target)
+    }
+
+    /// Whether link `index` is a Markdown link to a note (LK3): its
+    /// target a decoded path.
+    pub fn link_markdown(&self, index: usize) -> bool {
+        self.links[index].markdown
     }
 
     /// Whether link `index` is a footnote's number (MD5), and the line it
@@ -1440,9 +1451,24 @@ impl<'s> Builder<'s> {
                     self.current_url = u32::try_from(self.urls.len()).ok();
                     self.urls.push(target);
                 }
+                // A Markdown link naming a note (not another file type) is
+                // a link to it, as a `[[link]]`, its address hidden (LK3).
+                let address = !matches!(link_type, LinkType::Autolink | LinkType::Email);
+                let note = (!wiki && address && self.current_url.is_none())
+                    .then(|| note_link(&dest_url))
+                    .flatten()
+                    .filter(|l| !l.file);
+                if let Some(note) = note {
+                    let target = self.extra_text(&note.target);
+                    self.current_link = u32::try_from(self.page_links.len()).ok();
+                    let mut link = PageLink::note(target);
+                    link.markdown = true;
+                    self.page_links.push(link);
+                }
                 let shown = match link_type {
                     LinkType::Autolink | LinkType::Email | LinkType::WikiLink { .. } => None,
                     _ if dest_url.is_empty() || self.current_url.is_some() => None,
+                    _ if self.current_link.is_some() => None,
                     _ => Some(self.text(&dest_url)),
                 };
                 self.links.push(shown);
@@ -1456,6 +1482,23 @@ impl<'s> Builder<'s> {
                 title,
                 id,
             } => {
+                self.embeds.push(true);
+                self.start(Tag::Link {
+                    link_type,
+                    dest_url,
+                    title,
+                    id,
+                });
+            }
+            // `![text](note.md)` too: Obsidian embeds the note (LK3).
+            Tag::Image {
+                link_type,
+                dest_url,
+                title,
+                id,
+            } if !matches!(link_type, LinkType::Autolink | LinkType::Email)
+                && note_link(&dest_url).is_some_and(|l| !l.file) =>
+            {
                 self.embeds.push(true);
                 self.start(Tag::Link {
                     link_type,

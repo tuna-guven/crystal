@@ -3,7 +3,8 @@
 //! link targets may be clickable (`link`), and the blocks a link can
 //! point into (`blocks`), a note's properties (`props`), its footnotes'
 //! numbers (`footnotes`), its highlights (`highlight`) and comments
-//! (`comment`), its bare links (`bare`), math's Unicode (`tex`). Every
+//! (`comment`), its bare links (`bare`), math's Unicode (`tex`), its
+//! Markdown links to notes (`notelink`). Every
 //! reader of a
 //! note parses it through `events`.
 
@@ -30,6 +31,7 @@ pub mod comment;
 pub mod footnotes;
 pub mod highlight;
 pub mod link;
+pub mod notelink;
 pub mod props;
 pub mod render;
 pub mod safe;

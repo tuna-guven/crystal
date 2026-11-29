@@ -29,7 +29,7 @@
 use zeroize::Zeroizing;
 
 use crate::md::render::{Clickable, LinkTarget, Page, Section, kind_of, render_shown, shown};
-use crate::notes::{Fragment, Notes};
+use crate::notes::{Form, Fragment, Notes};
 use crate::settings::Settings;
 use crate::shell::keys::{Key, MouseEvent};
 use crate::ui::grid::{Color, Grid, Mods, Style};
@@ -456,7 +456,12 @@ impl Pager {
             return;
         }
         let target = Zeroizing::new(page.link_target(selected).to_owned());
-        match notes.resolve(self.note, &target) {
+        let form = if page.link_markdown(selected) {
+            Form::Markdown
+        } else {
+            Form::Wiki
+        };
+        match notes.resolve_as(self.note, &target, form) {
             Ok((note, fragment)) => {
                 let jump = fragment.map(|f| match f {
                     Fragment::Heading(h) => Jump::Heading(Zeroizing::new(h.to_owned())),
@@ -1266,6 +1271,43 @@ mod tests {
         p.key(at(MouseEvent::WheelDown, 5, 5), &n);
         p.key(at(MouseEvent::Press, 0, 1), &n);
         assert!(p.backlinks.is_some() && p.folded.is_empty());
+    }
+
+    /// Markdown links to notes (LK3): drawn as their text, address hidden;
+    /// n selects them, Enter and a click follow them to the note, heading
+    /// or block, from the note's folder; Backspace returns; a broken one
+    /// says why; one to another file type stays text with its address.
+    #[test]
+    fn markdown_links_are_followed() {
+        let n = notes(vec![
+            note(
+                1,
+                "work",
+                "home",
+                "See [plan](plan.md#Goals) or [top](../My%20top.md) and [pic](p.png).\n\n[gone](gone.md)",
+            ),
+            note(2, "work", "plan", "intro\n\n# Goals\n\ngoal"),
+            note(3, "", "My top", "top body"),
+        ]);
+        let mut p = Pager::open(0);
+        let shown = rows(&mut p, &n, 70, 10);
+        assert_eq!(shown[1], "  See plan or top and pic (p.png).");
+        p.key(Key::Char('n'), &n);
+        p.key(Key::Enter, &n);
+        let shown = rows(&mut p, &n, 70, 10);
+        assert_eq!(shown[0], " work/plan");
+        assert!(shown.contains(&"  ◉ Goals".to_owned()), "{shown:?}");
+        p.key(Key::Backspace, &n);
+        rows(&mut p, &n, 70, 10);
+        // `top` at columns 14 to 16.
+        p.key(at(MouseEvent::Press, 15, 1), &n);
+        assert_eq!(rows(&mut p, &n, 70, 10)[0], " My top");
+        p.key(Key::Backspace, &n);
+        rows(&mut p, &n, 70, 10);
+        p.key(at(MouseEvent::Press, 23, 1), &n);
+        assert_eq!(p.note, 0, "a file is no link");
+        p.key(at(MouseEvent::Press, 4, 3), &n);
+        assert_eq!(p.notice, Some("no note with that name"));
     }
 
     /// A press on a `[[link]]` follows it as Enter does, a broken one
