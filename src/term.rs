@@ -521,7 +521,8 @@ pub enum PromptError {
     NotACode,
     /// The terminal went away (hangup or end of input).
     Closed,
-    /// No key within the prompt's limit (the `restore` question).
+    /// No key within the prompt's limit (the `restore` question), or the
+    /// new passphrase on screen for its limit.
     TimedOut,
     Flush(Errno),
     Poll(Errno),
@@ -721,15 +722,17 @@ impl TerminalGuard {
     /// passphrase, a generated code, between `before` and `after` on the
     /// alternate screen (never in the scrollback) and waits. Enter returns;
     /// Ctrl+C, Esc or an exit signal cancels; other keys and a resize
-    /// change nothing. The screen is cleared either way, so the code stays
-    /// on it only while asked. Only a code in its shown form is written:
-    /// anything else is `NotACode`, before the screen changes.
+    /// change nothing. After `limit` on screen, `TimedOut`, so the code
+    /// does not stay on an unattended screen. The screen is cleared every
+    /// way out. Only a code in its shown form is written: anything else
+    /// is `NotACode`, before the screen changes.
     pub fn show_new_passphrase(
         &mut self,
         signals: &Signals,
         before: &str,
         code: &Passphrase,
         after: &str,
+        limit: std::time::Duration,
     ) -> Result<(), PromptError> {
         let shown = code.shown_code().ok_or(PromptError::NotACode)?;
         self.discard_input()?;
@@ -740,8 +743,9 @@ impl TerminalGuard {
             .map_err(|e| PromptError::Write(e.kind()))?;
         let mut chunk = Zeroizing::new([0u8; 64]);
         let mut escapes = Escapes::default();
+        let shown_at = Idle::start();
         let result = loop {
-            let n = match self.next_keys(signals, &mut chunk[..], None) {
+            let n = match self.next_keys(signals, &mut chunk[..], Some((&shown_at, limit))) {
                 Ok(Some(n)) => n,
                 Ok(None) => continue,
                 Err(e) => break Err(e),

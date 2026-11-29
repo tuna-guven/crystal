@@ -629,12 +629,15 @@ fn passwd_refusals_change_nothing() {
         assert_eq!(std::fs::read(vault.join("vault.age")).unwrap(), before.1);
     };
 
-    let steps = passwd_steps("not-the-passphrase");
+    // A wrong current passphrase ends passwd before a new one is shown
+    // (decision 0083), so none can be stored in place of the old.
+    let steps = vec![(PROMPT, b"not-the-passphrase\r".to_vec())];
     let (ok, output) = dialog(&format!("'{BIN}' passwd diary"), &home, &steps);
     assert!(
         !ok && output.contains("does not open with this passphrase"),
         "{output}"
     );
+    assert!(!output.contains(NEW_CODE), "new passphrase shown: {output}");
     unchanged();
 
     let all = passwd_steps(&code(&home));
@@ -660,8 +663,12 @@ fn passwd_asks_before_accepting_an_older_vault() {
     let identity = std::fs::read(vault.join("identity.age")).unwrap();
     let mut steps = passwd_steps(&code(&home));
     steps.push(("Type restore to accept: ", b"no\r".to_vec()));
-    let (ok, _) = dialog(&format!("'{BIN}' passwd diary"), &home, &steps);
-    assert!(!ok);
+    let (ok, output) = dialog(&format!("'{BIN}' passwd diary"), &home, &steps);
+    // The new passphrase was shown: the refusal says it was not set.
+    assert!(
+        !ok && output.contains("the passphrase was not changed"),
+        "{output}"
+    );
     assert_eq!(std::fs::read(vault.join("identity.age")).unwrap(), identity);
     assert_eq!(std::fs::read(&counter).unwrap(), b"5\n");
 

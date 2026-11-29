@@ -150,7 +150,10 @@ exist yet. Then it shows **the vault's passphrase**, made by Crystal
 such as `7KQM-3XHV-R9TD-2BWN-QF8A`. It protects this vault's
 `identity.age`, which travels with the vault, so anyone with a copy can
 guess offline; 100 random bits put that out of reach. Each vault gets its
-own. It is shown once, until you press Enter; Esc creates nothing.
+own. It is shown once, until you press Enter, for at most 5 minutes;
+Esc, or the time running out, creates nothing. It is drawn on the
+terminal's alternate screen, which stays out of the scrollback, though
+a multiplexer such as tmux may keep a copy in its own history.
 
 When you type it, case, spaces and hyphens do not matter, and O reads
 as 0, I and L as 1. To open `identity.age` with age or rage, type it
@@ -171,9 +174,12 @@ fails, what was created is removed again.
 crystal passwd diary
 ```
 
-`crystal passwd` asks for the current passphrase, then shows the new
-one, made by Crystal as at `init` (Esc changes nothing), and changes both the passphrase and the key
-that encrypts the notes ([decision 0065](../decisions.md#0065)). Use it
+`crystal passwd` asks for the current passphrase and checks it, then
+shows the new one, made by Crystal as at `init` (Esc changes nothing).
+If anything fails after that, the message says the passphrase was not
+changed: keep the old one, the new one shown is void. It changes both
+the passphrase and the key that encrypts the notes
+([decision 0065](../decisions.md#0065)). Use it
 whenever the passphrase may have been seen or logged: copies of the old
 `identity.age`, in a backup or on another device, then open nothing you
 save afterwards. Copies of `vault.age` from before still open with the old

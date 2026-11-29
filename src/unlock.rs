@@ -138,21 +138,11 @@ pub fn unlock(
     pass: Passphrase,
     state: &StateDir,
 ) -> Result<Unlocked, UnlockError> {
-    // read_bounded reads one byte past `max` to show the file is longer.
-    let read = |file: &'static str, max: usize| {
-        let (bytes, stamp) = read_bounded_with_stamp(vault_dir.fd(), file, max)
-            .map_err(UnlockError::Read)?
-            .ok_or(UnlockError::MissingFile(file))?;
-        if bytes.len() > max {
-            return Err(UnlockError::TooLarge(file));
-        }
-        Ok((bytes, stamp))
-    };
-    // The passphrase has done its job once open_identity returns: it is
-    // wiped there, before the vault is read.
-    let identity = open_identity(&read(IDENTITY_FILE, MAX_IDENTITY_FILE)?.0, pass)
+    let identity = open_identity(&read(vault_dir, IDENTITY_FILE, MAX_IDENTITY_FILE)?.0, &pass)
         .map_err(UnlockError::Identity)?;
-    let (ciphertext, stamp) = read(VAULT_FILE, crypto::MAX_CIPHERTEXT)?;
+    // The passphrase has done its job: wipe it before the vault is read.
+    drop(pass);
+    let (ciphertext, stamp) = read(vault_dir, VAULT_FILE, crypto::MAX_CIPHERTEXT)?;
     let contents =
         format::open(&ciphertext, &identity, vault_dir.version()).map_err(UnlockError::Vault)?;
     // Saving needs only the recipient; the identity is wiped here.
@@ -179,23 +169,51 @@ pub fn unlock(
     })
 }
 
-/// Whether the vault directory holds a Syncthing conflict copy of
-/// `vault.age`. Lists the directory through a fresh fd for `.`.
-/// Opens `identity.age` with `pass` and wipes it (decision 0083). A code
+/// Whether `pass` opens this vault's `identity.age`, which is wiped again
+/// at once. For `crystal passwd`, before it shows the new passphrase: a
+/// wrong current one then ends it before a new one is seen, and so before
+/// it can be stored in place of the old (decision 0083). Nothing
+/// decrypted waits on a prompt.
+pub fn check_passphrase(vault_dir: &VaultDir, pass: &Passphrase) -> Result<(), UnlockError> {
+    let file = read(vault_dir, IDENTITY_FILE, MAX_IDENTITY_FILE)?.0;
+    open_identity(&file, pass)
+        .map(drop)
+        .map_err(UnlockError::Identity)
+}
+
+/// `file` from the vault directory, at most `max` bytes. read_bounded
+/// reads one byte past `max` to show the file is longer.
+fn read(
+    vault_dir: &VaultDir,
+    file: &'static str,
+    max: usize,
+) -> Result<(Vec<u8>, FileStamp), UnlockError> {
+    let (bytes, stamp) = read_bounded_with_stamp(vault_dir.fd(), file, max)
+        .map_err(UnlockError::Read)?
+        .ok_or(UnlockError::MissingFile(file))?;
+    if bytes.len() > max {
+        return Err(UnlockError::TooLarge(file));
+    }
+    Ok((bytes, stamp))
+}
+
+/// Opens `identity.age` with `pass` (decision 0083). A code
 /// typed another way (lower case, other separators, O for 0) is tried as
 /// shown first; on a wrong passphrase the input as typed is tried too, so a
 /// passphrase chosen by hand before generated codes still opens its vault.
 /// The second scrypt runs only then.
-fn open_identity(file: &[u8], pass: Passphrase) -> Result<VaultIdentity, CryptoError> {
+fn open_identity(file: &[u8], pass: &Passphrase) -> Result<VaultIdentity, CryptoError> {
     if let Some(code) = pass.normalized() {
         match VaultIdentity::open_with_passphrase(file, &code) {
             Err(CryptoError::WrongPassphrase) => {}
             opened => return opened,
         }
     }
-    VaultIdentity::open_with_passphrase(file, &pass)
+    VaultIdentity::open_with_passphrase(file, pass)
 }
 
+/// Whether the vault directory holds a Syncthing conflict copy of
+/// `vault.age`. Lists the directory through a fresh fd for `.`.
 fn has_sync_conflict(vault_dir: &VaultDir) -> Result<bool, UnlockError> {
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
     let listing =
@@ -361,6 +379,23 @@ mod tests {
         assert_eq!(
             world.unlock("diary", "ABCD-EFGH-JKMN-PQRS-TVWX").err(),
             Some(UnlockError::Identity(CryptoError::WrongPassphrase))
+        );
+    }
+
+    // passwd's check before the new passphrase is shown: the right one,
+    // typed any way, passes; a wrong one is refused as unlock refuses it.
+    #[test]
+    fn check_passphrase_before_passwd() {
+        let world = World::new("check");
+        world.init_with("diary", &pass("7KQM-3XHV-R9TD-2BWN-QF8A"));
+        let dir = open_vault_dir(&world.data, &name("diary")).unwrap();
+        assert_eq!(
+            check_passphrase(&dir, &pass("7kqm 3xhv r9td 2bwn qf8a")),
+            Ok(())
+        );
+        assert_eq!(
+            check_passphrase(&dir, &pass("pw")),
+            Err(UnlockError::Identity(CryptoError::WrongPassphrase))
         );
     }
 

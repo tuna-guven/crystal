@@ -830,7 +830,7 @@ backup, so with a new passphrase alone every older copy would still
 open with the old one and give the same identity, which opens every
 later `vault.age`; a user cannot know whether such a copy is out there.
 Inside the sandbox ([0059](#0059)) it asks for the current passphrase
-and shows the generated new one ([0083](#0083)) before
+checks it and shows the generated new one ([0083](#0083)) before
 anything is decrypted, so no decrypted vault waits on a prompt; then it
 unlocks as `crystal unlock` does (pin, counter, the `restore` question)
 and writes three files in an order that leaves a vault opening with the
@@ -1263,9 +1263,12 @@ parent's count its notes and its children's, and `ls #a` finds it. As
 *2026-11-30.* Attempt limits cannot stop guessing of a copied
 `identity.age`, so `init` and `passwd` make the passphrase instead of
 asking: 20 Crockford base32 symbols from `getrandom` (100 bits), shown
-once as `XXXX-XXXX-XXXX-XXXX-XXXX` until Enter (Esc writes nothing), with
-no type-back. That exact text is sealed, so age and rage open the file
-too. Unlock reads case, spaces, hyphens, O as 0 and I or L as 1, and on
-a wrong passphrase also tries the input as typed, so older vaults with
-a chosen passphrase still open. This replaces the 20-character minimum
+once as `XXXX-XXXX-XXXX-XXXX-XXXX` until Enter, for at most 5 minutes
+(Esc or the limit writes nothing), with no type-back. `passwd` checks the
+current passphrase before showing one, and a later failure says the new
+one was not set, so it is never stored in place of the old. That exact
+text is sealed, so age and rage open the file too. Unlock reads case,
+spaces, hyphens, O as 0 and I or L as 1, and on a wrong passphrase also
+tries the input as typed, so older vaults with a chosen passphrase still
+open. This replaces the 20-character minimum
 (0028, deleted).

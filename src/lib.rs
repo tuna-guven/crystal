@@ -387,16 +387,40 @@ const NEW_CODE_AFTER: &str = "\r\n\r\nStore it in your password manager now: it 
                               hyphens do not matter when typed.\r\n\r\nEnter continues; Esc \
                               cancels and changes nothing.";
 
-/// A new passphrase (decision 0083): generated, then shown until Enter.
-/// Esc cancels before anything is written.
+/// A new passphrase (decision 0083): generated, then shown until Enter,
+/// for at most the auto-lock time. Esc, or no Enter in time, ends the
+/// command before anything is written.
 fn new_passphrase(
     terminal: &mut term::TerminalGuard,
     signals: &term::Signals,
 ) -> Result<crypto::Passphrase, Box<dyn Error>> {
     let code = crypto::Passphrase::generate()
         .map_err(|errno| format!("cannot generate a passphrase ({errno})"))?;
-    terminal.show_new_passphrase(signals, NEW_CODE_BEFORE, &code, NEW_CODE_AFTER)?;
-    Ok(code)
+    match terminal.show_new_passphrase(
+        signals,
+        NEW_CODE_BEFORE,
+        &code,
+        NEW_CODE_AFTER,
+        app::AUTO_LOCK,
+    ) {
+        Ok(()) => Ok(code),
+        Err(term::PromptError::TimedOut) => Err(NOT_SET_IN_TIME.into()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+const NOT_SET_IN_TIME: &str =
+    "no Enter within 5 minutes: the new passphrase was wiped and nothing was changed";
+
+/// For an error after `passwd` showed the new passphrase but before it was
+/// set: says so, so the new one is not stored in place of the old.
+fn not_changed(e: impl Into<Box<dyn Error>>) -> Box<dyn Error> {
+    let e = e.into();
+    format!(
+        "{e}; the passphrase was not changed: the old one still opens the vault, and the new \
+         one shown is void"
+    )
+    .into()
 }
 
 /// HOME, which the data and state directory checks require to be set and
@@ -424,8 +448,9 @@ fn init_vault(tty: term::Tty, name: &vault::VaultName) -> Result<(), Box<dyn Err
 }
 
 /// `crystal passwd NAME` (decision 0065): a new passphrase and a new vault
-/// key. The current passphrase is asked and the new one shown first,
-/// inside the sandbox, so no decrypted vault waits on a prompt; then the
+/// key. The current passphrase is asked and checked (decision 0083) and
+/// the new one shown first, inside the sandbox, so no decrypted vault
+/// waits on a prompt and no new one is shown for a wrong one; then the
 /// vault is unlocked as at `crystal unlock` (pin, counter, and the
 /// `restore` question for an older vault) and moved to the new key in
 /// three crash-safe writes (src/passwd.rs).
@@ -444,13 +469,18 @@ fn passwd_vault(tty: term::Tty, name: &vault::VaultName) -> Result<(), Box<dyn E
     // vault.age are parsed, and rewritten, beneath the vault directory.
     harden::enter_sandbox(vault_dir.fd().as_fd(), state_dir.fd().as_fd())?;
     let current = terminal.read_passphrase(&signals, PROMPT)?;
+    unlock::check_passphrase(&vault_dir, &current)?;
     let new = new_passphrase(&mut terminal, &signals)?;
-    let unlocked = unlock::unlock(&vault_dir, name, current, &state_dir)?;
+    // From here every failure says the new passphrase was not set; Rekey's
+    // own errors say which passphrase opens the vault.
+    let unlocked = unlock::unlock(&vault_dir, name, current, &state_dir).map_err(not_changed)?;
     if let Some(older) = unlocked.older {
         // The decrypted vault waits behind the question: with no key for
         // the auto-lock time, Crystal quits and wipes it, changing nothing.
-        confirm_restore(&mut terminal, &signals, older, Some(app::AUTO_LOCK))?;
-        unlock::accept_restore(&state_dir, unlocked.contents.vault_id, older)?;
+        confirm_restore(&mut terminal, &signals, older, Some(app::AUTO_LOCK))
+            .map_err(not_changed)?;
+        unlock::accept_restore(&state_dir, unlocked.contents.vault_id, older)
+            .map_err(not_changed)?;
     }
     drop(terminal);
     passwd::Rekey::new(
