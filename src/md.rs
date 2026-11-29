@@ -3,7 +3,7 @@
 //! link targets may be clickable (`link`), and the blocks a link can
 //! point into (`blocks`), a note's properties (`props`), its footnotes'
 //! numbers (`footnotes`), its highlights (`highlight`) and comments
-//! (`comment`). Every reader of a
+//! (`comment`), its bare links (`bare`). Every reader of a
 //! note parses it through `events`.
 
 use std::ops::Range;
@@ -21,6 +21,7 @@ pub const OPTIONS: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_TASKLISTS)
     .union(Options::ENABLE_WIKILINKS);
 
+pub mod bare;
 pub mod blocks;
 pub mod callout;
 pub mod comment;

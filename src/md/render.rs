@@ -37,6 +37,7 @@ use zeroize::Zeroizing;
 
 use pulldown_cmark::{Alignment, CowStr, Event, HeadingLevel, LinkType, Tag, TagEnd};
 
+use super::bare::{Bare, links};
 use super::callout::{SECRET_LINE, callout};
 use super::comment::{comments, hidden};
 use super::footnotes::{Inline, Numbers, superscript};
@@ -595,6 +596,8 @@ struct Builder<'s> {
     /// left out.
     comments: Vec<Range<usize>>,
     hiding: bool,
+    /// The bare links (MD17).
+    bare: Vec<Bare>,
     /// The callout whose title is being read (MD8).
     title: Option<Title>,
     /// For each open quote, its section if it is a foldable callout.
@@ -716,6 +719,7 @@ impl<'s> Builder<'s> {
             marks: Vec::new(),
             comments: Vec::new(),
             hiding: false,
+            bare: Vec::new(),
             title: None,
             callouts: Vec::new(),
             shown_secrets: Vec::new(),
@@ -914,6 +918,7 @@ impl<'s> Builder<'s> {
         self.footnotes = Numbers::new(source.as_str());
         self.marks = marks(source.as_str());
         self.comments = comments(source.as_str());
+        self.bare = links(source.as_str());
         let mut frontmatter = false;
         for (event, range) in events(source.as_str()) {
             self.at = range.start;
@@ -1090,18 +1095,48 @@ impl<'s> Builder<'s> {
         self.part(at..range.end, false);
     }
 
-    /// Part of a piece: an inline footnote's markup, or text; drawn only
-    /// if not `hide`, though its style still begins or ends.
+    /// Part of a piece: an inline footnote's markup, text, or a bare link
+    /// (MD17); drawn only if not `hide`, though its style still begins or
+    /// ends.
     fn part(&mut self, range: Range<usize>, hide: bool) {
         if range.is_empty() {
             return;
         }
         self.hiding = hide;
-        if !self.inline_footnote(&range) {
+        let mut at = range.start;
+        let mut i = self.bare.partition_point(|b| b.range.end <= at);
+        while let Some(bare) = self.bare.get(i).cloned()
+            && bare.range.end <= range.end
+        {
+            i += 1;
+            // One lies wholly in a part: no mark or comment is in it.
+            if bare.range.start < at {
+                continue;
+            }
+            self.text_part(at..bare.range.start);
+            // Its target as `md::bare` checked it: a `www.` one opens as
+            // `https://`.
+            let target = match bare.www {
+                true => self.extra_text(&bare.target(self.source.as_str())),
+                false => Text::Source(bare.range.clone()),
+            };
+            self.current_url = u32::try_from(self.urls.len()).ok();
+            self.urls.push(target);
+            let style = LINK.mods(self.style().mods | Mods::UNDERLINED);
+            self.add(Text::Source(bare.range.clone()), style);
+            self.current_url = None;
+            at = bare.range.end;
+        }
+        self.text_part(at..range.end);
+        self.hiding = false;
+    }
+
+    /// Text, or an inline footnote's markup.
+    fn text_part(&mut self, range: Range<usize>) {
+        if !range.is_empty() && !self.inline_footnote(&range) {
             let style = self.style();
             self.add(Text::Source(range), style);
         }
-        self.hiding = false;
     }
 
     /// An inline footnote's markup (MD6) in the text event at `range`,
@@ -2459,6 +2494,31 @@ b
         let with = md("> [!secret] t %%\n> a %% b\n\nafter %%\n\nend", 60);
         assert_eq!(with, md("> [!secret] t %%\n> a b\n\nafter %%\n\nend", 60));
         assert_eq!(with[1..], ["│ •••••••• (click to show)", "", "end"]);
+    }
+
+    /// Bare links (MD17): drawn and clickable as links, a `www.` one
+    /// opening as `https://`; trailing punctuation left out; none in code
+    /// or another link, nor one `clickable` refuses.
+    #[test]
+    fn bare_links_are_links() {
+        let source =
+            "See www.a.org/x, https://b.org. `https://c.org` [d](https://e.org) https://f.org/ä";
+        assert_eq!(
+            md(source, 80),
+            ["See www.a.org/x, https://b.org. https://c.org d https://f.org/ä"]
+        );
+        let page = render(source, Kind::Markdown, 80, true);
+        let mut grid = Grid::new(80, 1);
+        let area = grid.area();
+        page.draw(&mut grid, area, 0);
+        let target = |x| grid.link_target(grid.cell(x, 0).unwrap().link());
+        assert_eq!(target(4), Some("https://www.a.org/x"));
+        assert_eq!(target(17), Some("https://b.org"));
+        assert_eq!(target(30), None, "the period");
+        assert_eq!(target(33), None, "code");
+        assert_eq!(target(46), Some("https://e.org"));
+        assert_eq!(target(48), None, "ä");
+        assert_eq!(grid.cell(4, 0).unwrap().style(), LINK);
     }
 
     /// Callouts (MD8): the first line the title, bold in the type's

@@ -1,0 +1,16 @@
+Bare https://a.org/<U+001B>]8;;https://evil.example<U+0007>x
+and www.b.org<U+0007>y
+
+https://c.org/<U+202E>gro.live and https://d.org/%1b%5b2J
+and https://e.org/<U+001B>[2J
+
+• www.f.org/(<U+001B>[31m)
+
+┌────────────────────────────┐
+│ https://g.org/<U+001B>P1$q │
+└────────────────────────────┘
+
+◉ https://h.org/<U+001B>]0;title<U+0007>
+
+  http://i.org:80/a?b=c#d, (www.j.org/x)) and
+  javascript://k.org and file://l.org

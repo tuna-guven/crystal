@@ -14,6 +14,7 @@ use std::ops::Range;
 
 use pulldown_cmark::{Event, LinkType, Tag};
 
+use super::bare::links;
 use super::events;
 use super::footnotes::{Inline, Numbers};
 
@@ -41,6 +42,8 @@ pub fn marks(text: &str) -> Vec<Mark> {
     let mut code = false;
     // An inline footnote, `^[…]`, is an element too: its `[` and `]`.
     let footnotes = Numbers::new(text);
+    // A `==` inside a bare link is the link's (MD17).
+    let bare: Vec<Range<usize>> = links(text).into_iter().map(|b| b.range).collect();
     let notes = footnotes.inline();
     let at = |r: &Range<usize>, of: fn(&Inline) -> usize| {
         let i = notes.partition_point(|f| of(f) < r.start);
@@ -72,7 +75,7 @@ pub fn marks(text: &str) -> Vec<Mark> {
             Event::Text(t)
                 if !code && !inline.contains(&true) && text.get(range.clone()) == Some(&**t) =>
             {
-                runs(text, range, inline.len(), &mut open, &mut found);
+                runs(text, range, inline.len(), &bare, &mut open, &mut found);
             }
             _ => {}
         }
@@ -97,11 +100,13 @@ fn inline_tag(tag: &Tag<'_>) -> Option<bool> {
     }
 }
 
-/// The marks in the text event at `range`, at element depth `depth`.
+/// The marks in the text event at `range`, at element depth `depth`,
+/// none in the bare links `bare`.
 fn runs(
     text: &str,
     range: Range<usize>,
     depth: usize,
+    bare: &[Range<usize>],
     open: &mut Vec<(usize, usize)>,
     found: &mut Vec<Mark>,
 ) {
@@ -125,7 +130,8 @@ fn runs(
             .rev()
             .take_while(|&&b| b == b'\\')
             .count();
-        if at - start != 2 || !alone || slashes % 2 == 1 {
+        let linked = bare.iter().any(|b| b.contains(&start));
+        if at - start != 2 || !alone || slashes % 2 == 1 || linked {
             continue;
         }
         let blank = |c: Option<char>| c.is_none_or(char::is_whitespace);
@@ -177,6 +183,7 @@ mod tests {
         assert_eq!(highlighted("a ==b c== d"), ["b c"]);
         assert_eq!(highlighted("==a *b* c=="), ["a *b* c"]);
         assert_eq!(highlighted("a==b==c"), ["b"]);
+        assert_eq!(highlighted("==a== https://a.org/?x==1&y==2"), ["a"]);
         assert_eq!(highlighted("^[==a==] ==b ^[c] d=="), ["a", "b ^[c] d"]);
         assert_eq!(highlighted("\\\\==a=="), ["a"]);
         assert_eq!(highlighted("==a ==b== c=="), ["a ==b== c", "b"]);
