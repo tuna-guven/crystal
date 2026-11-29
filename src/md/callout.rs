@@ -8,11 +8,12 @@ use std::ops::Range;
 use crate::ui::grid::{Color, Mods, Style};
 
 /// What a callout's type looks like: its label, shown when it has no
-/// title, and its color, the bar's and the title's.
+/// title, its color, the title's, and its icon, drawn before the title.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Look {
     pub label: Option<&'static str>,
     pub color: Color,
+    pub icon: &'static str,
 }
 
 /// Obsidian's orange (warning), the heading marker's: `ui::frame`
@@ -183,15 +184,59 @@ pub fn look(kind: &str) -> Look {
             Look {
                 label: None,
                 color: Color::Blue,
+                icon: icon("note"),
             },
-            |&(_, label, color)| Look {
+            |&(name, label, color)| Look {
                 label: Some(label),
                 color,
+                icon: icon(name),
             },
         )
 }
 
+/// The icon of type `name`, one of `TYPES`' names: Obsidian's (Lucide)
+/// drawn as a text symbol one column wide, never an emoji, which takes
+/// two in most terminals and would shift the viewer's columns from live
+/// mode's.
+fn icon(name: &str) -> &'static str {
+    match name {
+        "abstract" | "summary" | "tldr" => "▤",
+        "info" => "ℹ",
+        "todo" => "☑",
+        "tip" | "hint" | "important" => "✦",
+        "success" | "check" | "done" => "✓",
+        "question" | "help" | "faq" => "?",
+        "warning" | "caution" | "attention" => "⚠",
+        "failure" | "fail" | "missing" => "✗",
+        "danger" | "error" => "ϟ",
+        "bug" => "✱",
+        "example" => "≡",
+        "quote" | "cite" => "❝",
+        "secret" => "⚿",
+        _ => "✎",
+    }
+}
+
 impl Look {
+    /// The background of the callout's rows, a dark shade of its color,
+    /// as Obsidian tints a callout's box; `ui::frame` turns each for a
+    /// light background (decision 0079). None of them is a background
+    /// already in use (code's 236, a highlight's 58), so code or a
+    /// highlight in a callout still stands out.
+    #[cfg_attr(not(test), expect(dead_code, reason = "drawn from step CB3"))]
+    pub fn tint(self) -> Color {
+        Color::Indexed(match self.color {
+            Color::Cyan => 23,
+            Color::Green => 22,
+            Color::Yellow => 94,
+            ORANGE => 130,
+            Color::Red => 52,
+            Color::Magenta => 53,
+            GRAY => 237,
+            _ => 17,
+        })
+    }
+
     /// The bar's style.
     pub fn bar(self) -> Style {
         Style::PLAIN.fg(self.color)
@@ -265,5 +310,35 @@ mod tests {
             let own = !matches!(color, Color::Indexed(_) | Color::Default);
             assert!(own || color == ORANGE || color == GRAY, "{name}");
         }
+    }
+
+    /// Every type has an icon one column wide, so the viewer and live
+    /// mode keep the same columns; aliases share their type's icon and
+    /// tint, and every color has a tint of its own.
+    #[test]
+    fn every_type_has_a_narrow_icon_and_its_own_tint() {
+        use unicode_width::UnicodeWidthStr;
+        for (name, _, _) in TYPES {
+            assert_eq!(look(name).icon.width(), 1, "{name}");
+        }
+        assert_eq!(look("my-type").icon, look("note").icon);
+        assert_eq!(
+            look("Summary"),
+            Look {
+                label: Some("Summary"),
+                ..look("abstract")
+            }
+        );
+        assert_eq!(look("faq").icon, look("question").icon);
+        // 8 colors, 8 different tints, none code's or a highlight's.
+        let mut tints: Vec<Color> = Vec::new();
+        for (name, _, _) in TYPES {
+            let tint = look(name).tint();
+            if !tints.contains(&tint) {
+                tints.push(tint);
+            }
+        }
+        assert_eq!(tints.len(), 8, "{tints:?}");
+        assert!(!tints.contains(&Color::Indexed(236)) && !tints.contains(&Color::Indexed(58)));
     }
 }
