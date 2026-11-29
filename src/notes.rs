@@ -121,12 +121,15 @@ pub enum Found {
 }
 
 /// A rename not yet saved, for `find_as`: `note` will have the full name
-/// `name` and the title `title` (both as `unique_key`s). No Debug: the
-/// keys are note names.
-struct Moved {
+/// `name` and the title `title` (both as `unique_key`s), in `folder`. No
+/// Debug: the keys are note names.
+struct Moved<'a> {
     note: usize,
     name: NameKey,
     title: NameKey,
+    folder: &'a str,
+    /// The new title, as written.
+    shown: &'a str,
 }
 
 impl Notes {
@@ -218,7 +221,7 @@ impl Notes {
     /// `find`, or with `after`, what `find` will answer once that move is
     /// saved: one set of rules for both, so `relinked` cannot disagree
     /// with the resolver.
-    fn find_as(&self, name: &str, after: Option<&Moved>) -> Found {
+    fn find_as(&self, name: &str, after: Option<&Moved<'_>>) -> Found {
         match self.find_exact(name, after) {
             Found::None => name
                 .len()
@@ -258,6 +261,8 @@ impl Notes {
             note: moved,
             name: unique_key(folder, title),
             title: unique_key("", title),
+            folder,
+            shown: title,
         };
         // The notes that will share `moved`'s new title.
         let sharing: Vec<usize> = self
@@ -282,7 +287,7 @@ impl Notes {
                 continue;
             }
             let body = note.body.as_str();
-            let mut edits: Vec<(Range<usize>, &str)> = Vec::new();
+            let mut edits: Vec<(Range<usize>, Zeroizing<String>)> = Vec::new();
             for range in link_names(body) {
                 let name = &body[range.clone()];
                 let Found::One(to) = self.find(name) else {
@@ -298,12 +303,32 @@ impl Notes {
                     self.names[to].as_str()
                 };
                 if new_name != name {
-                    edits.push((range, new_name));
+                    edits.push((range, Zeroizing::new(new_name.to_owned())));
+                }
+            }
+            // Markdown links to notes, by the same rule (LK5): a path that
+            // will lead elsewhere, nowhere or to more than one note is
+            // written again, the moved note's own relative ones too.
+            for range in md_paths(body) {
+                let Some(old) = note_link(&body[range.clone()]) else {
+                    continue;
+                };
+                let path = old.target.as_str();
+                let Found::One(to) = self.find_path(index, path) else {
+                    continue;
+                };
+                if matches!(self.find_path_as(index, path, Some(&after)), Found::One(now) if now == to)
+                {
+                    continue;
+                }
+                if let Some(new) = self.new_path(index, path, to, &after) {
+                    edits.push((range, new));
                 }
             }
             if edits.is_empty() {
                 continue;
             }
+            edits.sort_by_key(|(range, _)| range.start);
             // Built at its final size, so it never reallocates.
             let len = edits
                 .iter()
@@ -312,7 +337,7 @@ impl Notes {
             let mut at = 0;
             for (range, new_name) in edits {
                 text.push_str(&body[at..range.start]);
-                text.push_str(new_name);
+                text.push_str(&new_name);
                 at = range.end;
             }
             text.push_str(&body[at..]);
@@ -329,7 +354,7 @@ impl Notes {
 
     /// A full name, else a bare title. With `after`, the moved note is
     /// found by its new name and title only.
-    fn find_exact(&self, name: &str, after: Option<&Moved>) -> Found {
+    fn find_exact(&self, name: &str, after: Option<&Moved<'_>>) -> Found {
         let moved = after.map(|m| m.note);
         let (folder, title) = name.rsplit_once('/').unwrap_or(("", name));
         let key = unique_key(folder, title);
@@ -492,38 +517,147 @@ impl Notes {
     /// `[[link]]`'s. `.md` is optional. A path only ever names a note:
     /// nothing is opened.
     pub fn find_path(&self, from: usize, path: &str) -> Found {
-        let folder = self.contents.notes[from].folder.as_str();
+        self.find_path_as(from, path, None)
+    }
+
+    /// `find_path`, or with `after`, what it will answer once that move
+    /// is saved (LK5): the moved note found by its new name only, and a
+    /// link in the moved note read from its new folder.
+    fn find_path_as(&self, from: usize, path: &str, after: Option<&Moved<'_>>) -> Found {
+        let folder = match after {
+            Some(m) if m.note == from => m.folder,
+            _ => self
+                .contents
+                .notes
+                .get(from)
+                .map_or("", |n| n.folder.as_str()),
+        };
         if let Some(joined) = joined(folder, path)
-            && let Found::One(index) = self.find_full(&joined)
+            && let Found::One(index) = self.find_full_as(&joined, after)
         {
             return Found::One(index);
         }
         if path.starts_with("./") || path.starts_with("../") {
             Found::None
         } else if path.contains('/') {
-            self.find_full(path.trim_start_matches('/'))
+            self.find_full_as(path.trim_start_matches('/'), after)
         } else {
-            self.find(path)
+            self.find_as(path, after)
         }
     }
 
+    /// A path for a Markdown link in note `from`, written `old`, to lead to
+    /// `to` again once `after` is saved (LK5), percent-encoded: of a bare
+    /// title, the path from the vault's top and one relative to `from`'s
+    /// folder (`./`, `../`), the first that leads there, in the form
+    /// `old` was written in first (relative before the others for a
+    /// relative one, the vault's path before relative for one with a
+    /// `/`); `.md` kept if it was written and still leads there.
+    fn new_path(
+        &self,
+        from: usize,
+        old: &str,
+        to: usize,
+        after: &Moved<'_>,
+    ) -> Option<Zeroizing<String>> {
+        let ext = old
+            .len()
+            .checked_sub(3)
+            .filter(|&at| old.is_char_boundary(at) && old[at..].eq_ignore_ascii_case(".md"))
+            .map_or("", |at| &old[at..]);
+        let place = |i: usize| -> (&str, &str) {
+            if i == after.note {
+                (after.folder, after.shown)
+            } else {
+                let n = &self.contents.notes[i];
+                (n.folder.as_str(), n.title.as_str())
+            }
+        };
+        let (to_folder, to_title) = place(to);
+        let from_folder = if from == after.note {
+            after.folder
+        } else {
+            self.contents.notes[from].folder.as_str()
+        };
+        let build = |parts: &[&str]| {
+            let mut s = Zeroizing::new(String::with_capacity(
+                parts.iter().map(|p| p.len()).sum::<usize>() + 3,
+            ));
+            for part in parts {
+                s.push_str(part);
+            }
+            s.push_str(ext);
+            s
+        };
+        let bare = build(&[to_title]);
+        let slash = if to_folder.is_empty() { "" } else { "/" };
+        let vault = build(&[to_folder, slash, to_title]);
+        // Up from `from`'s folder to the common one, then down.
+        let ours: Vec<&str> = from_folder.split('/').filter(|p| !p.is_empty()).collect();
+        let theirs: Vec<&str> = to_folder.split('/').filter(|p| !p.is_empty()).collect();
+        let common = ours
+            .iter()
+            .zip(&theirs)
+            .take_while(|(a, b)| eq_ci(a, b))
+            .count();
+        let mut parts: Vec<&str> = Vec::new();
+        if ours.len() == common {
+            parts.push("./");
+        }
+        parts.extend(std::iter::repeat_n("../", ours.len() - common));
+        for part in &theirs[common..] {
+            parts.extend([*part, "/"]);
+        }
+        parts.push(to_title);
+        let relative = build(&parts);
+        let order: Vec<&Zeroizing<String>> = if old.starts_with("./") || old.starts_with("../") {
+            vec![&relative]
+        } else if old.contains('/') {
+            vec![&vault, &relative]
+        } else {
+            vec![&bare, &vault, &relative]
+        };
+        // A `#` would start a fragment once decoded: a note named with
+        // one cannot be linked (as with `[[a#b]]`), so the link stays.
+        let leads = |path: &str| {
+            !path.contains('#')
+                && matches!(self.find_path_as(from, path, Some(after)), Found::One(t) if t == to)
+        };
+        // With `.md` first if it was written; else without, as `name.md`
+        // may now name another note (one a `new` titled `name.md`).
+        let found = order.iter().find(|p| leads(p)).map(|p| encoded(p));
+        found.or_else(|| {
+            order.iter().find_map(|p| {
+                let bare = p.strip_suffix(ext).filter(|_| !ext.is_empty())?;
+                leads(bare).then(|| encoded(bare))
+            })
+        })
+    }
+
     /// The note with exactly this full name (any case), `.md` optional;
-    /// never a bare title.
-    fn find_full(&self, name: &str) -> Found {
-        let key = |name: &str| {
+    /// never a bare title. With `after`, as `find_as` sees the move.
+    fn find_full_as(&self, name: &str, after: Option<&Moved<'_>>) -> Found {
+        let one = |name: &str| {
             let (folder, title) = name.rsplit_once('/').unwrap_or(("", name));
-            unique_key(folder, title)
+            let key = unique_key(folder, title);
+            if let Some(m) = after
+                && key == m.name
+            {
+                return Some(m.note);
+            }
+            self.by_name
+                .get(&key)
+                .copied()
+                .filter(|&i| after.is_none_or(|m| m.note != i))
         };
         let stripped = name
             .len()
             .checked_sub(3)
             .filter(|&at| name.is_char_boundary(at) && name[at..].eq_ignore_ascii_case(".md"))
             .map(|at| &name[..at]);
-        let found = self
-            .by_name
-            .get(&key(name))
-            .or_else(|| stripped.and_then(|n| self.by_name.get(&key(n))));
-        found.map_or(Found::None, |&index| Found::One(index))
+        one(name)
+            .or_else(|| stripped.and_then(one))
+            .map_or(Found::None, Found::One)
     }
 
     /// The headings of a note, in order, as links match them: for the
@@ -708,6 +842,74 @@ fn scan(body: &str) -> Scan {
         headings,
         blocks,
     }
+}
+
+/// Where the path of each Markdown link naming a note in `body` is
+/// written (LK5): its destination up to a `#`, percent-encoded as written;
+/// found only where it is written as the parser read it (no escapes), as
+/// for `[[links]]`, and never empty (a link into the same note moves with
+/// it). A reference link's definition elsewhere is not rewritten.
+fn md_paths(body: &str) -> Vec<Range<usize>> {
+    let mut paths = Vec::new();
+    for (event, range) in events(body) {
+        let (Event::Start(Tag::Link {
+            link_type,
+            dest_url,
+            ..
+        })
+        | Event::Start(Tag::Image {
+            link_type,
+            dest_url,
+            ..
+        })) = event
+        else {
+            continue;
+        };
+        if matches!(
+            link_type,
+            LinkType::WikiLink { .. } | LinkType::Autolink | LinkType::Email
+        ) || note_link(&dest_url).is_none_or(|l| l.file)
+        {
+            continue;
+        }
+        let written = &body[range.clone()];
+        let found = written.rmatch_indices("](").find_map(|(i, _)| {
+            let at = i + 2 + usize::from(written[i + 2..].starts_with('<'));
+            written[at..].starts_with(&*dest_url).then_some(at)
+        });
+        let Some(at) = found else {
+            continue;
+        };
+        let path = dest_url.split('#').next().unwrap_or("");
+        if !path.is_empty() {
+            let start = range.start + at;
+            paths.push(start..start + path.len());
+        }
+    }
+    paths
+}
+
+/// `path` percent-encoded where a Markdown link's destination needs it
+/// (LK5): a blank as `%20`, as Obsidian writes it, and every character
+/// that would end or change the link (`%`, brackets, `#`, `?`, `\`, `|`,
+/// `^`, a backquote, a quote, control characters); other characters,
+/// `/` and letters beyond ASCII among them, stay.
+fn encoded(path: &str) -> Zeroizing<String> {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = Zeroizing::new(String::with_capacity(path.len() * 3));
+    for c in path.chars() {
+        let escape = c.is_ascii_control() || " %()<>[]#?\\|^`\"".contains(c);
+        if escape {
+            // ASCII: one byte.
+            let b = c as u8;
+            out.push('%');
+            out.push(char::from(HEX[usize::from(b >> 4)]));
+            out.push(char::from(HEX[usize::from(b & 15)]));
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Where the note name of each `[[link]]` and `![[embed]]` in `body` is:
@@ -1026,6 +1228,56 @@ pub(crate) mod tests {
             .collect()
     }
 
+    /// Markdown links follow a move (LK5): a bare path stays bare, a path
+    /// stays a vault path, a relative one relative; percent-encoded, the
+    /// `.md`, fragment, `<…>` form and title kept. Moving the linking note
+    /// rewrites its own relative links that would break.
+    #[test]
+    fn relinked_rewrites_markdown_links() {
+        let body = "[a](plan.md) [b](../top.md#T) [c](work/plan.md) [d](<work/plan.md>) \
+                    [e](sub/deep.md) [f](#Own) [g](Top) [h](../top.md \"t\") `[x](plan.md)`\n\n# Own\n";
+        let n = notes(vec![
+            note(1, "work", "index", body),
+            note(2, "work", "plan", ""),
+            note(3, "", "top", "# T\n"),
+            note(4, "work/sub", "deep", ""),
+        ]);
+        assert_eq!(
+            after_move(&n, 1, "archive", "Old plan"),
+            [(
+                0,
+                "[a](Old%20plan.md) [b](../top.md#T) [c](archive/Old%20plan.md) \
+                 [d](<archive/Old%20plan.md>) [e](sub/deep.md) [f](#Own) [g](Top) \
+                 [h](../top.md \"t\") `[x](plan.md)`\n\n# Own\n"
+                    .to_owned()
+            )]
+        );
+        assert_eq!(
+            after_move(&n, 0, "deep/x", "index"),
+            [(
+                0,
+                "[a](plan.md) [b](../../top.md#T) [c](work/plan.md) [d](<work/plan.md>) \
+                 [e](work/sub/deep.md) [f](#Own) [g](Top) [h](../../top.md \"t\") \
+                 `[x](plan.md)`\n\n# Own\n"
+                    .to_owned()
+            )]
+        );
+        // A name needing escapes; a link to another file type is no link.
+        let n = notes(vec![
+            note(1, "", "a", "[p](plan) ![i](pic.png)"),
+            note(2, "", "plan", ""),
+        ]);
+        assert_eq!(
+            after_move(&n, 1, "", "50% (draft) [v1]"),
+            [(
+                0,
+                "[p](50%25%20%28draft%29%20%5Bv1%5D) ![i](pic.png)".to_owned()
+            )]
+        );
+        // A `#` in the name: no link can name it, so none is written.
+        assert!(after_move(&n, 1, "", "a #1").is_empty());
+    }
+
     /// Links to the moved note follow it, keeping their shown text and
     /// fragment; code, broken links and plain text notes are left alone.
     #[test]
@@ -1135,6 +1387,7 @@ pub(crate) mod tests {
         fn mv_and_new_keep_every_link_leading_where_it_did(
             names in proptest::collection::vec((0..3usize, 0..5usize), 2..6),
             links in proptest::collection::vec(proptest::collection::vec(0..LINKS.len(), 0..6), 6),
+            md in proptest::collection::vec(proptest::collection::vec(0..MD_LINKS.len(), 0..6), 6),
             moved in 0..6usize,
             to in (0..3usize, 0..5usize),
             create in proptest::prelude::any::<bool>(),
@@ -1161,7 +1414,9 @@ pub(crate) mod tests {
                 return Ok(());
             }
             let body = |i: usize| -> String {
-                links[i].iter().map(|&l| format!("[[{}]] ", LINKS[l])).collect()
+                let wiki = links[i].iter().map(|&l| format!("[[{}]] ", LINKS[l]));
+                let md = md[i].iter().map(|&l| format!("[m]({}) ", MD_LINKS[l]));
+                wiki.chain(md).collect()
             };
             let before = notes(
                 list.iter()
@@ -1191,6 +1446,27 @@ pub(crate) mod tests {
                 let old = link_names(old_body);
                 let new = link_names(new_body);
                 proptest::prop_assert_eq!(old.len(), new.len());
+                // Markdown links (LK5): each that led to a note still does,
+                // the moved note's own relative ones too.
+                let markdown = |n: &Notes| -> Vec<usize> {
+                    (0..n.links(i).len())
+                        .filter(|&k| n.links(i)[k].form == Form::Markdown)
+                        .collect()
+                };
+                let (old_md, new_md) = (markdown(&before), markdown(&after));
+                proptest::prop_assert_eq!(old_md.len(), new_md.len());
+                for (&o, &k) in old_md.iter().zip(&new_md) {
+                    let (o, k) = (&before.links(i)[o], &after.links(i)[k]);
+                    if let Ok((target, _)) = before.resolve_link(i, o) {
+                        let now = after.resolve_link(i, k).map(|(t, _)| t);
+                        proptest::prop_assert_eq!(
+                            now, Ok(target),
+                            "{:?} -> {:?} in note {} of {:?}, {} {}/{}",
+                            o.target.as_str(), k.target.as_str(), i, list,
+                            list.get(moved).map_or("new", |_| "mv"), folder, title
+                        );
+                    }
+                }
                 for (o, n) in old.into_iter().zip(new) {
                     if let Found::One(target) = before.find(&old_body[o.clone()]) {
                         let now = after.find(&new_body[n.clone()]);
@@ -1208,6 +1484,23 @@ pub(crate) mod tests {
 
     const FOLDERS: [&str; 3] = ["", "a", "a/b"];
     const TITLES: [&str; 5] = ["plan", "Plan.md", "plan.md", "goals", "x"];
+    /// Markdown link destinations as written (LK5): bare, `.md`, relative,
+    /// up, from the vault's top, escaped, in angle brackets, past the top.
+    const MD_LINKS: [&str; 12] = [
+        "plan.md",
+        "plan",
+        "./plan.md",
+        "../plan.md",
+        "a/plan.md",
+        "b/plan",
+        "../../x.md",
+        "a/b/goals",
+        "Plan%2Emd",
+        "<a/plan.md>",
+        "../a/goals.md",
+        "x",
+    ];
+
     const LINKS: [&str; 10] = [
         "plan",
         "PLAN",
