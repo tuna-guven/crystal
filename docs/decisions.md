@@ -1205,8 +1205,11 @@ dark set. No setting and no new syscall: writes and reads on the
 
 *2026-11-23.* Asked for usability, with no security benefit. Besides
 CommonMark, tables, strikethrough, task lists and `[[links]]`, notes
-gain frontmatter (shown as properties; `tags:` counts as tags, and
-nothing else in it is scanned for tags, links or blocks), footnotes
+gain frontmatter (only on the note's first line, as in Obsidian, the
+rest of the note parsed on its own; shown as properties; its `tags`
+property holds tags and a value that is one `[[link]]` is a link,
+followed, in backlinks and rewritten by `mv`, as in Obsidian; nothing
+else in it is read as Markdown), footnotes
 (`[^1]` and inline `^[…]`, definitions shown where written), callouts
 (`> [!type] Title`, folded by `-`, GitHub's alerts included),
 `==highlight==`, `%%comments%%`, bare `https://`, `http://` and `www.`
@@ -1218,3 +1221,17 @@ frontmatter key, so a note reads the same in Obsidian and on GitHub.
 Not rendered: images, Mermaid, embedded notes (drawn and followed as a link),
 two-dimensional math and HTML, each a parser or decoder on hostile text
 for little gain.
+
+## 0081 A `[!secret]` callout hides its body from the screen, nothing more {#0081}
+
+*2026-11-29.* Asked for usability. A `> [!secret]` callout's body is
+drawn as one fixed line, the same for any length, until a click or
+Enter shows it; leaving the note, Ctrl+E and lock hide it again, and
+`search` prints one `[secret]` for any hit in it. This keeps the body
+off a look over the shoulder, a shared screen or a screenshot. It is
+not encryption: the body sits in memory and in the vault like any note
+text, the editor shows it while the cursor is on its lines, and the
+index reads it as any text, so its tags (`tags`), a broken link's
+target (`links`), its headings and block ids (the `[[` popup) and its
+links (backlinks, `mv`) can show. In Obsidian and on GitHub it is a
+plain callout.

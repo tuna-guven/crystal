@@ -1,0 +1,15 @@
+◉ Heading <U+001B>[2J
+
+  Text with <U+001B>]52;c;cHduZWQ=<U+0007> inside and
+  <U+001B>[31mred and ==unclosed <U+001B>[31m
+
+  • item <U+202E> bidi
+
+  ┌───────────────────────────────┐
+  │ cell <U+001B>]0;title<U+0007> │
+  └───────────────────────────────┘
+
+  │ title <U+001B>[2J
+  │ body <U+001B>P1$q<U+001B>\
+
+  link <U+001B>c ==code <U+001B>[31m==

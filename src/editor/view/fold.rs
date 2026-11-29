@@ -14,8 +14,10 @@ use std::ops::Range;
 
 use super::look::Editing;
 use crate::editor::buffer::Change;
+use crate::editor::live::layout::Layout;
 
-/// A folded section: its heading's line and the lines it hides.
+/// A folded section: its heading's (or callout's title) line and the lines
+/// it hides.
 pub struct Fold {
     /// The heading line's start, and where its line break starts.
     pub heading: usize,
@@ -44,14 +46,9 @@ pub fn shift(folds: &mut Vec<usize>, change: Change) {
 /// line start), only one that opens a section and has lines to hide
 /// folds; one the cursor or the selection is in opens, for good (it is
 /// dropped from `kept`), so the cursor is never in a fold.
-pub fn folds(
-    kept: &mut Vec<usize>,
-    headings: &[(usize, u8)],
-    text: &str,
-    editing: Editing,
-) -> Vec<Fold> {
+pub fn folds(kept: &mut Vec<usize>, layout: &Layout, text: &str, editing: Editing) -> Vec<Fold> {
     let mut folds = Vec::new();
-    kept.retain(|&start| match section(headings, text, start) {
+    kept.retain(|&start| match section(layout, text, start) {
         Some(fold) if !entered(&fold, text, editing) => {
             folds.push(fold);
             true
@@ -61,24 +58,32 @@ pub fn folds(
     folds
 }
 
-/// The section of the heading whose line starts at `start`, as it would
-/// fold: `None` if no heading starts there, it is the text's last line,
-/// or it has no lines to hide.
-pub fn section(headings: &[(usize, u8)], text: &str, start: usize) -> Option<Fold> {
-    let i = headings
-        .binary_search_by_key(&start, |&(line, _)| line)
-        .ok()?;
-    let level = headings[i].1;
+/// The section of the heading or foldable callout (MD10) whose line
+/// starts at `start`, as it would fold: `None` if none starts there, it is
+/// the text's last line, or it has no lines to hide. A callout hides its
+/// lines after the title, to its end.
+pub fn section(layout: &Layout, text: &str, start: usize) -> Option<Fold> {
+    let headings = &layout.headings;
+    let heading = headings.binary_search_by_key(&start, |&(line, _)| line);
+    let callout = layout.callouts.iter().find(|c| c.0 == start);
+    // Nothing starts there: no slicing at an offset kept from before.
+    if heading.is_err() && callout.is_none() {
+        return None;
+    }
     let newline = start + text[start..].find('\n')?;
     let end = if text[..newline].ends_with('\r') {
         newline - 1
     } else {
         newline
     };
-    let section_end = headings[i + 1..]
-        .iter()
-        .find(|&&(_, l)| l <= level)
-        .map_or(text.len(), |&(line, _)| line);
+    let section_end = match (heading, callout) {
+        (Ok(i), _) => headings[i + 1..]
+            .iter()
+            .find(|&&(_, l)| l <= headings[i].1)
+            .map_or(text.len(), |&(line, _)| line),
+        (Err(_), Some(&(_, callout_end, _))) => callout_end,
+        (Err(_), None) => text.len(),
+    };
     let hidden = newline + 1..section_end;
     (!hidden.is_empty()).then_some(Fold {
         heading: start,

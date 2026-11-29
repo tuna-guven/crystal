@@ -21,10 +21,11 @@
 
 use std::ops::Range;
 
-use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, Tag, TagEnd};
 use zeroize::Zeroizing;
 
-use super::OPTIONS;
+use super::comment::{comments, hidden};
+use super::events;
 use super::render::block_id;
 
 /// A block of a note. No Debug: it points into note text.
@@ -99,7 +100,7 @@ enum Open {
 pub fn blocks(body: &str) -> Vec<Block> {
     let mut found = Vec::new();
     let mut open: Vec<Open> = Vec::new();
-    for (event, range) in Parser::new_ext(body, OPTIONS).into_offset_iter() {
+    for (event, range) in events(body) {
         match event {
             Event::Start(tag) if !is_inline(&tag) => {
                 if matches!(tag, Tag::Paragraph) {
@@ -130,8 +131,11 @@ pub fn blocks(body: &str) -> Vec<Block> {
             }
         }
     }
-    // A list item ends after the blocks nested in it.
+    // A list item ends after the blocks nested in it. A block wholly in
+    // a comment (MD15) is hidden: no link leads there.
     found.sort_by_key(|b: &Block| b.text.start);
+    let comments = comments(body);
+    found.retain(|b| !hidden(&comments, body, &b.text));
     found
 }
 

@@ -35,11 +35,16 @@ use std::ops::Range;
 
 use zeroize::Zeroizing;
 
-use pulldown_cmark::{Alignment, CowStr, Event, HeadingLevel, LinkType, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, CowStr, Event, HeadingLevel, LinkType, Tag, TagEnd};
 
+use super::callout::{SECRET_LINE, callout};
+use super::comment::{comments, hidden};
+use super::footnotes::{Inline, Numbers, superscript};
+use super::highlight::{Mark, marks};
 use super::link::clickable;
+use super::props::{Part, link, rows, widest};
 use super::safe::{SafeText, sanitize};
-use super::{OPTIONS, heading_text, push_wiped};
+use super::{events, heading_text, push_wiped};
 use crate::model::lines;
 use crate::ui::grid::{Color, Grid, Mods, Style, display_width};
 #[cfg(test)]
@@ -104,6 +109,10 @@ pub const CODE: Style = Style::PLAIN.fg(Color::Yellow).bg(CODE_BG);
 /// A quote's bar: Dracula's comment color (61).
 pub const QUOTE_BAR: Style = Style::PLAIN.fg(Color::Indexed(61));
 pub const LINK: Style = Style::PLAIN.fg(Color::Cyan).mods(Mods::UNDERLINED);
+/// Highlighted text's background (MD13): dark olive 58, Obsidian's
+/// yellow on a dark theme; `ui::frame` writes it light orange 222 on a
+/// light one (decision 0079), apart from code's light yellow.
+pub const HIGHLIGHT_BG: Color = Color::Indexed(58);
 
 /// A heading's icon and style, per level (decision 0052); the editor's
 /// live mode uses the same.
@@ -172,6 +181,32 @@ pub enum LinkTarget {
 struct PageLink {
     target: Text,
     line: Option<usize>,
+    /// A footnote's number instead (MD5): a reference's leads to its
+    /// definition, a definition's back to the first reference.
+    foot: Option<Foot>,
+    /// Where a footnote leads: the other's first line.
+    jump: Option<usize>,
+    /// A hidden `[!secret]`'s line instead (MD11): its number, to show.
+    secret: Option<usize>,
+}
+
+/// A footnote's number, drawn as a link within the page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Foot {
+    Reference(usize),
+    Definition(usize),
+}
+
+impl PageLink {
+    fn note(target: Text) -> Self {
+        Self {
+            target,
+            line: None,
+            foot: None,
+            jump: None,
+            secret: None,
+        }
+    }
 }
 
 /// An Obsidian block id: ` ^id` at the end of a paragraph or list item
@@ -222,11 +257,15 @@ const CONTINUES: u32 = 1 << 31;
 /// A heading's section: the heading's line, its level (1 to 6), and the
 /// line after its last one, where the next heading of the same or a
 /// higher level starts (or the page ends). Folding hides `line + 1..end`.
+/// A foldable callout (`[!type]-` or `+`, MD9) is one too: its title's
+/// line, level 0, the line after its last.
 #[derive(Clone, Copy)]
 pub struct Section {
     pub line: usize,
     pub level: u8,
     pub end: usize,
+    /// A callout's: whether it is folded at first (`-`).
+    pub callout: Option<bool>,
 }
 
 crate::model::assert_not_impl!(Page: std::fmt::Debug, std::fmt::Display, Clone);
@@ -290,6 +329,19 @@ impl Page {
     /// Link `index`'s target as written (sanitized).
     pub fn link_target(&self, index: usize) -> &str {
         self.text_of(&self.links[index].target)
+    }
+
+    /// Whether link `index` is a footnote's number (MD5), and the line it
+    /// leads to on this page: `Some(None)` for one that leads nowhere.
+    pub fn footnote_jump(&self, index: usize) -> Option<Option<usize>> {
+        let link = &self.links[index];
+        link.foot.map(|_| link.jump)
+    }
+
+    /// The `[!secret]` link `index` shows (MD11), if it is a hidden
+    /// secret's line.
+    pub fn link_secret(&self, index: usize) -> Option<usize> {
+        self.links[index].secret
     }
 
     /// The first line link `index` is drawn on.
@@ -389,10 +441,25 @@ impl Page {
 /// laying out only the visible part is the fix if it ever matters.
 /// `indent_sections` indents each heading and its section two columns per
 /// level; off in the readable column, so all text starts at its left edge.
+#[cfg(test)]
 pub fn render(text: &str, kind: Kind, width: u16, indent_sections: bool) -> Page {
+    render_shown(text, kind, width, indent_sections, &[])
+}
+
+/// `render`, with the `[!secret]` callouts numbered in `shown` (from 0,
+/// in order) drawn whole; every other one's body is one fixed line
+/// (MD11).
+pub fn render_shown(
+    text: &str,
+    kind: Kind,
+    width: u16,
+    indent_sections: bool,
+    shown: &[usize],
+) -> Page {
     let source = sanitize(text);
     let mut builder = Builder::new(&source, width);
     builder.indent_sections = indent_sections;
+    builder.shown_secrets = shown.to_vec();
     match kind {
         Kind::Plain => {
             let all = 0..source.as_str().len();
@@ -411,7 +478,7 @@ pub fn render(text: &str, kind: Kind, width: u16, indent_sections: bool) -> Page
         extra,
         runs,
         line_starts,
-        page_links: links,
+        page_links: mut links,
         urls,
         headings,
         blocks,
@@ -419,12 +486,17 @@ pub fn render(text: &str, kind: Kind, width: u16, indent_sections: bool) -> Page
         numbers,
         ..
     } = builder;
+    footnote_jumps(&mut links);
     // A section ends where the next heading of its level or higher starts.
+    // A callout's end is its own, set where it ends.
     for i in 0..sections.len() {
+        if sections[i].callout.is_some() {
+            continue;
+        }
         let level = sections[i].level;
         sections[i].end = sections[i + 1..]
             .iter()
-            .find(|s| s.level <= level)
+            .find(|s| s.callout.is_none() && s.level <= level)
             .map_or(line_starts.len(), |s| s.line);
     }
     Page {
@@ -441,9 +513,42 @@ pub fn render(text: &str, kind: Kind, width: u16, indent_sections: bool) -> Page
     }
 }
 
+/// Where each footnote's number leads (MD5): a reference to its
+/// definition's first line, a definition to its first reference's.
+fn footnote_jumps(links: &mut [PageLink]) {
+    // By number: the first reference's line, the definition's.
+    let mut first: Vec<(Option<usize>, Option<usize>)> = Vec::new();
+    for link in links.iter() {
+        let (n, definition) = match link.foot {
+            Some(Foot::Reference(n)) => (n, false),
+            Some(Foot::Definition(n)) => (n, true),
+            None => continue,
+        };
+        if first.len() <= n {
+            first.resize(n + 1, (None, None));
+        }
+        let slot = if definition {
+            &mut first[n].1
+        } else {
+            &mut first[n].0
+        };
+        if slot.is_none() {
+            *slot = link.line;
+        }
+    }
+    for link in links.iter_mut() {
+        link.jump = match link.foot {
+            Some(Foot::Reference(n)) => first.get(n).and_then(|f| f.1),
+            Some(Foot::Definition(n)) => first.get(n).and_then(|f| f.0),
+            None => None,
+        };
+    }
+}
+
 /// A container a line can be inside.
 enum Container {
-    Quote,
+    /// A quote, its bar's style (a callout's color, MD8).
+    Quote(Style),
     /// A list: the next item's number, or `None` for bullets.
     List(Option<u64>),
     /// A list item: its marker, shown on the item's first line only.
@@ -482,6 +587,26 @@ struct Builder<'s> {
     headings: Vec<(Zeroizing<String>, usize)>,
     /// The heading being read: its text by `md::heading_text`.
     heading: Option<Zeroizing<String>>,
+    /// The footnotes' numbers (MD5).
+    footnotes: Numbers,
+    /// The highlight marks (MD13).
+    marks: Vec<Mark>,
+    /// The comments (MD15), and whether the text being added is in one:
+    /// left out.
+    comments: Vec<Range<usize>>,
+    hiding: bool,
+    /// The callout whose title is being read (MD8).
+    title: Option<Title>,
+    /// For each open quote, its section if it is a foldable callout.
+    callouts: Vec<Option<usize>>,
+    /// The `[!secret]` callouts drawn whole (MD11), by number; how many
+    /// came so far; the hidden one being read: its quote's range, its
+    /// number and where its body starts.
+    shown_secrets: Vec<usize>,
+    secrets: usize,
+    secret: Option<(Range<usize>, usize, usize)>,
+    /// The range of the event being read.
+    range: Range<usize>,
     blocks: Vec<(Zeroizing<String>, usize)>,
     /// The table being read: drawn whole at its end, once every column's
     /// width is known.
@@ -500,6 +625,17 @@ struct Builder<'s> {
     /// Numbers the sanitized note's lines, which keep the note's line
     /// breaks.
     lines: lines::Counter,
+}
+
+/// A callout's title being read (MD8): where it is written, its style,
+/// the label drawn if it has no text, whether text of it was drawn and
+/// its style pushed.
+struct Title {
+    title: Range<usize>,
+    style: Style,
+    label: Text,
+    drawn: bool,
+    styled: bool,
 }
 
 /// A table's cells as runs (rows of cells), held until the table ends.
@@ -576,6 +712,16 @@ impl<'s> Builder<'s> {
             page_links: Vec::new(),
             headings: Vec::new(),
             heading: None,
+            footnotes: Numbers::default(),
+            marks: Vec::new(),
+            comments: Vec::new(),
+            hiding: false,
+            title: None,
+            callouts: Vec::new(),
+            shown_secrets: Vec::new(),
+            secrets: 0,
+            secret: None,
+            range: 0..0,
             blocks: Vec::new(),
             table: None,
             section_indent: 0,
@@ -595,6 +741,57 @@ impl<'s> Builder<'s> {
             Text::Fixed(s) => s,
             Text::Rule => "",
         }
+    }
+
+    /// Frontmatter as properties (decision 0080), one row per line, as
+    /// `props::rows` says, so live mode draws the same (MD4): the key
+    /// dimmed and padded to the widest key (at most `KEY_MAX` columns),
+    /// then its values, comma-separated, a list's items each on a row of
+    /// its own at the values' column; a line Crystal does not read
+    /// dimmed, as written. `inner` is the frontmatter's text.
+    fn properties(&mut self, inner: Range<usize>) {
+        let text = &self.source.as_str()[inner.clone()];
+        let rows = rows(text);
+        let widest = widest(text, &rows);
+        let at = |r: &Range<usize>| inner.start + r.start..inner.start + r.end;
+        self.start_block();
+        let mut line_end = None;
+        for row in rows {
+            if let Some(end) = line_end {
+                self.add_at(Text::Fixed("\n"), PLAIN, Some(end));
+            }
+            line_end = Some(at(&row.line).end);
+            if row.item {
+                self.repeat(SPACES, widest + 2, PLAIN);
+            }
+            let mut parts = row.parts.iter().peekable();
+            while let Some((part, range)) = parts.next() {
+                let source = self.source.as_str();
+                match part {
+                    Part::Key => {
+                        self.add(Text::Source(at(range)), DIM);
+                        if parts.peek().is_some() {
+                            let width = display_width(&source[at(range)]);
+                            self.repeat(SPACES, widest.saturating_sub(width) + 2, PLAIN);
+                        }
+                    }
+                    Part::Sep | Part::Raw => self.add(Text::Source(at(range)), DIM),
+                    // A `[[link]]` value is a link, as in the text.
+                    Part::Value => match link(&source[inner.clone()], range.clone()) {
+                        Some(l) => {
+                            let target = Text::Source(at(&l.target));
+                            self.current_link = u32::try_from(self.page_links.len()).ok();
+                            self.page_links.push(PageLink::note(target));
+                            self.add(Text::Source(at(&l.shown)), LINK);
+                            self.current_link = None;
+                        }
+                        None => self.add(Text::Source(at(range)), PLAIN),
+                    },
+                }
+            }
+        }
+        self.flush();
+        self.blank = true;
     }
 
     /// A trailing ` ^id` on the block: hidden, and its line recorded.
@@ -655,6 +852,31 @@ impl<'s> Builder<'s> {
         Text::Extra(self.extra.len() - 1, 0..len)
     }
 
+    /// Footnote `foot`'s number in superscript and a trailing space for a
+    /// definition, as a page link it makes current.
+    fn footnote_link(&mut self, foot: Foot) -> Text {
+        let n = match foot {
+            Foot::Reference(n) | Foot::Definition(n) => n,
+        };
+        let mut number = superscript(n);
+        if let Foot::Definition(_) = foot {
+            number.push(' ');
+        }
+        self.current_link = u32::try_from(self.page_links.len()).ok();
+        let mut link = PageLink::note(Text::Fixed(""));
+        link.foot = Some(foot);
+        self.page_links.push(link);
+        self.extra_text(&number)
+    }
+
+    /// `text`, the renderer's own (a footnote's number), as a run.
+    fn extra_text(&mut self, text: &str) -> Text {
+        let safe = sanitize(text);
+        let len = safe.as_str().len();
+        self.extra.push(safe);
+        Text::Extra(self.extra.len() - 1, 0..len)
+    }
+
     /// Note text, or the renderer's text standing for it (a task box, an
     /// image's `[image: `): numbered by where it begins, or else by the
     /// event it comes from.
@@ -673,6 +895,9 @@ impl<'s> Builder<'s> {
     }
 
     fn add_at(&mut self, text: Text, style: Style, at: Option<usize>) {
+        if self.hiding {
+            return;
+        }
         let link = self.current_link;
         self.content.push(Run {
             text,
@@ -686,8 +911,42 @@ impl<'s> Builder<'s> {
     fn markdown(&mut self) {
         // The parser borrows the sanitized text for 's, apart from `self`.
         let source: &'s SafeText = self.source;
-        for (event, range) in Parser::new_ext(source.as_str(), OPTIONS).into_offset_iter() {
+        self.footnotes = Numbers::new(source.as_str());
+        self.marks = marks(source.as_str());
+        self.comments = comments(source.as_str());
+        let mut frontmatter = false;
+        for (event, range) in events(source.as_str()) {
             self.at = range.start;
+            // A hidden secret: every event reaching into its body is left
+            // out, by where it is written, whatever the parser made of it
+            // (a Setext title, inline code or a link running on); its line
+            // is drawn at its end.
+            if let Some((quote, n, body)) = self.secret.clone() {
+                if matches!(event, Event::End(TagEnd::BlockQuote(_))) && range == quote {
+                    self.secret = None;
+                    self.end_title();
+                    self.secret_line(n);
+                } else if range.end >= body {
+                    continue;
+                }
+            }
+            self.range = range.clone();
+            // Frontmatter is drawn as properties, from its own text.
+            match (&event, frontmatter) {
+                (Event::Start(Tag::MetadataBlock(_)), _) => {
+                    frontmatter = true;
+                    continue;
+                }
+                (Event::Text(_), true) => {
+                    self.properties(range);
+                    continue;
+                }
+                (Event::End(TagEnd::MetadataBlock(_)), true) => {
+                    frontmatter = false;
+                    continue;
+                }
+                _ => {}
+            }
             // A heading's text as the index reads it, not as drawn. Its
             // source is at least as long (entities only shrink).
             if let Event::Start(Tag::Heading { .. }) = event {
@@ -695,9 +954,188 @@ impl<'s> Builder<'s> {
             } else if let (Some(h), Some(text)) = (&mut self.heading, heading_text(&event)) {
                 push_wiped(h, text);
             }
+            // A comment (MD15): an event wholly inside it is left out, a
+            // tag with its contents; a table's rows and cells go with the
+            // table. Written text goes on, its commented part hidden, so a
+            // highlight's or an inline footnote's style still ends.
+            let written = matches!(&event, Event::Text(t) if source.as_str().get(range.clone()) == Some(&**t));
+            let row = matches!(
+                event,
+                Event::Start(Tag::TableHead | Tag::TableRow | Tag::TableCell)
+                    | Event::End(TagEnd::TableHead | TagEnd::TableRow | TagEnd::TableCell)
+            );
+            if row && self.table.is_none()
+                || !row && !written && hidden(&self.comments, source.as_str(), &range)
+            {
+                continue;
+            }
+            if self.title.is_some() && self.callout_title(&event, &range) {
+                continue;
+            }
+            if written {
+                self.written(range);
+                continue;
+            }
             self.event(event);
         }
         self.flush();
+    }
+
+    /// A callout's first line (MD8): its `[!type]` and a fold sign left
+    /// out, its title bold in the callout's color, or its type's label if
+    /// it has none; the title ends with the line. Whether it took the
+    /// event.
+    fn callout_title(&mut self, event: &Event<'_>, range: &Range<usize>) -> bool {
+        let Some(title) = &self.title else {
+            return false;
+        };
+        let (start, end) = (title.title.start, title.title.end);
+        let ends = match event {
+            Event::Start(Tag::Paragraph) => return false,
+            Event::End(TagEnd::Paragraph | TagEnd::BlockQuote(_)) => true,
+            Event::SoftBreak | Event::HardBreak => range.start >= end,
+            _ => false,
+        };
+        if ends {
+            self.end_title();
+            return false;
+        }
+        // The marker and the blanks after it.
+        if range.end <= start {
+            return true;
+        }
+        let style = title.style;
+        let mut push = false;
+        if let Some(t) = self.title.as_mut() {
+            push = !t.styled;
+            t.styled = true;
+            t.drawn |= matches!(event, Event::Text(_) | Event::Code(_));
+        }
+        if push {
+            self.push_style(|_| style);
+        }
+        // Text running from the marker into the title: its title part.
+        if let Event::Text(t) = event
+            && range.start < start
+        {
+            let written = &self.source.as_str()[range.clone()];
+            if written == &**t {
+                self.written(start..range.end);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The callout title being read ends: its label if it had no text.
+    fn end_title(&mut self) {
+        if let Some(title) = self.title.take() {
+            if !title.drawn {
+                self.add_at(title.label, title.style, Some(title.title.start));
+            }
+            if title.styled {
+                self.pop_style();
+            }
+        }
+    }
+
+    /// A hidden `[!secret]`'s body (MD11): after its title's row, one
+    /// fixed line, a link that shows it; no text of the body, no number.
+    fn secret_line(&mut self, n: usize) {
+        self.flush();
+        self.current_link = u32::try_from(self.page_links.len()).ok();
+        let mut link = PageLink::note(Text::Fixed(""));
+        link.secret = Some(n);
+        self.page_links.push(link);
+        self.add_at(Text::Fixed(SECRET_LINE), DIM, None);
+        self.current_link = None;
+        self.flush();
+    }
+
+    /// Text written as is at `range`: its highlight marks (MD13) left out,
+    /// the text between them on the highlight background; each piece an
+    /// inline footnote's markup or text.
+    fn written(&mut self, range: Range<usize>) {
+        let first = self.marks.partition_point(|m| m.at < range.start);
+        let mut at = range.start;
+        for i in first..self.marks.len() {
+            let mark = self.marks[i];
+            if mark.at >= range.end {
+                break;
+            }
+            self.piece(at..mark.at);
+            if mark.open {
+                self.push_style(|s| s.bg(HIGHLIGHT_BG));
+            } else {
+                self.pop_style();
+            }
+            at = mark.at + 2;
+        }
+        self.piece(at..range.end);
+    }
+
+    /// A piece of written text, its parts in a comment (MD15) hidden.
+    fn piece(&mut self, range: Range<usize>) {
+        let mut at = range.start;
+        let mut i = self.comments.partition_point(|c| c.end <= at);
+        while let Some(c) = self.comments.get(i).cloned()
+            && c.start < range.end
+        {
+            self.part(at..c.start.max(at), false);
+            let end = c.end.min(range.end);
+            self.part(c.start.max(at)..end, true);
+            at = end;
+            i += 1;
+        }
+        self.part(at..range.end, false);
+    }
+
+    /// Part of a piece: an inline footnote's markup, or text; drawn only
+    /// if not `hide`, though its style still begins or ends.
+    fn part(&mut self, range: Range<usize>, hide: bool) {
+        if range.is_empty() {
+            return;
+        }
+        self.hiding = hide;
+        if !self.inline_footnote(&range) {
+            let style = self.style();
+            self.add(Text::Source(range), style);
+        }
+        self.hiding = false;
+    }
+
+    /// An inline footnote's markup (MD6) in the text event at `range`,
+    /// drawn as `¹(text)`: the `^` ending the event is left out, its `[`
+    /// becomes the number and a dimmed `(`, its `]` a dimmed `)`; the text
+    /// between is dimmed. Whether it took the event.
+    fn inline_footnote(&mut self, range: &Range<usize>) -> bool {
+        let list = self.footnotes.inline();
+        let find = |at: usize, of: fn(&Inline) -> usize| {
+            let i = list.partition_point(|f| of(f) < at);
+            list.get(i).filter(|f| of(f) == at).copied()
+        };
+        if let Some(f) = range
+            .end
+            .checked_sub(1)
+            .and_then(|at| find(at, |f| f.caret))
+        {
+            if range.start < f.caret {
+                let style = self.style();
+                self.add(Text::Source(range.start..f.caret), style);
+            }
+        } else if let Some(f) = find(range.start, |f| f.open) {
+            let number = self.extra_text(&superscript(f.number));
+            let style = self.style();
+            self.add(number, style);
+            self.add(Text::Fixed("("), DIM);
+            self.push_style(|s| s.mods(s.mods | Mods::DIM));
+        } else if find(range.start, |f| f.close).is_some() {
+            self.pop_style();
+            self.add(Text::Fixed(")"), DIM);
+        } else {
+            return false;
+        }
+        true
     }
 
     fn event(&mut self, event: Event<'_>) {
@@ -721,7 +1159,22 @@ impl<'s> Builder<'s> {
                 let run = self.text(&t);
                 self.add(run, DIM);
             }
-            Event::InlineMath(t) | Event::DisplayMath(t) | Event::FootnoteReference(t) => {
+            // A footnote reference: its number in superscript, a link to
+            // its definition (MD5); as written if it has none.
+            Event::FootnoteReference(t) => match self.footnotes.number(&t) {
+                Some(n) => {
+                    let saved = (self.current_link, self.current_url.take());
+                    let number = self.footnote_link(Foot::Reference(n));
+                    self.add(number, LINK);
+                    (self.current_link, self.current_url) = saved;
+                }
+                None => {
+                    let run = self.text(&t);
+                    let style = self.style();
+                    self.add(run, style);
+                }
+            },
+            Event::InlineMath(t) | Event::DisplayMath(t) => {
                 let run = self.text(&t);
                 let style = self.style();
                 self.add(run, style);
@@ -769,6 +1222,7 @@ impl<'s> Builder<'s> {
                         line: self.line_starts.len(),
                         level,
                         end: 0,
+                        callout: None,
                     });
                 }
                 self.containers.push(Container::Item {
@@ -784,9 +1238,49 @@ impl<'s> Builder<'s> {
                 });
                 self.push_style(|_| style);
             }
+            // A callout (MD8): its bar in its color, its first line its
+            // title (`callout_title`).
             Tag::BlockQuote(_) => {
                 self.start_block();
-                self.containers.push(Container::Quote);
+                let found = callout(self.source.as_str(), self.at);
+                let bar = found.as_ref().map_or(QUOTE_BAR, |c| c.look.bar());
+                self.containers.push(Container::Quote(bar));
+                // A foldable callout is a section, from its title's row.
+                let fold = found.as_ref().and_then(|c| c.fold);
+                self.callouts.push(fold.map(|open| {
+                    self.sections.push(Section {
+                        line: self.line_starts.len(),
+                        level: 0,
+                        end: 0,
+                        callout: Some(!open),
+                    });
+                    self.sections.len() - 1
+                }));
+                // A `[!secret]` with a body: hidden unless shown (MD11).
+                if let Some(c) = &found
+                    && c.is_secret(self.source.as_str())
+                    && let Some(body) = c.body(self.source.as_str(), self.range.end)
+                {
+                    let n = self.secrets;
+                    self.secrets += 1;
+                    if !self.shown_secrets.contains(&n) {
+                        self.secret = Some((self.range.clone(), n, body.start));
+                    }
+                }
+                if let Some(c) = found {
+                    // An unknown type's name as written.
+                    let label = match c.look.label {
+                        Some(label) => Text::Fixed(label),
+                        None => Text::Source(c.kind.clone()),
+                    };
+                    self.title = Some(Title {
+                        title: c.title,
+                        style: c.look.title(),
+                        label,
+                        drawn: false,
+                        styled: false,
+                    });
+                }
             }
             Tag::CodeBlock(_) => {
                 self.start_block();
@@ -846,7 +1340,7 @@ impl<'s> Builder<'s> {
                 if let LinkType::WikiLink { .. } = link_type {
                     let target = self.text(&dest_url);
                     self.current_link = u32::try_from(self.page_links.len()).ok();
-                    self.page_links.push(PageLink { target, line: None });
+                    self.page_links.push(PageLink::note(target));
                 }
                 // A target that may be clickable is checked as the parser
                 // decoded it, before sanitizing: an entity that decodes to
@@ -887,8 +1381,36 @@ impl<'s> Builder<'s> {
                 self.links.push(None);
                 self.push_style(|_| DIM);
             }
-            Tag::FootnoteDefinition(_)
-            | Tag::DefinitionList
+            // A footnote's definition, where it is written: its number
+            // hangs as a list item's marker, a link back to its first
+            // reference (MD5).
+            Tag::FootnoteDefinition(label) => {
+                self.start_block();
+                let n = self.footnotes.number(&label).unwrap_or(0);
+                let number = self.footnote_link(Foot::Definition(n));
+                let width = display_width(self.text_of(&number));
+                let mut link = self.current_link.take();
+                // No reference names it: its number leads nowhere.
+                if !self.footnotes.referenced(n) {
+                    self.page_links.pop();
+                    link = None;
+                }
+                if let Some(l) = link.and_then(|l| self.page_links.get_mut(l as usize)) {
+                    l.line = Some(self.line_starts.len());
+                }
+                self.containers.push(Container::Item {
+                    marker: Run {
+                        text: number,
+                        style: if link.is_some() { LINK } else { DIM },
+                        link,
+                        url: None,
+                        at: None,
+                    },
+                    width: u16::try_from(width).unwrap_or(2).min(16),
+                    shown: false,
+                });
+            }
+            Tag::DefinitionList
             | Tag::DefinitionListTitle
             | Tag::DefinitionListDefinition
             | Tag::MetadataBlock(_) => self.start_block(),
@@ -939,6 +1461,9 @@ impl<'s> Builder<'s> {
             TagEnd::BlockQuote(_) => {
                 self.flush();
                 self.containers.pop();
+                if let Some(Some(i)) = self.callouts.pop() {
+                    self.sections[i].end = self.line_starts.len();
+                }
                 self.blank = true;
             }
             TagEnd::List(_) => {
@@ -987,8 +1512,12 @@ impl<'s> Builder<'s> {
                 self.links.pop();
                 self.add(Text::Fixed("]"), DIM);
             }
-            TagEnd::FootnoteDefinition
-            | TagEnd::DefinitionList
+            TagEnd::FootnoteDefinition => {
+                self.flush();
+                self.containers.pop();
+                self.blank = true;
+            }
+            TagEnd::DefinitionList
             | TagEnd::DefinitionListTitle
             | TagEnd::DefinitionListDefinition
             | TagEnd::MetadataBlock(_) => {
@@ -1163,10 +1692,10 @@ impl<'s> Builder<'s> {
         }
         for container in self.containers.iter_mut().take(MAX_INDENT_LEVELS) {
             match container {
-                Container::Quote => {
+                Container::Quote(bar) => {
                     runs.push(Run {
                         text: Text::Fixed("│ "),
-                        style: QUOTE_BAR,
+                        style: *bar,
                         link: None,
                         url: None,
                         at: None,
@@ -1456,7 +1985,7 @@ impl<'s> Builder<'s> {
                 .iter()
                 .take(MAX_INDENT_LEVELS)
                 .map(|c| match c {
-                    Container::Quote => 2,
+                    Container::Quote(_) => 2,
                     Container::List(_) => 0,
                     Container::Item { width, .. } => *width,
                 })
@@ -1471,7 +2000,15 @@ mod tests {
 
     /// The rendered rows as text, trailing spaces trimmed.
     fn rows(source: &str, kind: Kind, width: u16) -> Vec<String> {
-        let page = render(source, kind, width, true);
+        page_rows(&render(source, kind, width, true), width)
+    }
+
+    /// Rows of `source` at 60 columns, the secrets in `shown` shown.
+    fn md_shown(source: &str, shown: &[usize]) -> Vec<String> {
+        page_rows(&render_shown(source, Kind::Markdown, 60, true, shown), 60)
+    }
+
+    fn page_rows(page: &Page, width: u16) -> Vec<String> {
         let height = u16::try_from(page.line_count()).unwrap();
         let mut grid = Grid::new(width, height);
         let area = grid.area();
@@ -1828,6 +2365,335 @@ b
         );
         assert_eq!(page.heading_line("x <b>y</b>"), Some(0));
         assert!(page.heading_line("a b").is_some());
+    }
+
+    /// Frontmatter as properties (decision 0080): keys dimmed and padded,
+    /// list values comma-separated, an unread line as written; nothing
+    /// like it further down, where `---` stays a rule.
+    /// Inline footnotes (MD6): `^[text]` as `¹(text)`, the text dimmed
+    /// in place, numbered with the references; not in code, not escaped,
+    /// not unclosed.
+    #[test]
+    fn inline_footnotes_are_dimmed_in_place() {
+        let source = "A^[one **b**] B[^r] C^[two]. `^[c]` \\^[e] ^[open\n\n[^r]: R\n";
+        assert_eq!(
+            md(source, 60),
+            ["A¹(one b) B² C³(two). ^[c] ^[e] ^[open", "", "² R"]
+        );
+        let page = render(source, Kind::Markdown, 60, true);
+        let mut grid = Grid::new(60, 3);
+        let area = grid.area();
+        page.draw(&mut grid, area, 0);
+        assert_eq!(grid.cell(1, 0).unwrap().style(), PLAIN, "the number");
+        assert_eq!(grid.cell(2, 0).unwrap().style(), DIM, "(");
+        assert_eq!(grid.cell(3, 0).unwrap().style(), DIM, "one");
+        assert!(
+            grid.cell(7, 0)
+                .unwrap()
+                .style()
+                .mods
+                .contains(Mods::DIM | Mods::BOLD)
+        );
+        // Only the reference is a link.
+        assert_eq!(page.link_count(), 2);
+    }
+
+    /// Highlights (MD13): the marks left out, the text between on the
+    /// highlight background, emphasis inside kept; an unmatched `==` and
+    /// one in code as written.
+    #[test]
+    fn highlights_drop_their_marks() {
+        let source = "a ==b *c*== d `==e==` ==f\n\n> [!tip] ==T==\n";
+        assert_eq!(md(source, 60), ["a b c d ==e== ==f", "", "│ T"]);
+        let page = render(source, Kind::Markdown, 60, true);
+        let mut grid = Grid::new(60, 3);
+        let area = grid.area();
+        page.draw(&mut grid, area, 0);
+        let bg = |x, y| grid.cell(x, y).unwrap().style().bg;
+        assert_eq!(
+            (bg(1, 0), bg(2, 0), bg(4, 0)),
+            (Color::Default, HIGHLIGHT_BG, HIGHLIGHT_BG)
+        );
+        assert!(grid.cell(4, 0).unwrap().style().mods.contains(Mods::ITALIC));
+        assert_eq!((bg(5, 0), bg(8, 0)), (Color::Default, CODE_BG));
+        assert_eq!(bg(2, 2), HIGHLIGHT_BG, "in a callout's title");
+    }
+
+    /// Comments (MD15): hidden inline and across lines and blocks, a
+    /// heading or table cell in one too; one left open hides the rest;
+    /// code keeps its `%%`; a highlight or inline footnote cut by one
+    /// still ends.
+    #[test]
+    fn comments_are_hidden() {
+        let source = "a %%b%% c `%%d%%`\n\n%%\n# Gone\n\n- [[gone]]\n%%\n\n\
+                      | x | %%y%% |\n|---|---|\n\n==h %%i== j%% k ^[l %%m] n%% o\n\n\
+                      ## Kept %%p%%\n\nq %%r\n\nnever";
+        assert_eq!(
+            md(source, 60),
+            [
+                "a  c %%d%%",
+                "",
+                "┌───┬──┐",
+                "│ x │  │",
+                "└───┴──┘",
+                "",
+                "h  k ¹(l  o",
+                "",
+                "  ○ Kept",
+                "",
+                "    q",
+            ]
+        );
+        let page = render(source, Kind::Markdown, 60, true);
+        assert_eq!(page.link_count(), 0);
+        assert!(page.heading_line("Gone").is_none());
+        assert!(page.heading_line("Kept %%p%%").is_some());
+        let mut grid = Grid::new(60, 11);
+        let area = grid.area();
+        page.draw(&mut grid, area, 0);
+        let style = |x| grid.cell(x, 6).unwrap().style();
+        assert_eq!(style(0).bg, HIGHLIGHT_BG);
+        assert_eq!(style(3), PLAIN, "the highlight ended");
+        assert_eq!(style(10), PLAIN, "the footnote's dim ended");
+        // A `%%` in a secret's body changes nothing shown.
+        let with = md("> [!secret] t %%\n> a %% b\n\nafter %%\n\nend", 60);
+        assert_eq!(with, md("> [!secret] t %%\n> a b\n\nafter %%\n\nend", 60));
+        assert_eq!(with[1..], ["│ •••••••• (click to show)", "", "end"]);
+    }
+
+    /// Callouts (MD8): the first line the title, bold in the type's
+    /// color, or the type's label if there is none (an unknown type its
+    /// own name, as written); the bar in the same color; a fold sign
+    /// left out; nested through nested quotes. Every type, as the terminal
+    /// draws it on a dark and on a light background.
+    #[test]
+    fn callouts_have_a_title_and_a_colored_bar() {
+        use crate::md::callout;
+        let source = "> [!tip] Use *this*\n> body\n\n> [!WARNING]-\n> careful\n\n\
+                      > [!my_type] \n\n> > [!quote] inner\n> > said\n\n> plain [!note]\n";
+        assert_eq!(
+            md(source, 40),
+            [
+                "│ Use this",
+                "│ body",
+                "",
+                "│ Warning",
+                "│ careful",
+                "",
+                "│ my_type",
+                "",
+                "│ │ inner",
+                "│ │ said",
+                "",
+                "│ plain [!note]",
+            ]
+        );
+        let page = render(source, Kind::Markdown, 40, true);
+        let mut grid = Grid::new(40, 12);
+        let area = grid.area();
+        page.draw(&mut grid, area, 0);
+        let style = |x, y| grid.cell(x, y).unwrap().style();
+        let tip = callout::look("tip");
+        assert_eq!((style(0, 0), style(2, 0)), (tip.bar(), tip.title()));
+        assert!(style(6, 0).mods.contains(Mods::ITALIC | Mods::BOLD), "this");
+        assert_eq!((style(0, 1), style(2, 1)), (tip.bar(), PLAIN));
+        assert_eq!(style(2, 6), callout::look("note").title());
+        assert_eq!(style(0, 8), QUOTE_BAR, "the outer quote");
+        assert_eq!(style(2, 8), callout::look("quote").bar());
+        assert_eq!(style(0, 11), QUOTE_BAR, "no callout");
+        // `secret` hides its body (`secrets_are_one_fixed_line_until_shown`).
+        for (name, label, _) in callout::TYPES.into_iter().filter(|t| t.0 != "secret") {
+            let source = format!("> [!{name}]\n> x");
+            assert_eq!(md(&source, 40), [format!("│ {label}"), "│ x".into()]);
+            let page = render(&source, Kind::Markdown, 40, true);
+            let mut grid = Grid::new(40, 2);
+            let area = grid.area();
+            page.draw(&mut grid, area, 0);
+            let look = callout::look(name);
+            assert_eq!(grid.cell(0, 0).unwrap().style(), look.bar(), "{name}");
+            assert_eq!(grid.cell(2, 0).unwrap().style(), look.title(), "{name}");
+        }
+    }
+
+    /// A foldable callout is a section (MD9): from its title's row to
+    /// its end, folded at first for `-`; it ends no heading's section.
+    #[test]
+    fn foldable_callouts_are_sections() {
+        let source = "# A\n\n> [!tip]- T\n> b\n> c\n\ntext\n\n> [!note]+\n\n# B\n";
+        let page = render(source, Kind::Markdown, 40, true);
+        let got: Vec<_> = page
+            .sections()
+            .iter()
+            .map(|s| (s.line, s.level, s.end, s.callout))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (0, 1, 10, None),
+                (2, 0, 5, Some(true)),
+                (8, 0, 9, Some(false)),
+                (10, 1, 11, None)
+            ]
+        );
+    }
+
+    /// A `[!secret]` callout (MD11): its title as any callout's, its body
+    /// one fixed line, a link that shows it; no grapheme of the body on
+    /// the screen, whatever it holds (links, a table, code, a nested
+    /// callout). Shown by number, it is drawn whole.
+    #[test]
+    fn secrets_are_one_fixed_line_until_shown() {
+        let body = "> zulu [[yankee]] https://xray.example\n> | whiskey | v |\n> |---|---|\n\
+                    > | 1 | 2 |\n>\n> ```\n> victor\n> ```\n> > [!tip]- uniform\n> > tango\n";
+        let source = format!("before\n\n> [!secret] PIN\n{body}\nafter\n\n> [!Secret]\n> sierra");
+        let rows = md(&source, 40);
+        assert_eq!(
+            rows,
+            [
+                "before",
+                "",
+                "│ PIN",
+                &format!("│ {SECRET_LINE}"),
+                "",
+                "after",
+                "",
+                "│ Secret",
+                &format!("│ {SECRET_LINE}"),
+            ]
+        );
+        let page = render(&source, Kind::Markdown, 40, true);
+        // Only the two lines are links; nothing of the bodies is a
+        // section, a heading or a block.
+        let secrets: Vec<_> = (0..page.link_count())
+            .map(|i| page.link_secret(i))
+            .collect();
+        assert_eq!(secrets, [Some(0), Some(1)]);
+        assert_eq!((page.link_line(0), page.link_line(1)), (Some(3), Some(8)));
+        assert!(page.sections().is_empty());
+        let mut grid = Grid::new(40, 10);
+        let area = grid.area();
+        page.draw(&mut grid, area, 0);
+        let screen: String = (0..10)
+            .flat_map(|y| (0..40).map(move |x| (x, y)))
+            .map(|(x, y)| grid.cell(x, y).unwrap().symbol().to_owned())
+            .collect();
+        for word in [
+            "zulu", "yankee", "xray", "whiskey", "victor", "uniform", "tango", "sierra",
+        ] {
+            assert!(!screen.contains(word), "{word}");
+        }
+        assert_eq!(grid.cell(2, 3).unwrap().style(), DIM);
+        // The first shown: drawn whole, the second still hidden.
+        let rows = md_shown(&source, &[0]);
+        assert!(rows.iter().any(|r| r.contains("zulu")), "{rows:?}");
+        assert_eq!(rows.last().unwrap(), &format!("│ {SECRET_LINE}"));
+        // Whatever the parser makes of the first line, nothing past it is
+        // drawn: a Setext underline making it a heading, inline code or a
+        // link running on into the body.
+        for source in [
+            "> [!secret] t\n> -\n> https://zulu.example x",
+            "> [!secret] `a\n> zulu`\n> b",
+            "> [!secret] [a\n> zulu](https://zulu.example)\n> b",
+        ] {
+            let rows = md(source, 40);
+            assert!(!rows.concat().contains("zulu"), "{source:?}: {rows:?}");
+            assert_eq!(
+                rows.last().unwrap(),
+                &format!("│ {SECRET_LINE}"),
+                "{source:?}"
+            );
+            let page = render(source, Kind::Markdown, 40, true);
+            assert_eq!(page.link_count(), 1, "{source:?}: only the secret's line");
+        }
+        // Without a body, no line: there is nothing to hide.
+        assert_eq!(md("> [!secret] only a title", 40), ["│ only a title"]);
+    }
+
+    /// Footnotes (MD5): a reference is its number in superscript, by
+    /// first reference; a definition is drawn where written, its number
+    /// hanging; each number is a link to the other. An undefined
+    /// reference stays as written; a definition no reference names has
+    /// a dimmed number that leads nowhere.
+    #[test]
+    fn footnotes_are_numbered_and_linked() {
+        let source = "Text[^b] and[^a] again[^B] or [^x].\n\n[^a]: First\n    line.\n\n\
+                      [^b]: Second.\n\n[^z]: Unused.\n";
+        assert_eq!(
+            md(source, 40),
+            [
+                "Text¹ and² again¹ or [^x].",
+                "",
+                "² First",
+                "  line.",
+                "",
+                "¹ Second.",
+                "",
+                "³ Unused.",
+            ]
+        );
+        let page = render(source, Kind::Markdown, 40, true);
+        // The references, then the definitions' numbers; not the unused.
+        let jumps: Vec<_> = (0..page.link_count())
+            .map(|i| (page.link_line(i), page.footnote_jump(i)))
+            .collect();
+        assert_eq!(
+            jumps,
+            [
+                (Some(0), Some(Some(5))),
+                (Some(0), Some(Some(2))),
+                (Some(0), Some(Some(5))),
+                (Some(2), Some(Some(0))),
+                (Some(5), Some(Some(0))),
+            ]
+        );
+        let mut grid = Grid::new(40, 8);
+        let area = grid.area();
+        page.draw(&mut grid, area, 0);
+        assert_eq!(grid.cell(4, 0).unwrap().style(), LINK);
+        assert_eq!(grid.cell(0, 2).unwrap().style(), LINK);
+        assert_eq!(grid.cell(0, 7).unwrap().style(), DIM);
+    }
+
+    #[test]
+    fn frontmatter_is_drawn_as_properties() {
+        let source = "---\ntitle: Plan\ntags: [a, b]\nnested:\n  k: 1\n---\n# Top\n";
+        assert_eq!(
+            md(source, 40),
+            [
+                "title   Plan",
+                "tags    a, b",
+                "nested",
+                "  k: 1",
+                "",
+                "◉ Top"
+            ]
+        );
+        let page = render(source, Kind::Markdown, 40, true);
+        let mut grid = Grid::new(40, 6);
+        let area = grid.area();
+        page.draw(&mut grid, area, 0);
+        assert_eq!(grid.cell(0, 0).unwrap().style(), DIM);
+        assert_eq!(grid.cell(8, 0).unwrap().style(), PLAIN);
+        assert_eq!(grid.cell(2, 3).unwrap().style(), DIM);
+        assert_eq!(page.number(0), Some(2));
+        assert_eq!(page.number(3), Some(5));
+        assert_eq!(page.heading_line("top"), Some(5));
+        assert_eq!(md("---\n---\ntext", 40), ["text"]);
+        // A `[[link]]` value is drawn and followed as a link.
+        let source = "---\nup: \"[[plan#Goals|P]]\"\nrel: [\"[[x]]\", y]\n---\n";
+        assert_eq!(md(source, 40), ["up   P", "rel  x, y"]);
+        let page = render(source, Kind::Markdown, 40, true);
+        assert_eq!(page.link_count(), 2);
+        assert_eq!(
+            (page.link_target(0), page.link_line(0)),
+            ("plan#Goals", Some(0))
+        );
+        assert_eq!((page.link_target(1), page.link_line(1)), ("x", Some(1)));
+        let rows = md("text\n\n---\ntitle: x\n---", 40);
+        assert!(
+            rows[2].starts_with('─') && rows[4] == "  ○ title: x",
+            "{rows:?}"
+        );
     }
 
     #[test]

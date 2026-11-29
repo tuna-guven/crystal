@@ -14,11 +14,13 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use pulldown_cmark::{Event, LinkType, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, LinkType, Tag, TagEnd};
 use zeroize::Zeroizing;
 
+use crate::md::comment::{comments, hidden};
+use crate::md::props;
 use crate::md::render::{Kind, block_id, kind_of};
-use crate::md::{OPTIONS, heading_text, push_wiped};
+use crate::md::{events, heading_text, push_wiped};
 use crate::model::Note;
 use crate::model::name::{NameKey, unique_key};
 use crate::vault::codec::VaultContents;
@@ -475,19 +477,40 @@ fn scan(body: &str) -> Scan {
     let mut headings = Vec::new();
     let mut heading: Option<Zeroizing<String>> = None;
     let mut in_code = false;
-    for (event, range) in Parser::new_ext(body, OPTIONS).into_offset_iter() {
+    let mut front = false;
+    // A heading or `^id` wholly in a comment is hidden, so not indexed;
+    // links and tags in comments are, as in Obsidian (MD15).
+    let comments = comments(body);
+    for (event, range) in events(body) {
         if let (Some(h), Some(text)) = (&mut heading, heading_text(&event)) {
             push_wiped(h, text);
         }
         match event {
             Event::Start(Tag::CodeBlock(_)) => in_code = true,
             Event::End(TagEnd::CodeBlock) => in_code = false,
+            // Frontmatter is no Markdown: only its `tags` property holds
+            // tags, and a value that is one `[[link]]` is a link, as in
+            // Obsidian (decision 0080).
+            Event::Start(Tag::MetadataBlock(_)) => front = true,
+            Event::End(TagEnd::MetadataBlock(_)) => front = false,
+            Event::Text(_) if front => {
+                let inner = &body[range];
+                let found = props::tags(inner).into_iter().map(|t| &inner[t]);
+                tags.extend(found.map(|t| Zeroizing::new(t.to_owned())));
+                let found = props::links(inner).into_iter().map(|l| &inner[l.target]);
+                links.extend(found.map(|t| Zeroizing::new(t.to_owned())));
+            }
             // The heading's source is at least as long as its text
             // (entities only shrink), so the buffer never reallocates.
             Event::Start(Tag::Heading { .. }) => {
                 heading = Some(Zeroizing::new(String::with_capacity(range.len())));
             }
-            Event::End(TagEnd::Heading(_)) => headings.extend(heading.take()),
+            Event::End(TagEnd::Heading(_)) => {
+                let found = heading.take();
+                if !hidden(&comments, body, &range) {
+                    headings.extend(found);
+                }
+            }
             // Inline code and HTML hold no tags.
             Event::Text(text) if !in_code => tags_in(&text, &mut tags),
             // An embed, `![[name]]`, is parsed as an image; as in Obsidian
@@ -508,10 +531,19 @@ fn scan(body: &str) -> Scan {
             _ => {}
         }
     }
-    let blocks = body
-        .lines()
-        .filter_map(|line| block_id(line).map(|(_, id)| Zeroizing::new(id.to_owned())))
-        .collect();
+    let mut at = 0;
+    let mut blocks = Vec::new();
+    for line in body.split_inclusive('\n') {
+        let start = at;
+        at += line.len();
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if let Some((cut, id)) = block_id(line)
+            && !hidden(&comments, body, &(start + cut..start + line.len()))
+        {
+            blocks.push(Zeroizing::new(id.to_owned()));
+        }
+    }
     Scan {
         tags,
         links,
@@ -527,7 +559,24 @@ fn scan(body: &str) -> Scan {
 /// (`[[#heading]]`) are left out.
 fn link_names(body: &str) -> Vec<Range<usize>> {
     let mut names = Vec::new();
-    for (event, range) in Parser::new_ext(body, OPTIONS).into_offset_iter() {
+    let mut front = false;
+    for (event, range) in events(body) {
+        // A property's `[[link]]` value names a note too.
+        match event {
+            Event::Start(Tag::MetadataBlock(_)) => front = true,
+            Event::End(TagEnd::MetadataBlock(_)) => front = false,
+            Event::Text(_) if front => {
+                for link in props::links(&body[range.clone()]) {
+                    let start = range.start + link.target.start;
+                    let (name, _) = split_target(&body[start..range.start + link.target.end]);
+                    if !name.is_empty() {
+                        names.push(start..start + name.len());
+                    }
+                }
+                continue;
+            }
+            _ => {}
+        }
         // An embed, `![[name]]`, is parsed as an image; it names a note
         // the same way.
         let dest_url = match event {
@@ -792,6 +841,36 @@ pub(crate) mod tests {
         assert!(after_move(&n, 0, "work", "plan").is_empty());
     }
 
+    /// Frontmatter (decision 0080): its `tags` property holds tags, and a
+    /// value that is one `[[link]]` is a link, moved with its note; a
+    /// `#word` elsewhere in it is no tag, and a link inside other text is
+    /// none.
+    #[test]
+    fn frontmatter_tags_and_links() {
+        let body = "---\ntags: [work, \"#idea/sub\", 12]\n# not: #tag\nup: \"[[plan#Goals|P]]\"\nrel:\n  - \"[[plan]]\"\n  - see [[plan]]\n---\nText #body [[plan]]\n";
+        let n = notes(vec![note(1, "", "a", body), note(2, "", "plan", "")]);
+        let tags: Vec<&str> = n.tags().iter().map(|t| t.shown.as_str()).collect();
+        assert_eq!(tags, ["body", "idea/sub", "work"]);
+        let links: Vec<&str> = n.links(0).iter().map(|l| l.as_str()).collect();
+        assert_eq!(links, ["plan#Goals", "plan", "plan"]);
+        let page = crate::md::render::render(body, Kind::Markdown, 60, true);
+        let drawn: Vec<&str> = (0..page.link_count())
+            .map(|i| page.link_target(i))
+            .collect();
+        assert_eq!(drawn, links, "the viewer draws the links the index has");
+        assert_eq!(n.backlinks(1), [0]);
+        let moved = after_move(&n, 1, "", "goals");
+        assert_eq!(
+            moved,
+            [(
+                0,
+                body.replace("[[plan#", "[[goals#")
+                    .replace("\"[[plan]]", "\"[[goals]]")
+                    .replace("#body [[plan]]", "#body [[goals]]")
+            )]
+        );
+    }
+
     /// A new title another note has: links to the moved note get its full
     /// name, and bare links to the other note get the other's full name,
     /// so neither becomes ambiguous.
@@ -979,14 +1058,38 @@ pub(crate) mod tests {
     proptest::proptest! {
         /// The index and the screen parse a note the same way (md::OPTIONS):
         /// the links the index counts are the ones the viewer draws, in
-        /// order, and every indexed heading is one the viewer and live mode
-        /// can jump to.
+        /// order (but those in a comment, MD15), and every indexed heading
+        /// is one the viewer and live mode can jump to.
         #[test]
         fn index_and_screen_agree(body in markdown()) {
             let page = crate::md::render::render(&body, Kind::Markdown, 80, true);
             let indexed = scan(&body);
-            let drawn: Vec<&str> = (0..page.link_count()).map(|i| page.link_target(i)).collect();
-            let links: Vec<&str> = indexed.links.iter().map(|l| l.as_str()).collect();
+            // A footnote's number is no link to a note.
+            let drawn: Vec<&str> = (0..page.link_count())
+                .filter(|&i| page.footnote_jump(i).is_none())
+                .map(|i| page.link_target(i))
+                .collect();
+            // A link wholly in a comment (MD15) is indexed, not drawn:
+            // the frontmatter's come first, then one per wikilink event.
+            let comments = comments(&body);
+            let shown: Vec<bool> = events(&body)
+                .filter(|(e, _)| matches!(
+                    e,
+                    Event::Start(
+                        Tag::Link { link_type: LinkType::WikiLink { .. }, .. }
+                            | Tag::Image { link_type: LinkType::WikiLink { .. }, .. }
+                    )
+                ))
+                .map(|(_, r)| !hidden(&comments, &body, &r))
+                .collect();
+            let front = indexed.links.len() - shown.len();
+            let links: Vec<&str> = indexed
+                .links
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| i < front || shown[i - front])
+                .map(|(_, l)| l.as_str())
+                .collect();
             proptest::prop_assert_eq!(links, drawn);
             for heading in &indexed.headings {
                 proptest::prop_assert!(page.heading_line(heading).is_some());

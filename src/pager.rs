@@ -7,7 +7,8 @@
 //! Enter follows it (to a note, a heading or a `^block`), Backspace goes
 //! back. Tab folds the section the top row is in (hides the lines up to
 //! the next heading of its level or higher) or unfolds it; a folded
-//! heading ends in ` …`. Folds last while the note is shown and are never
+//! heading ends in ` …`. A callout written `[!type]-` or `[!type]+` folds
+//! the same way, by its title; `-` starts folded (MD9). Folds last while the note is shown and are never
 //! saved; a jump or a link selected inside a fold opens it. b lists the
 //! notes linking here. y copies the first note line shown, as written
 //! (Markdown included), into Crystal's own clipboard, Y the whole note
@@ -27,7 +28,7 @@
 
 use zeroize::Zeroizing;
 
-use crate::md::render::{Clickable, LinkTarget, Page, Section, kind_of, render, shown};
+use crate::md::render::{Clickable, LinkTarget, Page, Section, kind_of, render_shown, shown};
 use crate::notes::{Fragment, Notes};
 use crate::settings::Settings;
 use crate::shell::keys::{Key, MouseEvent};
@@ -114,6 +115,11 @@ pub struct Pager {
     scroll: usize,
     /// Folded sections, as indices into the page's sections.
     folded: Vec<usize>,
+    /// The `[!secret]` callouts shown (MD11), by number; hidden again when
+    /// the note is left (Ctrl+E and lock drop the pager).
+    secrets: Vec<usize>,
+    /// The page is drawn anew on the next frame (a secret shown).
+    stale: bool,
     /// Rows the note had when last drawn.
     rows: usize,
     /// The shown line on each row of the note as last drawn, from
@@ -144,6 +150,8 @@ impl Pager {
             indented: false,
             scroll: 0,
             folded: Vec::new(),
+            secrets: Vec::new(),
+            stale: false,
             rows: 1,
             drawn: Vec::new(),
             top_row: 0,
@@ -427,6 +435,26 @@ impl Pager {
             self.notice = Some("Select a link with n first.");
             return;
         };
+        // A hidden secret's line: the secret shown, in place (MD11).
+        if let Some(n) = page.link_secret(selected) {
+            self.secrets.push(n);
+            self.stale = true;
+            return;
+        }
+        // A footnote's number: to its definition, or back to the first
+        // reference, on this page; Backspace returns (MD5).
+        if let Some(jump) = page.footnote_jump(selected) {
+            match jump {
+                Some(line) => {
+                    self.history.push((self.note, Spot::Scroll(self.scroll)));
+                    self.selected = None;
+                    self.unfold_to(line);
+                    self.scroll = line;
+                }
+                None => self.notice = Some("That footnote is not on the page."),
+            }
+            return;
+        }
         let target = Zeroizing::new(page.link_target(selected).to_owned());
         match notes.resolve(self.note, &target) {
             Ok((note, fragment)) => {
@@ -448,6 +476,7 @@ impl Pager {
             self.page = None;
             self.scroll = 0;
             self.folded.clear();
+            self.secrets.clear();
         }
         self.selected = None;
         self.jump = jump;
@@ -459,6 +488,7 @@ impl Pager {
                 self.note = note;
                 self.page = None;
                 self.folded.clear();
+                self.secrets.clear();
                 self.selected = None;
                 (self.scroll, self.jump) = match spot {
                     Spot::Scroll(scroll) => (scroll, None),
@@ -549,7 +579,10 @@ impl Pager {
         self.drawn.clear();
         self.clickable.clear();
         let previewing = self.preview == Some(self.note) && editor_text.is_some();
-        if self.page.is_none() || self.width != column || self.indented != indented {
+        // A note just opened: its `[!type]-` callouts start folded (MD9).
+        let opened = self.page.is_none();
+        let stale = std::mem::take(&mut self.stale);
+        if self.page.is_none() || stale || self.width != column || self.indented != indented {
             let note = notes.note(self.note);
             let text = match editor_text {
                 Some(text) if previewing => text,
@@ -557,7 +590,7 @@ impl Pager {
             };
             let width = column.saturating_sub(GUTTER);
             let kind = kind_of(note.title.as_str());
-            self.page = Some(render(text, kind, width, indented));
+            self.page = Some(render_shown(text, kind, width, indented, &self.secrets));
             self.width = column;
             self.indented = indented;
             self.selected = None;
@@ -565,6 +598,14 @@ impl Pager {
             // (a shorter preview) is dropped.
             let count = self.page.as_ref().map_or(0, |p| p.sections().len());
             self.folded.retain(|&i| i < count);
+            if opened {
+                let sections = self.page.as_ref().map_or(&[][..], Page::sections);
+                let folded = sections
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.callout == Some(true));
+                self.folded.extend(folded.map(|(i, _)| i));
+            }
         }
         if let (Some(jump), Some(page)) = (self.jump.take(), &self.page) {
             let line = match &jump {
@@ -907,6 +948,95 @@ mod tests {
         let line = p.page.as_ref().unwrap().link_line(0).unwrap();
         assert_eq!(p.scroll, line - 3, "four rows of note");
         assert_eq!(rows(&mut p, &n, 30, 6)[4], "  home");
+    }
+
+    /// A footnote's number (MD5): Enter on a reference goes to its
+    /// definition, on the definition's number back to the reference;
+    /// Backspace returns.
+    #[test]
+    fn footnotes_jump_within_the_page() {
+        let long: String = (1..=30).map(|i| format!("line {i}\n\n")).collect();
+        let n = notes(vec![note(
+            1,
+            "",
+            "f",
+            &format!("See[^1].\n\n{long}[^1]: The note."),
+        )]);
+        let mut p = Pager::open(0);
+        rows(&mut p, &n, 60, 10);
+        p.key(Key::Char('n'), &n);
+        p.key(Key::Enter, &n);
+        let shown = rows(&mut p, &n, 60, 10);
+        assert!(shown.contains(&"  ¹ The note.".to_owned()), "{shown:?}");
+        p.key(Key::Char('n'), &n);
+        p.key(Key::Enter, &n);
+        assert_eq!(rows(&mut p, &n, 60, 10)[1], "  See¹.");
+        p.key(Key::Backspace, &n);
+        let shown = rows(&mut p, &n, 60, 10);
+        assert!(shown.contains(&"  ¹ The note.".to_owned()), "{shown:?}");
+    }
+
+    /// Callouts fold as headings do (MD9): `-` folded at first, `+`
+    /// open, a click on the title toggles it, Tab too at the top row;
+    /// one without a sign does not fold.
+    #[test]
+    fn callouts_fold_by_their_title() {
+        let text = "> [!tip]- Hidden\n> secret line\n\n> [!note]+ Open\n> seen line\n\n\
+                    > [!info] Fixed\n> stays\n\nend";
+        let n = notes(vec![note(1, "", "c", text)]);
+        let mut p = Pager::open(0);
+        let shown = rows(&mut p, &n, 60, 14);
+        assert_eq!(
+            shown[1..10],
+            [
+                "  │ Hidden …",
+                "",
+                "  │ Open",
+                "  │ seen line",
+                "",
+                "  │ Fixed",
+                "  │ stays",
+                "",
+                "  end",
+            ]
+        );
+        // A click on the folded title opens it, on the open one folds it.
+        p.mouse(MouseEvent::Press, 4, 1, &n);
+        let shown = rows(&mut p, &n, 60, 14);
+        assert_eq!(shown[1..3], ["  │ Hidden", "  │ secret line"]);
+        p.mouse(MouseEvent::Press, 4, 4, &n);
+        assert_eq!(rows(&mut p, &n, 60, 14)[4], "  │ Open …");
+        // No fold for a callout without a sign.
+        p.mouse(MouseEvent::Press, 4, 6, &n);
+        assert_eq!(rows(&mut p, &n, 60, 14)[6..8], ["  │ Fixed", "  │ stays"]);
+        // Tab: the callout the top row is in.
+        p.key(Key::Tab, &n);
+        assert_eq!(rows(&mut p, &n, 60, 14)[1], "  │ Hidden …");
+    }
+
+    /// A `[!secret]` (MD11): its fixed line shows it, by a click or by n
+    /// and Enter, in place; leaving the note hides it again.
+    #[test]
+    fn secrets_show_on_a_click_until_the_note_is_left() {
+        let n = notes(vec![
+            note(1, "", "s", "> [!secret] PIN\n> 1234\n\n[[o]]"),
+            note(2, "", "o", "other"),
+        ]);
+        let hidden = "  │ •••••••• (click to show)";
+        let mut p = Pager::open(0);
+        assert_eq!(rows(&mut p, &n, 40, 8)[1..3], ["  │ PIN", hidden]);
+        p.mouse(MouseEvent::Press, 6, 2, &n);
+        assert_eq!(rows(&mut p, &n, 40, 8)[1..3], ["  │ PIN", "  │ 1234"]);
+        // To the other note and back: hidden again.
+        p.key(Key::Char('n'), &n);
+        p.key(Key::Enter, &n);
+        rows(&mut p, &n, 40, 8);
+        p.key(Key::Backspace, &n);
+        assert_eq!(rows(&mut p, &n, 40, 8)[2], hidden);
+        // n selects the line, Enter shows it.
+        p.key(Key::Char('n'), &n);
+        p.key(Key::Enter, &n);
+        assert_eq!(rows(&mut p, &n, 40, 8)[2], "  │ 1234");
     }
 
     #[test]

@@ -24,6 +24,9 @@ use std::ops::Range;
 
 use pulldown_cmark::{Alignment, Event, Tag, TagEnd};
 
+use crate::md::Frontmatter;
+use crate::md::callout::callout;
+use crate::md::comment::{comments, hidden};
 use crate::md::render::{CODE, QUOTE_BAR, heading_mark};
 use crate::ui::grid::{Mods, Style, display_width};
 
@@ -69,6 +72,12 @@ pub struct Layout {
     pub headings: Vec<(usize, u8)>,
     /// The tables, in order (step LT1).
     pub tables: Vec<Table>,
+    /// The foldable callouts (MD10): their title line's start, their end,
+    /// and whether they are folded at first (`[!type]-`), in order.
+    pub callouts: Vec<(usize, usize, bool)>,
+    /// The `[!secret]` callouts with a body (MD11): their first line's
+    /// start and their body (the lines after it), in order.
+    pub secrets: Vec<(usize, Range<usize>)>,
 }
 
 /// A table, for the view to box as the viewer does (step LT1).
@@ -100,7 +109,8 @@ impl Layout {
 
 /// A container a line can be inside, as in the viewer.
 enum Container {
-    Quote,
+    /// A quote, its bar's style (a callout's color, MD10).
+    Quote(Style),
     /// A list: whether it is numbered.
     List(bool),
     /// A list item or a heading: its marker, shown on its first line
@@ -112,6 +122,10 @@ enum Container {
         width: u16,
         shown: bool,
     },
+    /// A footnote's definition (MD7): its number, drawn by the runs over
+    /// its `[^1]:` at `at`, hangs as a marker `width` columns wide
+    /// (`Builder::footnote_width`).
+    Note { at: usize, width: u16, shown: bool },
 }
 
 /// Builds the layout from the parser's events.
@@ -145,9 +159,16 @@ pub struct Builder<'a> {
     blank_since: bool,
     /// The next line laid out gets `Line::gap`.
     gap_next: bool,
+    /// For each open quote, its index in `Layout::callouts` if it is a
+    /// foldable callout.
+    callouts: Vec<Option<usize>>,
     /// The table being read, and where its current row ends.
     table: Option<Table>,
     row_end: usize,
+    /// The comments (MD16), and whether the heading being read lies
+    /// wholly in one: it opens no section, as in the viewer.
+    comments: Vec<Range<usize>>,
+    commented: bool,
     /// The last prefix interned, to share it with the next line.
     last: Range<u32>,
     /// A prefix being built, kept to spare an allocation per line.
@@ -167,8 +188,11 @@ impl<'a> Builder<'a> {
             code: None,
             hide_bare: false,
             heading: None,
+            callouts: Vec::new(),
             table: None,
             row_end: 0,
+            comments: comments(text),
+            commented: false,
             last: 0..0,
             scratch: Vec::new(),
             ended: false,
@@ -177,11 +201,31 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// The note's comments (`md::comment`).
+    pub fn comments(&self) -> &[Range<usize>] {
+        &self.comments
+    }
+
     /// Reads one parser event and its source range.
     pub fn event(&mut self, event: &Event<'_>, range: &Range<usize>) {
+        if let Event::Start(Tag::Heading { .. }) = event {
+            self.commented = hidden(&self.comments, self.text, range);
+        }
         match event {
             Event::Start(tag) => match tag {
-                Tag::BlockQuote(_) | Tag::List(_) | Tag::Item | Tag::Heading { .. } => {
+                Tag::BlockQuote(_)
+                | Tag::List(_)
+                | Tag::Item
+                | Tag::Heading { .. }
+                | Tag::FootnoteDefinition(_) => {
+                    if let Tag::BlockQuote(_) = tag
+                        && let Some(c) = callout(self.text, range.start)
+                        && c.is_secret(self.text)
+                        && let Some(body) = c.body(self.text, range.end)
+                    {
+                        let line = self.text[..range.start].rfind('\n').map_or(0, |i| i + 1);
+                        self.layout.secrets.push((line, body));
+                    }
                     self.before(range.start);
                     if !matches!(tag, Tag::Item) {
                         self.block();
@@ -198,7 +242,7 @@ impl<'a> Builder<'a> {
                     self.before(range.start);
                     self.block();
                     match tag {
-                        Tag::Paragraph => self.content(range),
+                        Tag::Paragraph => self.paragraph(range),
                         Tag::Table(aligns) => {
                             let first = self.layout.lines.len();
                             self.table = Some(Table {
@@ -241,6 +285,7 @@ impl<'a> Builder<'a> {
                         | TagEnd::CodeBlock
                         | TagEnd::BlockQuote(_)
                         | TagEnd::List(_)
+                        | TagEnd::FootnoteDefinition
                 ) {
                     self.ended = true;
                 }
@@ -255,6 +300,54 @@ impl<'a> Builder<'a> {
                 self.ended = true;
             }
             _ => self.content(range),
+        }
+    }
+
+    /// The frontmatter `f`'s lines, the note's first (MD4), as the
+    /// viewer's properties: its fences have no row (shown while the
+    /// cursor is in it, `live::parse`), a list item's leading markup (to
+    /// its value, `items` gives each item line's start and that end)
+    /// gives way to `column` spaces, the values' column; any other line
+    /// starts with its content. A block after it gets a gap.
+    pub fn frontmatter(&mut self, f: &Frontmatter, items: &[(usize, usize)], column: u16) {
+        while self.next < f.all.end {
+            let start = self.next;
+            let end = start + self.text[start..self.next_end].trim_end_matches('\r').len();
+            let item = items.iter().find(|(line, _)| *line == start);
+            let fence = !f.inner.contains(&start);
+            self.scratch.clear();
+            let markup = match item {
+                Some(&(_, markup_end)) => {
+                    self.scratch.push((spaces(column), Style::PLAIN));
+                    start..markup_end
+                }
+                None if fence => start..end,
+                None => start..start,
+            };
+            let first = self.intern();
+            self.scratch.clear();
+            let rest = self.intern();
+            self.layout.lines.push(Line {
+                markup,
+                first,
+                rest,
+                section: self.section,
+                skip: fence,
+                gap: false,
+                code: None,
+            });
+            self.next = self.next_end + 1;
+            self.next_end = self.end_of(self.next);
+        }
+        self.ended = true;
+        self.blank_since = false;
+    }
+
+    /// The innermost footnote definition's marker takes `width` columns,
+    /// as drawn (MD7).
+    pub fn footnote_width(&mut self, columns: u16) {
+        if let Some(Container::Note { width, .. }) = self.containers.last_mut() {
+            *width = columns;
         }
     }
 
@@ -275,7 +368,19 @@ impl<'a> Builder<'a> {
 
     fn open(&mut self, tag: &Tag<'_>, at: usize) {
         match tag {
-            Tag::BlockQuote(_) => self.containers.push(Container::Quote),
+            // A callout's bar in its color; a foldable one is recorded
+            // (MD10).
+            Tag::BlockQuote(_) => {
+                let found = callout(self.text, at);
+                let bar = found.as_ref().map_or(QUOTE_BAR, |c| c.look.bar());
+                self.containers.push(Container::Quote(bar));
+                let fold = found.and_then(|c| c.fold);
+                self.callouts.push(fold.map(|open| {
+                    let line = self.text[..at].rfind('\n').map_or(0, |i| i + 1);
+                    self.layout.callouts.push((line, at, !open));
+                    self.layout.callouts.len() - 1
+                }));
+            }
             Tag::List(first) => self.containers.push(Container::List(first.is_some())),
             Tag::Item => {
                 let numbered = matches!(self.containers.last(), Some(Container::List(true)));
@@ -287,9 +392,15 @@ impl<'a> Builder<'a> {
                     shown: false,
                 });
             }
+            Tag::FootnoteDefinition(_) => self.containers.push(Container::Note {
+                at,
+                width: 2,
+                shown: false,
+            }),
             Tag::Heading { level, .. } => {
-                // Only a heading outside quotes and lists opens a section.
-                if self.containers.is_empty() {
+                // Only a heading outside quotes and lists opens a section,
+                // and none in a comment.
+                if self.containers.is_empty() && !self.commented {
                     self.section = self.sectioned(2 * (*level as u16 - 1));
                     let line = self.text[..at].rfind('\n').map_or(0, |i| i + 1);
                     self.layout.headings.push((line, *level as u8));
@@ -314,14 +425,20 @@ impl<'a> Builder<'a> {
 
     fn close(&mut self, tag: TagEnd, range: &Range<usize>) {
         match tag {
-            TagEnd::BlockQuote(_) | TagEnd::List(_) | TagEnd::Item => {
+            TagEnd::BlockQuote(_) => {
+                self.containers.pop();
+                if let Some(Some(i)) = self.callouts.pop() {
+                    self.layout.callouts[i].1 = range.end;
+                }
+            }
+            TagEnd::List(_) | TagEnd::Item | TagEnd::FootnoteDefinition => {
                 self.containers.pop();
             }
             TagEnd::Heading(level) => {
                 self.heading = None;
                 self.containers.pop();
                 self.hide_bare = false;
-                if self.containers.is_empty() {
+                if self.containers.is_empty() && !self.commented {
                     self.section = self.sectioned(2 * level as u16);
                 }
             }
@@ -374,6 +491,29 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// A paragraph over `range`: as `content`, but a later line's leading
+    /// blanks (and `>`s in a quote) are markup, as the parser strips them
+    /// and the viewer draws none (a footnote's `    more`, MD7).
+    fn paragraph(&mut self, range: &Range<usize>) {
+        self.before(range.start);
+        if self.next <= range.start {
+            self.line(range.start);
+        }
+        let quoted = self
+            .containers
+            .iter()
+            .any(|c| matches!(c, Container::Quote(_)));
+        while self.next < range.end && self.next < self.text.len() {
+            let start = self.next;
+            let line = &self.text[start..self.next_end];
+            let content = line.len()
+                - line
+                    .trim_start_matches(|c| c == ' ' || c == '\t' || (quoted && c == '>'))
+                    .len();
+            self.line(start + content);
+        }
+    }
+
     /// Lays out, markup only, every line that ends before `at`'s line.
     fn before(&mut self, at: usize) {
         while self.next <= self.text.len() && self.next_end < at {
@@ -404,7 +544,7 @@ impl<'a> Builder<'a> {
         let quoted = self
             .containers
             .iter()
-            .any(|c| matches!(c, Container::Quote));
+            .any(|c| matches!(c, Container::Quote(_)));
         // A heading's bare line (a Setext underline, an empty heading) is
         // markup whole; a fence only up to its backticks, so shown while
         // the cursor is in its block it sits in the gray box like code.
@@ -440,6 +580,15 @@ impl<'a> Builder<'a> {
                 markup_end = markup_end.min(*number);
                 *width =
                     u16::try_from(display_width(&self.text[*number..content])).unwrap_or(u16::MAX);
+            }
+        }
+        for container in &self.containers {
+            if let Container::Note {
+                at, shown: false, ..
+            } = container
+                && (start..content).contains(at)
+            {
+                markup_end = markup_end.min(*at);
             }
         }
         self.blank_since = false;
@@ -483,7 +632,7 @@ impl<'a> Builder<'a> {
         }
         for container in self.containers.iter_mut().take(MAX_LEVELS) {
             match container {
-                Container::Quote => pieces.push(("│ ", QUOTE_BAR)),
+                Container::Quote(bar) => pieces.push(("│ ", *bar)),
                 Container::List(_) => {}
                 Container::Item {
                     marker,
@@ -499,6 +648,14 @@ impl<'a> Builder<'a> {
                     None if first && !*shown => *shown = true,
                     _ => pieces.push((spaces(*width), Style::PLAIN)),
                 },
+                // Its number is drawn by the runs, on its first line.
+                Container::Note { width, shown, .. } => {
+                    if first && !*shown {
+                        *shown = true;
+                    } else {
+                        pieces.push((spaces(*width), Style::PLAIN));
+                    }
+                }
             }
         }
         if self.code.is_some() {
@@ -556,12 +713,11 @@ fn code_width(text: &str, line: &Line) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::md::OPTIONS;
-    use pulldown_cmark::Parser;
+    use crate::md::events;
 
     fn layout(text: &str) -> Layout {
         let mut builder = Builder::new(text, true);
-        for (event, range) in Parser::new_ext(text, OPTIONS).into_offset_iter() {
+        for (event, range) in events(text) {
             builder.event(&event, &range);
         }
         builder.finish()
@@ -688,6 +844,30 @@ mod tests {
         let text = "# H\n- a\n> b\n```\nc\n```\n\n    d\n";
         let layout = layout(text);
         assert_eq!(layout.lines.len(), text.split('\n').count());
+    }
+
+    /// A paragraph's later lines: their leading blanks (and `>`s in a
+    /// quote) are markup, as the viewer draws none; a footnote's
+    /// definition hangs its lines under its text (MD7).
+    #[test]
+    fn paragraph_lines_and_footnotes_hang() {
+        assert_eq!(
+            lines("a\n   b\n\n> c\n>   d\n\n[^1]: e\n    f\ng\n\nx[^1]"),
+            [
+                line("", "", ""),
+                line("", "", "   "),
+                line("", "", ""),
+                line("│ ", "│ ", "> "),
+                line("│ ", "│ ", ">   "),
+                line("", "", ""),
+                line("", "  ", ""),
+                line("  ", "  ", "    "),
+                line("  ", "  ", ""),
+                // The blank line ending the definition is in it.
+                line("  ", "  ", ""),
+                line("", "", ""),
+            ]
+        );
     }
 
     /// Where the viewer adds a blank row the note does not have (step

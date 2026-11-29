@@ -21,6 +21,7 @@
 //! (CLAUDE.md).
 
 use crate::editor::live::Show;
+use crate::md::footnotes::superscript;
 use crate::ui::grid::{
     Grid, MAX_CELL_BYTES, Mods, Style, grapheme_width, hides_something, is_forbidden,
 };
@@ -119,6 +120,22 @@ pub fn put(
                 grid.put_str(x + i, y, "─", style, 1);
             }
             return usize::from(columns);
+        }
+        // Spaces, as many as measured (`Look::width`).
+        Show::Pad(columns) => {
+            for i in 0..columns.min(room) {
+                grid.put_str(x + i, y, " ", style, 1);
+            }
+            return usize::from(columns);
+        }
+        Show::Sup(number) => {
+            let shown = superscript(number as usize);
+            grid.put_str(x, y, &shown, style, room);
+            return show.columns().unwrap_or(0);
+        }
+        Show::Fixed(text) => {
+            grid.put_str(x, y, text, style, room);
+            return show.columns().unwrap_or(0);
         }
         Show::Text => {}
     }

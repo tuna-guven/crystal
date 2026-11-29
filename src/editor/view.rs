@@ -137,6 +137,9 @@ pub enum Click {
     /// A press on a link not drawn as written: its target, where it is
     /// written in the text, and whether it is a web link.
     Link { target: Range<usize>, web: bool },
+    /// A press on a footnote's number (MD7): the cursor goes to its
+    /// definition's text, or back to its first reference.
+    Jump { cursor: usize },
     /// The editor's: the cursor, a selection, the wheel.
     Editor,
 }
@@ -167,8 +170,10 @@ pub struct View {
     live: bool,
     /// Live mode's runs, from the last frame; empty when not live.
     look: Look,
-    /// Folded headings, by their line's start (step LF1).
+    /// Folded headings and callouts, by their line's start (step LF1).
     folds: Vec<usize>,
+    /// The first frame folded the `[!type]-` callouts (MD10).
+    callouts_folded: bool,
     /// The heading the mouse is over, by its line's start (step LF2).
     hover: Option<usize>,
     /// The section headings the last frame drew: their row and line
@@ -267,7 +272,7 @@ impl View {
                 cursor,
                 selection: &selection,
             };
-            return match fold::section(&self.look.layout.headings, text, start) {
+            return match fold::section(&self.look.layout, text, start) {
                 Some(fold) if folding && fold::entered(&fold, text, editing) => {
                     Click::Fold { cursor: fold.end }
                 }
@@ -276,6 +281,9 @@ impl View {
         }
         let at = self.position_at(text, column, row, false);
         match at.and_then(|at| self.look.link(at)) {
+            Some(live::Link {
+                jump: Some(cursor), ..
+            }) => Click::Jump { cursor: *cursor },
             Some(link) => Click::Link {
                 target: link.target.clone(),
                 web: link.web,
@@ -407,6 +415,12 @@ impl View {
         self.area = Some(area);
         self.look = Look::default();
         if let Some(parsed) = parsed {
+            // The note's `[!type]-` callouts start folded, as in the
+            // viewer: once, on the first frame.
+            if !std::mem::replace(&mut self.callouts_folded, true) {
+                let callouts = parsed.layout.callouts.iter();
+                self.folds.extend(callouts.filter(|c| c.2).map(|c| c.0));
+            }
             let cursor = editor.cursor();
             let selection = editor.selection().unwrap_or(cursor..cursor);
             self.look = Look::new(parsed, text, cursor, &selection, &mut self.folds, width);
@@ -446,10 +460,13 @@ impl View {
             }
             let row_start = row.range.start;
             // A section heading's first row: its marker, while hovered.
-            let headings = &self.look.layout.headings;
-            if headings
-                .binary_search_by_key(&row_start, |&(line, _)| line)
-                .is_ok()
+            let layout = &self.look.layout;
+            let callout = layout.callouts.iter().any(|c| c.0 == row_start);
+            if callout
+                || layout
+                    .headings
+                    .binary_search_by_key(&row_start, |&(line, _)| line)
+                    .is_ok()
             {
                 self.heading_rows.push((y, row_start));
                 if gutter > 0 && self.hover == Some(row_start) {
@@ -2178,6 +2195,261 @@ mod tests {
         assert_eq!(view.mouse(&ed, MouseEvent::Press, 0, b), Click::Taken);
     }
 
+    /// Footnotes in live mode (MD7): every number and word in the
+    /// viewer's row and column, the cursor away; a press on a
+    /// reference's number puts the cursor at its definition's text, on
+    /// the definition's number back at the reference.
+    #[test]
+    fn live_footnotes_are_the_viewers() {
+        let text = "Alpha[^n] bravo^[charlie **delta**] echo[^m].\n\n\
+                    [^n]: Foxtrot golf\n    hotel\nindia.\n\n- juliet[^m]\n\n\
+                    [^m]: Kilo.\n[^z]: Lima.\n\nmike";
+        let words = [
+            "Alpha¹",
+            "bravo²(charlie",
+            "delta)",
+            "echo³.",
+            "¹ Foxtrot",
+            "hotel",
+            "india",
+            "juliet³",
+            "³ Kilo",
+            "⁴ Lima",
+            "mike",
+        ];
+        let page = crate::md::render::render(text, crate::md::render::Kind::Markdown, 70, true);
+        let mut viewer = Grid::new(70, 20);
+        page.draw(&mut viewer, Rect::new(0, 0, 70, 20), 0);
+        let mut ed = Editor::new(text).unwrap();
+        ed.jump_to(text.len());
+        let mut view = View::live();
+        let live = drawn(&mut ed, &mut view, 73, 22);
+        for word in words {
+            let seen = find(&viewer, word).map(|(x, y)| (x + GUTTER, y + 1));
+            assert!(
+                seen.is_some(),
+                "{word} not in the viewer: {:#?}",
+                rows(&viewer)
+            );
+            assert_eq!(find(&live, word), seen, "{word}: {:#?}", rows(&live));
+        }
+        // The reference's `¹`, and the definition's.
+        let (x, y) = find(&live, "Alpha¹").unwrap();
+        let foxtrot = text.find("Foxtrot").unwrap();
+        assert_eq!(
+            view.mouse(&ed, MouseEvent::Press, x + 5, y),
+            Click::Jump { cursor: foxtrot }
+        );
+        let (x, y) = find(&live, "¹ Foxtrot").unwrap();
+        assert_eq!(
+            view.mouse(&ed, MouseEvent::Press, x, y),
+            Click::Jump { cursor: 5 }
+        );
+        // The unused definition's number leads nowhere.
+        let (x, y) = find(&live, "⁴ Lima").unwrap();
+        assert_eq!(view.mouse(&ed, MouseEvent::Press, x, y), Click::Editor);
+    }
+
+    /// Callouts in live mode (MD10): every word in the viewer's row and
+    /// column, the cursor away, the bar and the title in the type's
+    /// color; the cursor on the first line shows its `[!type]`.
+    #[test]
+    fn live_callouts_are_the_viewers() {
+        let text = "> [!tip] Use *alpha*\n> bravo\n\n> [!WARNING]\n> charlie\n\n> [!my_type]\n\n\
+                    > > [!quote] delta\n> > echo\n\n> [!info]+ Open hotel\n> india\n\njuliet";
+        let words = [
+            "Use",
+            "alpha",
+            "bravo",
+            "Warning",
+            "charlie",
+            "my_type",
+            "delta",
+            "echo",
+            "Open hotel",
+            "india",
+            "juliet",
+        ];
+        let page = crate::md::render::render(text, crate::md::render::Kind::Markdown, 70, true);
+        let mut viewer = Grid::new(70, 20);
+        page.draw(&mut viewer, Rect::new(0, 0, 70, 20), 0);
+        let mut ed = Editor::new(text).unwrap();
+        ed.jump_to(text.len());
+        let mut view = View::live();
+        let live = drawn(&mut ed, &mut view, 73, 22);
+        for word in words {
+            let seen = find(&viewer, word).map(|(x, y)| (x + GUTTER, y + 1));
+            assert!(
+                seen.is_some(),
+                "{word} not in the viewer: {:#?}",
+                rows(&viewer)
+            );
+            assert_eq!(find(&live, word), seen, "{word}: {:#?}", rows(&live));
+        }
+        let tip = crate::md::callout::look("tip");
+        assert_eq!(style_at(&live, 2, 1), tip.bar());
+        assert_eq!(style_at(&live, 4, 1), tip.title());
+        let (x, y) = find(&live, "alpha").unwrap();
+        assert!(
+            style_at(&live, x, y)
+                .mods
+                .contains(Mods::BOLD | Mods::ITALIC)
+        );
+        assert_eq!(style_at(&live, 4, 2), Style::PLAIN, "the body");
+        let (x, y) = find(&live, "delta").unwrap();
+        assert_eq!(
+            style_at(&live, 2, y),
+            crate::md::render::QUOTE_BAR,
+            "the outer quote"
+        );
+        assert_eq!(
+            style_at(&live, x, y),
+            crate::md::callout::look("quote").title()
+        );
+        // The cursor on the first line: its `[!tip]` as written.
+        ed.jump_to(3);
+        let shown = rows(&drawn(&mut ed, &mut view, 73, 22));
+        assert_eq!(
+            shown[1], "  │ [!tip] Use alpha",
+            "the emphasis stays styled"
+        );
+    }
+
+    /// Callouts fold in live mode as headings do (MD10): `[!type]-`
+    /// folded on the first frame, `+` open; a press on the title row's
+    /// gutter toggles it; the cursor going in opens it.
+    #[test]
+    fn live_callouts_fold() {
+        let mut clip = Clipboard::default();
+        let text = "start\n\n> [!tip]- Hidden\n> secret\n\n> [!note]+ Open\n> seen\n\nend";
+        let mut ed = Editor::new(text).unwrap();
+        let mut view = View::live();
+        let shown = rows(&drawn(&mut ed, &mut view, 40, 12));
+        assert_eq!(
+            shown[1..8],
+            [
+                "  start",
+                "",
+                "  │ Hidden …",
+                "",
+                "  │ Open",
+                "  │ seen",
+                ""
+            ]
+        );
+        // The gutter of `Open`'s row folds it; of `Hidden`'s opens it.
+        assert_eq!(view.mouse(&ed, MouseEvent::Press, 0, 5), Click::Taken);
+        let shown = rows(&drawn(&mut ed, &mut view, 40, 12));
+        assert_eq!(shown[5], "  │ Open …");
+        assert_eq!(view.mouse(&ed, MouseEvent::Press, 0, 3), Click::Taken);
+        let shown = rows(&drawn(&mut ed, &mut view, 40, 12));
+        assert_eq!(shown[3..5], ["  │ Hidden", "  │ secret"]);
+        // Folded again; Down from `start` into it opens it (its line's
+        // `>` as written under the cursor).
+        view.toggle_fold(text.find("> [!tip]").unwrap());
+        for _ in 0..3 {
+            ed.key(Key::Down, &mut clip);
+        }
+        let shown = rows(&drawn(&mut ed, &mut view, 40, 12));
+        assert!(shown.contains(&"  > secret".to_owned()), "{shown:#?}");
+    }
+
+    /// Comments in live mode (MD16), as Obsidian's live preview draws
+    /// them: as written and dimmed, the cursor away; nothing in them a
+    /// heading, list, link or boxed table; a secret in one still covered.
+    #[test]
+    fn live_comments_are_shown_as_written() {
+        let text = "before %%note **b**%% end\n\n%%\n# Gone\n- [[link]]\n| a | b |\n|---|---|\n\n\
+                    > [!secret] S\n> zulu\n\n%%\n\nafter";
+        let mut ed = Editor::new(text).unwrap();
+        ed.jump_to(text.len());
+        let live = drawn(&mut ed, &mut View::live(), 73, 22);
+        let shown = rows(&live);
+        assert_eq!(
+            shown[1..14],
+            [
+                "  before %%note **b**%% end",
+                "",
+                "  %%",
+                "  # Gone",
+                "  - [[link]]",
+                "  | a | b |",
+                "  |---|---|",
+                "",
+                "  > [!secret] S",
+                "  •••••••• (click to show)",
+                "",
+                "  %%",
+                "",
+            ]
+        );
+        assert_eq!(shown[14], "  after");
+        let dim = |word| {
+            let (x, y) = find(&live, word).unwrap();
+            live.cell(x, y).unwrap().style().mods.contains(Mods::DIM)
+        };
+        assert!(dim("note") && dim("Gone") && dim("[!secret]"));
+        assert!(!dim("before") && !dim("end") && !dim("after"));
+        assert!(!shown.concat().contains("zulu"));
+        for (x, y) in (0..73).flat_map(|x| (0..22).map(move |y| (x, y))) {
+            assert_eq!(live.cell(x, y).unwrap().link(), 0, "({x}, {y})");
+        }
+    }
+
+    /// `[!secret]` in live mode (MD11): its body one fixed line in the
+    /// viewer's row and column, the cursor away; no grapheme of the body
+    /// on the screen, nor a link address in the grid, whatever the body
+    /// holds; the cursor on its lines shows it; a press on the fixed line
+    /// is the editor's, putting the cursor there.
+    #[test]
+    fn live_secrets_are_hidden_until_edited() {
+        let body = "> ```\n> zulu\n> ```\n> [[yankee]] [x](https://xray.example)\n\
+                    > | whiskey | v |\n> |---|---|\n> | 1 | 2 |\n> - victor\n> > [!tip] uniform\n";
+        let text = format!("before\n\n> [!secret] PIN\n{body}\nafter\n\n> [!secret]\n> - tango");
+        let page = crate::md::render::render(&text, crate::md::render::Kind::Markdown, 70, true);
+        let mut viewer = Grid::new(70, 20);
+        page.draw(&mut viewer, Rect::new(0, 0, 70, 20), 0);
+        let mut ed = Editor::new(&text).unwrap();
+        let mut view = View::live();
+        let live = drawn(&mut ed, &mut view, 73, 22);
+        let shown = rows(&live);
+        assert_eq!(
+            shown[1..10],
+            [
+                "  before",
+                "",
+                "  │ PIN",
+                "  │ •••••••• (click to show)",
+                "",
+                "  after",
+                "",
+                "  │ Secret",
+                "  │ •••••••• (click to show)",
+            ]
+        );
+        for word in ["PIN", "after", "Secret"] {
+            let seen = find(&viewer, word).map(|(x, y)| (x + GUTTER, y + 1));
+            assert_eq!(find(&live, word), seen, "{word}");
+        }
+        let screen = shown.concat();
+        for word in [
+            "zulu", "yankee", "xray", "whiskey", "victor", "uniform", "tango", "•  ",
+        ] {
+            assert!(!screen.contains(word), "{word}: {shown:#?}");
+        }
+        for (x, y) in (0..73).flat_map(|x| (0..22).map(move |y| (x, y))) {
+            assert_eq!(live.cell(x, y).unwrap().link(), 0, "({x}, {y})");
+        }
+        // A press on the fixed line: the editor's, the cursor goes in.
+        assert_eq!(view.mouse(&ed, MouseEvent::Press, 8, 4), Click::Editor);
+        ed.jump_to(text.find("> ```").unwrap() + 2);
+        let shown = rows(&drawn(&mut ed, &mut view, 73, 22));
+        assert!(shown.iter().any(|r| r.contains("zulu")), "{shown:#?}");
+        assert!(shown.iter().any(|r| r.contains("whiskey")), "{shown:#?}");
+        // The other one stays hidden.
+        assert!(!shown.concat().contains("tango"), "{shown:#?}");
+    }
+
     /// Links in live mode (step LF3): a press on a link's text is for the
     /// caller to follow, an internal or a web one; on a link drawn as
     /// written (the cursor in it) it is the editor's; a web link's cells
@@ -2863,7 +3135,7 @@ mod tests {
                     Look delta `another` echo.\n\n## Subheading\n\n### Subsub\n\nThis is \
                     foxtrot [Monero](https://getmonero.org)\nI am golf testing:\n- \
                     [[hotel#^3y5wrv]]\n\n| Name | Qty |\n|:--|--:|\n| **india** | 3 |\n\
-                    | juliet | 120 |\n\nmike end\n\nA long line wraps between words as in the \
+                    | juliet | 120 |\n\nmike ==kilo *lima*== end\n\nA long line wraps between words as in the \
                     viewer: november oscar papa quebec romeo sierra tango uniform victor \
                     whiskey xray yankee zulu.";
         let words = [
@@ -2893,6 +3165,10 @@ mod tests {
             "120",
             "└─",
             "mike",
+            // A highlight (MD14): its marks hidden.
+            "kilo",
+            "lima",
+            "end",
             // A paragraph over two rows of 70 columns: no word cut.
             "november",
             "sierra",
@@ -2914,6 +3190,53 @@ mod tests {
             assert!(seen.is_some(), "{word} not in the viewer");
             assert_eq!(find(&live, word), seen, "{word}");
         }
+        // Highlighted on the same background.
+        let (x, y) = find(&live, "lima").unwrap();
+        let (vx, vy) = find(&viewer, "lima").unwrap();
+        let bg = crate::md::render::HIGHLIGHT_BG;
+        assert_eq!(live.cell(x, y).unwrap().style().bg, bg);
+        assert_eq!(viewer.cell(vx, vy).unwrap().style().bg, bg);
+    }
+
+    /// Frontmatter in live mode (MD4): every property drawn in the
+    /// viewer's row and column, the cursor away; the cursor on a line
+    /// shows it as written, and the fences.
+    #[test]
+    fn live_properties_are_the_viewers() {
+        let text = "---\ntitle: Zebra\ntags: [job, \"a, b\"]\nup: \"[[plan|Pointer]]\"\n\
+                    aliases:\n  - one\n  - \"two\"\n\nmap:\n  inner: 1\n---\n# Heading\n\nalpha\n";
+        let words = [
+            "Zebra", "job", "a, b", "Pointer", "aliases", "one", "two", "inner: 1", "Heading",
+            "alpha",
+        ];
+        let page = crate::md::render::render(text, crate::md::render::Kind::Markdown, 70, true);
+        let mut viewer = Grid::new(70, 30);
+        page.draw(&mut viewer, Rect::new(0, 0, 70, 30), 0);
+        let mut ed = Editor::new(text).unwrap();
+        ed.jump_to(text.len());
+        let mut view = View::live();
+        let live = drawn(&mut ed, &mut view, 73, 32);
+        for word in words {
+            let seen = find(&viewer, word).map(|(x, y)| (x + GUTTER, y + 1));
+            assert!(seen.is_some(), "{word} not in the viewer");
+            assert_eq!(find(&live, word), seen, "{word}");
+        }
+        // The cursor on `up`: its line as written, and the closing fence;
+        // the rows above stay where they were.
+        ed.jump_to(text.find("up").unwrap());
+        let shown = rows(&drawn(&mut ed, &mut view, 73, 32));
+        assert_eq!(
+            shown[1..4],
+            [
+                "  title    Zebra",
+                "  tags     job, a, b",
+                "  up: \"[[plan|Pointer]]\""
+            ]
+        );
+        assert_eq!(shown[10], "  ---");
+        // Drawn from the top, the opening fence too.
+        let shown = rows(&drawn(&mut ed, &mut View::live(), 73, 32));
+        assert_eq!(shown[1..3], ["  ---", "  title    Zebra"]);
     }
 
     /// Typing in a code block (live mode): its code stays yellow on gray,

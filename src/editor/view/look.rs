@@ -26,8 +26,9 @@ use super::rows::RowStart;
 use super::table::{Boxed, tables};
 use crate::editor::live::layout::{Layout, Piece};
 use crate::editor::live::{Link, Parsed, Run, Show};
+use crate::md::callout::SECRET_LINE;
 use crate::md::render::CODE;
-use crate::ui::grid::{Style, display_width};
+use crate::ui::grid::{Mods, Style, display_width};
 
 /// How live mode draws the text (steps LE1 to LE7, LR1, LI2): the runs
 /// and the line layout of the last frame (`live::parse`), the bytes drawn
@@ -58,6 +59,91 @@ pub struct Look {
     pub boxed: Vec<Boxed>,
     /// Code blocks and inline code, sorted (`Parsed::code`).
     code: Vec<Range<usize>>,
+    /// The hidden `[!secret]` callouts (MD11), in order.
+    secrets: Vec<Secret>,
+}
+
+/// A `[!secret]` callout not being edited (MD11): its body hidden, its
+/// first line drawn as one fixed line (`SECRET_LINE`) with its title
+/// line's prefix, the rest folded behind it.
+struct Secret {
+    /// The title line's index in `Layout::lines`.
+    title: usize,
+    /// The body.
+    body: Range<usize>,
+    /// The body's first line, without its line break: one fixed run.
+    cover: Range<usize>,
+}
+
+/// The `[!secret]` callouts not being edited: neither the cursor nor the
+/// selection is on their lines (MD11).
+fn secrets(layout: &Layout, text: &str, editing: Editing) -> Vec<Secret> {
+    let lines = &layout.lines;
+    let mut out = Vec::new();
+    for (start, body) in &layout.secrets {
+        let last = if text[..body.end].ends_with('\n') {
+            body.end - 1
+        } else {
+            body.end
+        };
+        if editing.on_lines(*start, last) {
+            continue;
+        }
+        let title = lines.partition_point(|line| line.markup.start < *start);
+        let end = text[body.start..]
+            .find('\n')
+            .map_or(text.len(), |i| body.start + i);
+        let end = if text[..end].ends_with('\r') {
+            end - 1
+        } else {
+            end
+        };
+        if title < lines.len() && body.start < end {
+            out.push(Secret {
+                title,
+                body: body.clone(),
+                cover: body.start..end,
+            });
+        }
+    }
+    out
+}
+
+/// `runs` with each secret's first line one fixed run, dimmed.
+fn covered(runs: Vec<Run>, secrets: &[Secret]) -> Vec<Run> {
+    if secrets.is_empty() {
+        return runs;
+    }
+    let mut out = Vec::with_capacity(runs.len());
+    for run in runs {
+        let mut at = run.range.start;
+        for cover in secrets.iter().map(|s| &s.cover) {
+            if cover.end <= at || run.range.end <= cover.start {
+                continue;
+            }
+            if at < cover.start {
+                out.push(Run {
+                    range: at..cover.start,
+                    ..run.clone()
+                });
+            }
+            if at <= cover.start {
+                out.push(Run {
+                    range: cover.clone(),
+                    show: Show::Fixed(SECRET_LINE),
+                    style: Style::PLAIN.mods(Mods::DIM),
+                });
+            }
+            at = cover.end.max(at);
+        }
+        if at < run.range.end {
+            out.push(Run {
+                range: at..run.range.end,
+                ..run
+            });
+        }
+    }
+    out
 }
 
 /// A row the note has no line for (steps LV2, LT2, LW1).
@@ -238,6 +324,8 @@ impl Editing<'_> {
 pub struct Hiding<'a> {
     skips: &'a [Range<usize>],
     folds: &'a [Fold],
+    /// The hidden secrets' bodies (MD11): no drawn row, no boxed table.
+    secrets: &'a [Range<usize>],
 }
 
 impl Hiding<'_> {
@@ -258,6 +346,7 @@ impl Hiding<'_> {
             .folds
             .iter()
             .any(|f| f.hidden.contains(&at) || f.hidden.end == at)
+            && !self.secrets.iter().any(|b| b.contains(&at))
     }
 }
 
@@ -354,16 +443,38 @@ impl Look {
         width: usize,
     ) -> Self {
         let editing = Editing { cursor, selection };
-        let (raw, hidden) = reveal(&parsed, editing);
-        let folds = folds(kept, &parsed.layout.headings, text, editing);
-        let skips = skipped(&parsed.layout, text, &raw);
+        let (raw, mut hidden) = reveal(&parsed, editing);
+        // A hidden secret's first line is its fixed line, markup and all;
+        // the rest is folded behind it, with no ` …`; a fence first is
+        // drawn, as the fixed line (MD11).
+        let secrets = secrets(&parsed.layout, text, editing);
+        hidden.retain(|m| !secrets.iter().any(|s| s.cover.contains(&m.start)));
+        let mut folds = folds(kept, &parsed.layout, text, editing);
+        for secret in &secrets {
+            let next = text[secret.cover.end..]
+                .find('\n')
+                .map_or(text.len(), |i| secret.cover.end + i + 1);
+            let rest = next..secret.body.end;
+            if !rest.is_empty() {
+                folds.push(Fold {
+                    heading: secret.cover.start,
+                    end: usize::MAX,
+                    hidden: rest,
+                });
+            }
+        }
+        let mut drawn_raw = raw.clone();
+        drawn_raw.extend(secrets.iter().map(|s| s.cover.clone()));
+        let skips = skipped(&parsed.layout, text, &merged(drawn_raw));
+        let bodies: Vec<Range<usize>> = secrets.iter().map(|s| s.body.clone()).collect();
         let hiding = Hiding {
             skips: &skips,
             folds: &folds,
+            secrets: &bodies,
         };
         let mut drawn = gaps(&parsed.layout, text, &hiding);
         let mut layout = parsed.layout;
-        let runs = revealed(parsed.runs, &raw);
+        let runs = covered(revealed(parsed.runs, &raw), &secrets);
         let boxed = tables(
             &mut layout,
             &runs,
@@ -379,6 +490,11 @@ impl Look {
             .links
             .into_iter()
             .filter(|link| !overlaps(&raw, &link.range))
+            .filter(|link| {
+                !bodies
+                    .iter()
+                    .any(|b| b.start < link.range.end && link.range.start < b.end)
+            })
             .collect();
         Self {
             runs,
@@ -391,6 +507,7 @@ impl Look {
             drawn: by_line(drawn),
             boxed,
             code: parsed.code,
+            secrets,
         }
     }
 
@@ -498,6 +615,16 @@ impl Look {
         let Some(line) = i.checked_sub(1).and_then(|i| lines.get(i)) else {
             return Prefix::NONE;
         };
+        // A hidden secret's line: its title line's prefix, its bars.
+        if let Some(secret) = self.secrets.iter().find(|s| s.cover.start == start)
+            && let Some(title) = lines.get(secret.title)
+        {
+            return Prefix {
+                spaces: 0,
+                pieces: self.layout.prefix(&title.first),
+                code: None,
+            };
+        }
         if start != line.markup.start {
             return Prefix {
                 spaces: 0,

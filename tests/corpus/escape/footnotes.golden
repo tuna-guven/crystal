@@ -1,0 +1,16 @@
+Text¹ and ² and an undefined [^nope] and [^ ].
+
+¹ A definition with link and code.
+  Continued.
+
+² Label with an escape:
+  <U+001B>[2J<U+001B>]52;c;cHduZWQ=<U+0007>
+
+[^<U+001B>[31m]: label holding an escape
+
+ref [^<U+001B>[31m]
+
+⁴ Never referenced.
+
+Inline³(a note <U+001B>[2J<U+001B>]52;c;cHduZWQ=<U+0007>
+here) and ^[<U+001B>[31m] and ^[unclosed <U+001B>[31m

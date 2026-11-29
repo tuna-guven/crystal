@@ -6,7 +6,10 @@ them in an editor that shows control characters, or with `cat -v`.
 
 Each `NAME.md` places one terminal attack in every Markdown context
 (body, heading, inline and block code, link text and target, wikilink,
-list, quote, table, tag line). `md::render::tests::escape_corpus` renders
+list, quote, table, tag line); `frontmatter.md` puts them in every
+part of a note's properties (key, value, list, unread line), and
+`footnotes.md` in footnote labels, definitions and inline footnotes,
+`callouts.md` in callout types, titles and bodies, `highlight.md` inside `==highlights==` in each context, `comments.md` inside and around `%%comments%%`. `md::render::tests::escape_corpus` renders
 each at 60 columns, as Markdown and as plain text, and checks:
 
 1. no cell of the screen holds a control or BiDi character;

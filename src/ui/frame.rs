@@ -190,7 +190,8 @@ fn write_style<W: Write>(out: &mut FrameWriter<W>, style: Style) -> io::Result<(
 /// 236 becomes light yellow 230 (code text is the terminal's own yellow,
 /// dark in light themes), the foreground 255 dark gray 235, the selection 60
 /// lavender 189, the quote bar's comment 61 olive 101, the heading
-/// marker's orange 215 dark orange 130. The terminal's own colors already
+/// marker's orange 215 dark orange 130, the highlight's olive 58 light
+/// orange 222. The terminal's own colors already
 /// follow its theme.
 fn for_light(color: Color) -> Color {
     match color {
@@ -199,6 +200,7 @@ fn for_light(color: Color) -> Color {
         Color::Indexed(60) => Color::Indexed(189),
         Color::Indexed(61) => Color::Indexed(101),
         Color::Indexed(215) => Color::Indexed(130),
+        Color::Indexed(58) => Color::Indexed(222),
         other => other,
     }
 }

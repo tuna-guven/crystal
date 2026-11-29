@@ -5,7 +5,7 @@
 //! icons, standing in for the line's leading markup).
 //!
 //! The text is parsed with pulldown-cmark, as the viewer parses it
-//! (`md::OPTIONS`), keeping each event's source range. Text the
+//! (`md::events`), keeping each event's source range. Text the
 //! parser decodes (entities, escapes) is never used: a run is always a
 //! range of the editor's own text, drawn through the editor's own checks,
 //! or a fixed string from here.
@@ -16,7 +16,8 @@
 //! as written. A line break is never hidden, so lines stay lines.
 //!
 //! Blocks look as in the viewer: a task box `[ ]` or `[x]` is dimmed, a
-//! rule becomes a gray line, a code block's text is gray. A table's cells
+//! rule becomes a gray line, a code block's text is gray. A footnote is
+//! its number (`Show::Sup`), an inline one `¹(text)` (MD7). A table's cells
 //! are styled; its pipes and `|---|` line are shown as written here (the
 //! view boxes a table that is not edited, steps LT1 to LT3).
 
@@ -24,13 +25,18 @@ pub mod layout;
 
 use std::ops::Range;
 
-use pulldown_cmark::{CodeBlockKind, Event, LinkType, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, LinkType, Tag, TagEnd};
 use zeroize::Zeroizing;
 
 use crate::md::blocks::blocks;
+use crate::md::callout::callout;
+use crate::md::comment::hidden;
+use crate::md::footnotes::{Inline, Numbers};
+use crate::md::highlight::marks;
 use crate::md::link::clickable;
-use crate::md::render::{CODE, LINK, QUOTE_BAR, eq_ci, heading_mark};
-use crate::md::{OPTIONS, heading_text};
+use crate::md::props::{Part, link, rows, widest};
+use crate::md::render::{CODE, HIGHLIGHT_BG, LINK, QUOTE_BAR, eq_ci, heading_mark};
+use crate::md::{Frontmatter, events, frontmatter, heading_text};
 use crate::notes::Fragment;
 use crate::ui::grid::{Mods, Style, display_width};
 
@@ -45,6 +51,13 @@ pub enum Show {
     /// (`glyph::put`); one column when rows are measured, so it never
     /// wraps.
     Rule,
+    /// Spaces in their place, this many columns: a property's `: `
+    /// drawn as its key's padding (MD4).
+    Pad(u16),
+    /// A footnote's number in superscript (MD7), as the viewer draws it.
+    Sup(u32),
+    /// A fixed string: an inline footnote's `(` and `)` (MD7).
+    Fixed(&'static str),
 }
 
 impl Show {
@@ -54,6 +67,9 @@ impl Show {
         match self {
             Show::Text | Show::Hidden => None,
             Show::Rule => Some(1),
+            Show::Pad(columns) => Some(usize::from(columns)),
+            Show::Sup(number) => Some(number.max(1).ilog10() as usize + 1),
+            Show::Fixed(s) => Some(display_width(s)),
         }
     }
 }
@@ -74,7 +90,8 @@ struct Frame {
     hide: bool,
 }
 
-/// A task box or a list's number, dimmed as in the viewer.
+/// A task box or a list's number, a property's key, dimmed as in the
+/// viewer.
 const TASK: Style = Style::PLAIN.mods(Mods::DIM);
 
 /// A note's text as live mode sees it.
@@ -112,6 +129,9 @@ pub struct Link {
     pub target: Range<usize>,
     /// A web link: the terminal's to open (Ctrl+click), never Crystal's.
     pub web: bool,
+    /// A footnote's number (MD7): where a click puts the cursor, at its
+    /// definition's text or its first reference; `target` is unused.
+    pub jump: Option<usize>,
 }
 
 /// Where `fragment` starts in `body` (step LF3): the text of the heading
@@ -133,7 +153,7 @@ pub fn fragment_at(body: &str, fragment: &Fragment<'_>) -> Option<usize> {
             // memory: it is note text.
             // Its first text's start, and its text.
             let mut open: Option<(Option<usize>, Zeroizing<String>)> = None;
-            for (event, range) in Parser::new_ext(body, OPTIONS).into_offset_iter() {
+            for (event, range) in events(body) {
                 match event {
                     Event::Start(Tag::Heading { .. }) => {
                         open = Some((None, Zeroizing::new(String::new())));
@@ -181,9 +201,115 @@ pub fn parse(text: &str, indent_sections: bool) -> Parsed {
     // The fenced code block being read: its start, and its fences so far.
     let mut fence: Option<(usize, Vec<Range<usize>>)> = None;
     let mut fenced = Vec::new();
-    for (event, range) in Parser::new_ext(text, OPTIONS).into_offset_iter() {
+    // Footnotes (MD7): their numbers; each footnote link's index, number
+    // and whether it is a definition's, for its jump; by number, the
+    // first reference's start and the definition's text.
+    let numbers = Numbers::new(text);
+    let mut jumps: Vec<(usize, usize, bool)> = Vec::new();
+    let mut places: Vec<(Option<usize>, Option<usize>)> = Vec::new();
+    // The styles inline footnotes dimmed, to restore at their `]`.
+    let mut dimmed: Vec<Style> = Vec::new();
+    // Highlights (MD14): their marks, and the styles to restore at each
+    // closing one.
+    let marks = marks(text);
+    let mut highlit: Vec<Style> = Vec::new();
+    // A callout's title (MD10): its style, for the paragraph about to
+    // start; then where its line ends and the paragraph's own style.
+    let mut title_next: Option<(usize, Style)> = None;
+    let mut title: Option<(usize, Style)> = None;
+    // Inside the frontmatter, read whole at its start.
+    let mut front = false;
+    for (event, range) in events(text) {
+        if front {
+            front = !matches!(event, Event::End(TagEnd::MetadataBlock(_)));
+            continue;
+        }
+        if let (Event::Start(Tag::MetadataBlock(_)), Some(f)) = (&event, frontmatter(text)) {
+            properties(text, &f, &mut out, &mut lines, &mut links);
+            fenced.push(out.fences(&f));
+            front = true;
+            continue;
+        }
         lines.event(&event, &range);
+        // A callout's title ends with its line.
+        if let Some((end, own)) = title {
+            let line_ends = match &event {
+                Event::SoftBreak | Event::HardBreak => range.start >= end,
+                Event::End(TagEnd::Paragraph | TagEnd::BlockQuote(_)) => true,
+                _ => false,
+            };
+            if line_ends {
+                if let Some(frame) = stack.last_mut() {
+                    frame.style = own;
+                }
+                title = None;
+            }
+        }
+        let paragraph = matches!(event, Event::Start(Tag::Paragraph));
         let frame = stack.last().copied().unwrap_or(top);
+        // An inline footnote, as the viewer draws it (MD7): its `^` the
+        // number, its `[` and `]` a dimmed `(` and `)`, its text dimmed.
+        // Highlight marks (MD14) in written text hidden, each pair an
+        // element, the text between on the viewer's background.
+        if let Event::Text(t) = &event {
+            let list = numbers.inline();
+            let find = |at: usize, of: fn(&Inline) -> usize| {
+                let i = list.partition_point(|f| of(f) < at);
+                list.get(i).filter(|f| of(f) == at).copied()
+            };
+            let caret = range
+                .end
+                .checked_sub(1)
+                .and_then(|at| find(at, |f| f.caret));
+            let first = marks.partition_point(|m| m.at < range.start);
+            let written = text.get(range.clone()) == Some(&**t);
+            let marked = written && marks.get(first).is_some_and(|m| m.at < range.end);
+            if marked || caret.is_some() {
+                out.gap(range.start, frame);
+                let end = caret.map_or(range.end, |f| f.caret);
+                let mut at = range.start;
+                for m in marks[first..].iter().take_while(|m| m.at < end) {
+                    let style = stack.last().map_or(top.style, |f| f.style);
+                    out.push(at..m.at, Show::Text, style);
+                    if let Some(frame) = stack.last_mut() {
+                        if m.open {
+                            out.element(m.at..m.end);
+                            highlit.push(style);
+                            frame.style = style.bg(HIGHLIGHT_BG);
+                        } else if let Some(style) = highlit.pop() {
+                            frame.style = style;
+                        }
+                    }
+                    out.hide(m.at..m.at + 2);
+                    at = m.at + 2;
+                }
+                let style = stack.last().map_or(top.style, |f| f.style);
+                out.push(at..end, Show::Text, style);
+                if let Some(f) = caret {
+                    out.element(f.caret..f.close + 1);
+                    let number = u32::try_from(f.number).unwrap_or(u32::MAX);
+                    out.push(f.caret..range.end, Show::Sup(number), style);
+                }
+                continue;
+            }
+            if find(range.start, |f| f.open).is_some() {
+                out.gap(range.start, frame);
+                out.push(range, Show::Fixed("("), TASK);
+                if let Some(frame) = stack.last_mut() {
+                    dimmed.push(frame.style);
+                    frame.style = add(frame.style, Mods::DIM);
+                }
+                continue;
+            }
+            if find(range.start, |f| f.close).is_some() {
+                out.gap(range.start, frame);
+                out.push(range, Show::Fixed(")"), TASK);
+                if let (Some(frame), Some(style)) = (stack.last_mut(), dimmed.pop()) {
+                    frame.style = style;
+                }
+                continue;
+            }
+        }
         match event {
             Event::Start(tag) => {
                 out.gap(range.start, frame);
@@ -216,6 +342,7 @@ pub fn parse(text: &str, indent_sections: bool) -> Parsed {
                             range: range.clone(),
                             target: start..start + dest_url.len(),
                             web: !wiki,
+                            jump: None,
                         });
                     }
                 }
@@ -248,6 +375,61 @@ pub fn parse(text: &str, indent_sections: bool) -> Parsed {
                     } => inner.style = LINK,
                     Tag::Image { .. } => inner.style = add(frame.style, Mods::DIM),
                     Tag::Heading { level, .. } => inner.style = heading_mark(level).1,
+                    // A footnote's definition: its `[^1]:` its number, a
+                    // link back to its first reference, the blanks after
+                    // it one column, as the viewer's hanging marker
+                    // (MD7).
+                    Tag::FootnoteDefinition(ref label) => {
+                        let n = numbers.number(label).unwrap_or(0);
+                        let written = &text[range.clone()];
+                        let marker = range.start + written.find("]:").map_or(0, |i| i + 2);
+                        let after = &text[marker..range.end];
+                        let content =
+                            marker + after.len() - after.trim_start_matches([' ', '\t']).len();
+                        let referenced = numbers.referenced(n);
+                        out.element(range.start..marker);
+                        let number = u32::try_from(n).unwrap_or(u32::MAX);
+                        let style = if referenced { LINK } else { TASK };
+                        out.push(range.start..marker, Show::Sup(number), style);
+                        if content > marker {
+                            out.push(marker..content, Show::Pad(1), Style::PLAIN);
+                        }
+                        let width = Show::Sup(number).columns().unwrap_or(1) + 1;
+                        lines.footnote_width(u16::try_from(width).unwrap_or(2));
+                        if referenced {
+                            jumps.push((links.len(), n, true));
+                            links.push(Link {
+                                range: range.start..marker,
+                                target: range.start..marker,
+                                web: false,
+                                jump: None,
+                            });
+                            place(&mut places, n).1.get_or_insert(content);
+                        }
+                    }
+                    // A callout (MD10): its `[!type]` and the blanks after
+                    // it hidden, an element; its title bold in its color,
+                    // or its type's label, as the viewer draws it.
+                    Tag::BlockQuote(_) => {
+                        if let Some(c) = callout(text, range.start) {
+                            let style = c.look.title();
+                            out.push(out.pos..c.marker.start, Show::Text, Style::PLAIN);
+                            out.element(c.marker.start..c.title.start.max(c.marker.end));
+                            match c.look.label.filter(|_| c.title.is_empty()) {
+                                Some(label) => {
+                                    out.push(c.marker.clone(), Show::Fixed(label), style)
+                                }
+                                None if c.title.is_empty() => {
+                                    out.hide(c.marker.start..c.kind.start);
+                                    out.push(c.kind.clone(), Show::Text, style);
+                                    out.hide(c.kind.end..c.marker.end);
+                                }
+                                None => out.hide(c.marker.clone()),
+                            }
+                            out.hide(out.pos..c.title.start);
+                            title_next = Some((line_end(text, c.marker.start), style));
+                        }
+                    }
                     // A table's header, bold as in the viewer.
                     Tag::TableHead => inner.style = add(frame.style, Mods::BOLD),
                     Tag::CodeBlock(_) => inner.style = CODE,
@@ -326,6 +508,27 @@ pub fn parse(text: &str, indent_sections: bool) -> Parsed {
                 out.gap(range.start, frame);
                 out.push(range, Show::Text, TASK);
             }
+            // A footnote reference: its number, a link to its definition
+            // (MD7).
+            Event::FootnoteReference(label) => {
+                out.gap(range.start, frame);
+                match numbers.number(&label) {
+                    Some(n) => {
+                        out.element(range.clone());
+                        let number = u32::try_from(n).unwrap_or(u32::MAX);
+                        out.push(range.clone(), Show::Sup(number), LINK);
+                        jumps.push((links.len(), n, false));
+                        links.push(Link {
+                            range: range.clone(),
+                            target: range.clone(),
+                            web: false,
+                            jump: None,
+                        });
+                        place(&mut places, n).0.get_or_insert(range.start);
+                    }
+                    None => out.push(range, Show::Text, frame.style),
+                }
+            }
             _ => {
                 // A fenced block's first code: its opening fence ends here.
                 if let Some((block, fences)) = &mut fence
@@ -341,11 +544,40 @@ pub fn parse(text: &str, indent_sections: bool) -> Parsed {
                 out.push(range, Show::Text, frame.style);
             }
         }
+        // The callout's first paragraph: its title's line in the title's
+        // style.
+        if paragraph
+            && let Some((end, style)) = title_next.take()
+            && let Some(frame) = stack.last_mut()
+        {
+            title = Some((end, frame.style));
+            frame.style = style;
+        }
     }
     out.push(out.pos..text.len(), Show::Text, Style::PLAIN);
     out.elements.sort_by_key(|range| range.start);
-    // Each table column's widest cell as drawn (step LT1).
+    // A reference leads to its definition's text, a definition back to
+    // the first reference.
+    for (i, n, definition) in jumps {
+        let (first, text) = places.get(n).copied().unwrap_or_default();
+        links[i].jump = if definition { first } else { text };
+    }
+    // Comments (MD16), as Obsidian's live preview draws them: as written
+    // and dimmed, nothing in them styled, followed or boxed.
+    let comments = lines.comments().to_vec();
+    let inside = |r: &Range<usize>| hidden(&comments, text, r);
+    if !comments.is_empty() {
+        out.runs = as_written(out.runs, &comments);
+        out.elements.retain(|e| !inside(e));
+        out.code.retain(|c| !inside(c));
+        links.retain(|l| !inside(&l.range));
+        fenced.retain(|(block, _)| !inside(block));
+    }
     let mut layout = lines.finish();
+    if !comments.is_empty() {
+        commented(&mut layout, text, &inside);
+    }
+    // Each table column's widest cell as drawn (step LT1).
     for table in &mut layout.tables {
         table.widths = vec![0; table.aligns.len()];
         for (_, cells) in &table.rows {
@@ -363,6 +595,149 @@ pub fn parse(text: &str, indent_sections: bool) -> Parsed {
         code: out.code,
         fenced,
     }
+}
+
+/// `runs` with every byte in one of `comments` shown as written, dimmed.
+fn as_written(runs: Vec<Run>, comments: &[Range<usize>]) -> Vec<Run> {
+    let mut out: Vec<Run> = Vec::with_capacity(runs.len());
+    let mut push = |range: Range<usize>, show: Show, style: Style| {
+        if let Some(last) = out.last_mut()
+            && last.range.end == range.start
+            && (last.show, last.style) == (show, style)
+            && show == Show::Text
+        {
+            last.range.end = range.end;
+        } else {
+            out.push(Run { range, show, style });
+        }
+    };
+    let mut i = 0;
+    for run in runs {
+        let mut at = run.range.start;
+        while at < run.range.end {
+            while comments.get(i).is_some_and(|c| c.end <= at) {
+                i += 1;
+            }
+            match comments.get(i) {
+                Some(c) if c.start <= at => {
+                    let end = c.end.min(run.range.end);
+                    push(at..end, Show::Text, TASK);
+                    at = end;
+                }
+                c => {
+                    let end = c.map_or(run.range.end, |c| c.start.min(run.range.end));
+                    // Outside, a run keeps its look: a comment starts and
+                    // ends in text, so only text runs are cut.
+                    push(at..end, run.show, run.style);
+                    at = end;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The lines wholly in a comment drawn as written: no prefix for their
+/// markup, no fence skipped, no gap, no code box; no fold or table
+/// starts there (nor a section: `layout::Builder`). A `[!secret]` stays
+/// covered.
+fn commented(layout: &mut layout::Layout, text: &str, inside: &dyn Fn(&Range<usize>) -> bool) {
+    let starts: Vec<usize> = layout.lines.iter().map(|l| l.markup.start).collect();
+    let mut whole = vec![false; starts.len()];
+    for (i, line) in layout.lines.iter_mut().enumerate() {
+        let start = starts[i];
+        let end = starts.get(i + 1).copied().unwrap_or(text.len());
+        if inside(&(start..end)) {
+            whole[i] = true;
+            line.markup = start..start;
+            line.first = 0..0;
+            line.rest = 0..0;
+            line.skip = false;
+            line.gap = false;
+            line.code = None;
+        }
+    }
+    let line_of = |at: usize| starts.partition_point(|&s| s <= at).saturating_sub(1);
+    layout.callouts.retain(|&(at, _, _)| !whole[line_of(at)]);
+    layout.tables.retain(|t| {
+        !t.lines
+            .clone()
+            .any(|i| whole.get(i).copied().unwrap_or(false))
+    });
+}
+
+/// The places of footnote `n`, by number, made room for.
+fn place(
+    places: &mut Vec<(Option<usize>, Option<usize>)>,
+    n: usize,
+) -> &mut (Option<usize>, Option<usize>) {
+    if places.len() <= n {
+        places.resize(n + 1, (None, None));
+    }
+    &mut places[n]
+}
+
+/// The frontmatter's lines drawn as the viewer's properties (MD4), as
+/// `props::rows` says: keys dimmed, `: ` as the padding to the values'
+/// column (`Show::Pad`), a `[[link]]` value as a link, quotes, brackets
+/// and an item's `- ` hidden, a line Crystal does not read dimmed as
+/// written. Each line is an element: the cursor on it shows it as
+/// written.
+fn properties(
+    text: &str,
+    f: &Frontmatter,
+    out: &mut Runs<'_>,
+    lines: &mut layout::Builder<'_>,
+    links: &mut Vec<Link>,
+) {
+    let inner = &text[f.inner.clone()];
+    let rows = rows(inner);
+    let widest = widest(inner, &rows);
+    let at = |r: &Range<usize>| f.inner.start + r.start..f.inner.start + r.end;
+    let mut items = Vec::new();
+    for row in &rows {
+        if row.item {
+            let markup_end = row.parts.first().map_or(row.line.end, |(_, r)| r.start);
+            items.push((f.inner.start + row.line.start, f.inner.start + markup_end));
+        }
+        // After a key: its width, for the padding before its values.
+        let mut key = None;
+        for (part, range) in &row.parts {
+            let written = at(range);
+            if let Some(width) = key.take()
+                && out.pos < written.start
+            {
+                let pad = u16::try_from(widest.saturating_sub(width) + 2).unwrap_or(u16::MAX);
+                out.push(out.pos..written.start, Show::Pad(pad), Style::PLAIN);
+            }
+            out.hide(out.pos..written.start);
+            match part {
+                Part::Key => {
+                    key = Some(display_width(&text[written.clone()]));
+                    out.push(written, Show::Text, TASK);
+                }
+                Part::Sep | Part::Raw => out.push(written, Show::Text, TASK),
+                Part::Value => match link(inner, range.clone()) {
+                    Some(l) => {
+                        let shown = at(&l.shown);
+                        links.push(Link {
+                            range: written.clone(),
+                            target: at(&l.target),
+                            web: false,
+                            jump: None,
+                        });
+                        out.hide(written.start..shown.start);
+                        out.push(shown.clone(), Show::Text, LINK);
+                        out.hide(shown.end..written.end);
+                    }
+                    None => out.push(written, Show::Text, Style::PLAIN),
+                },
+            }
+        }
+        out.element(at(&row.line));
+    }
+    out.hide(out.pos..f.all.end);
+    lines.frontmatter(f, &items, u16::try_from(widest + 2).unwrap_or(u16::MAX));
 }
 
 /// Where the line starting at `start` ends: its line break (`\r\n`'s
@@ -429,6 +804,18 @@ impl Runs<'_> {
         let range = self.trimmed(range)?;
         self.elements.push(range.clone());
         Some(range)
+    }
+
+    /// The frontmatter `f`'s fences, as elements (no line break), and the
+    /// range they are shown in, as a fenced code block's (`fenced`).
+    fn fences(&mut self, f: &Frontmatter) -> (Range<usize>, Vec<Range<usize>>) {
+        let close = f.inner.end..f.all.end;
+        let fences: Vec<Range<usize>> = [0..f.inner.start, close]
+            .into_iter()
+            .filter_map(|r| self.element(r))
+            .collect();
+        let end = fences.last().map_or(f.all.end, |r| r.end);
+        (f.all.start..end, fences)
     }
 
     /// Records code (a block or an inline span), without its line break.
@@ -518,11 +905,29 @@ mod tests {
         runs(text)
             .iter()
             .map(|run| match run.show {
-                Show::Text => &text[run.range.clone()],
-                Show::Hidden => "",
-                Show::Rule => DASHES,
+                Show::Text => text[run.range.clone()].to_owned(),
+                Show::Hidden => String::new(),
+                Show::Rule => DASHES.to_owned(),
+                Show::Pad(n) => " ".repeat(usize::from(n)),
+                Show::Sup(n) => crate::md::footnotes::superscript(n as usize),
+                Show::Fixed(s) => s.to_owned(),
             })
             .collect()
+    }
+
+    /// Highlights (MD14): the marks hidden, the pair an element, the
+    /// text between on the viewer's background; as written in code.
+    #[test]
+    fn highlights_hide_their_marks() {
+        let text = "a ==b *c*== d `==e==` ==f ==g==^[n]";
+        assert_eq!(shown(text), "a b c d ==e== ==f g¹(n)");
+        assert_eq!(style_of(text, "b").bg, HIGHLIGHT_BG);
+        let c = style_of(text, "c");
+        assert!(c.bg == HIGHLIGHT_BG && c.mods.contains(Mods::ITALIC));
+        assert_eq!(style_of(text, " d").bg, crate::ui::grid::Color::Default);
+        let parsed = parse(text, true);
+        assert!(parsed.elements.contains(&(2..11)));
+        assert!(parsed.elements.contains(&(26..31)));
     }
 
     /// The style of the first shown run holding `part`.
@@ -649,6 +1054,86 @@ mod tests {
 
     /// Where a link's fragment leads (step LF3): a heading's text, matched
     /// ignoring case; a block's start; nothing for a missing one.
+    /// Frontmatter as the viewer's properties (MD4): keys dimmed and
+    /// padded, `: `, quotes and brackets hidden, a `[[link]]` value a link
+    /// to follow; its fences skipped, shown with the cursor in it, each
+    /// line an element.
+    #[test]
+    fn frontmatter_is_drawn_as_properties() {
+        let text =
+            "---\ntitle: \"A\"\ntags: [x, 'y']\nup: \"[[plan#G|P]]\"\nal:\n  - one\n# c\n---\nbody";
+        assert_eq!(
+            shown(text),
+            "\ntitle  A\ntags   x, y\nup     P\nal\none\n# c\n\nbody"
+        );
+        assert_eq!(style_of(text, "title"), TASK);
+        assert_eq!(style_of(text, "# c"), TASK);
+        assert_eq!(style_of(text, "P]"), LINK);
+        let parsed = parse(text, true);
+        let targets: Vec<&str> = parsed
+            .links
+            .iter()
+            .map(|l| &text[l.target.clone()])
+            .collect();
+        assert_eq!(targets, ["plan#G"]);
+        // The fences and the item's `  - ` have no row or are the
+        // layout's; every line is an element.
+        let lines = &parsed.layout.lines;
+        let skipped: Vec<bool> = lines.iter().map(|l| l.skip).collect();
+        assert_eq!(
+            skipped,
+            [true, false, false, false, false, false, false, true, false]
+        );
+        assert_eq!(&text[lines[5].markup.clone()], "  - ");
+        assert_eq!(
+            parsed.layout.prefix(&lines[5].first),
+            [("       ", Style::PLAIN)]
+        );
+        let at = |line: &str| text.find(line).map(|i| i..i + line.len());
+        for line in ["---", "title: \"A\"", "  - one", "# c"] {
+            assert!(parsed.elements.contains(&at(line).unwrap()), "{line}");
+        }
+        assert_eq!(
+            parsed.fenced,
+            [(
+                0..text.len() - 5,
+                vec![0..3, text.len() - 8..text.len() - 5]
+            )]
+        );
+    }
+
+    /// Footnotes as the viewer draws them (MD7): a reference and a
+    /// definition's `[^1]:` its number, a link with a jump to the other;
+    /// an inline footnote `¹(text)`, its text dimmed; an unused
+    /// definition's number dimmed, no link. Each is an element.
+    #[test]
+    fn footnotes_are_drawn_as_numbers() {
+        let text = "a[^n] b^[c *d*] e[^x]\n\n[^n]:  N\n[^z]: Z";
+        assert_eq!(shown(text), "a¹ b²(c d) e[^x]\n\n¹ N\n³ Z");
+        let reference = runs(text).into_iter().find(|r| r.range == (1..5)).unwrap();
+        assert_eq!((reference.show, reference.style), (Show::Sup(1), LINK));
+        assert_eq!(style_of(text, "c *"), TASK);
+        assert_eq!(style_of(text, "d*"), add(TASK, Mods::ITALIC));
+        assert_eq!(style_of(text, "N"), Style::PLAIN);
+        let parsed = parse(text, true);
+        let jumps: Vec<(Range<usize>, Option<usize>)> = parsed
+            .links
+            .iter()
+            .map(|l| (l.range.clone(), l.jump))
+            .collect();
+        let def = text.find("[^n]:").unwrap();
+        assert_eq!(
+            jumps,
+            [
+                (1..5, Some(text.find('N').unwrap())),
+                (def..def + 5, Some(1))
+            ]
+        );
+        for element in [1..5, 7..15, def..def + 5] {
+            assert!(parsed.elements.contains(&element), "{element:?}");
+        }
+    }
+
     #[test]
     fn fragments_lead_to_their_line() {
         let body = "# Intro\ntext\n## Next *Part*\nx ^abc\n";

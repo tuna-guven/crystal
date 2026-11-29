@@ -8,6 +8,7 @@
 
 use zeroize::Zeroizing;
 
+use crate::md::callout::secret_bodies;
 use crate::md::render::{Kind, shown};
 use crate::model::name::{check_folder, check_segment, unique_key};
 use crate::notes::{Found, Notes, cmp_ci};
@@ -588,13 +589,39 @@ fn search(notes: &Notes, query: &str, shell: &mut Shell) {
             break;
         }
         let name = notes.name(index);
-        let name_hit = find_ci(shown(name).0, &needle).is_some();
-        let mut lines = notes
-            .note(index)
-            .body
-            .as_str()
-            .lines()
-            .filter_map(|line| find_ci(line, &needle).map(|at| snippet(line, at)))
+        let (title, kind) = shown(name);
+        let name_hit = find_ci(title, &needle).is_some();
+        let body = notes.note(index).body.as_str();
+        // A hit in a `[!secret]` callout's body is not shown (MD11).
+        let secrets = if kind == Kind::Markdown && body.contains("[!") {
+            secret_bodies(body)
+        } else {
+            Vec::new()
+        };
+        let mut lines = body
+            .split_inclusive('\n')
+            .scan(0, |at, line| {
+                let start = *at;
+                *at += line.len();
+                Some((start, line.trim_end_matches(['\n', '\r'])))
+            })
+            // One `[secret]` a callout, so how many of its lines match
+            // does not show.
+            .scan(None, |last, (start, line)| {
+                let Some(at) = find_ci(line, &needle) else {
+                    return Some(None);
+                };
+                let secret = secrets.iter().position(|r| r.contains(&(start + at)));
+                Some(match secret {
+                    Some(i) if *last == Some(i) => None,
+                    Some(i) => {
+                        *last = Some(i);
+                        Some("[secret]")
+                    }
+                    None => Some(snippet(line, at)),
+                })
+            })
+            .flatten()
             .take(MAX_HITS_PER_NOTE.min(MAX_HITS - hits))
             .peekable();
         if !name_hit && lines.peek().is_none() {
@@ -733,6 +760,35 @@ mod tests {
             ]
         );
         assert_eq!(output(&sample(), "search qqq"), ["Nothing found."]);
+    }
+
+    /// A hit in a `[!secret]` callout's body shows as `[secret]` (MD11);
+    /// its title, a text note's line and text outside it as written.
+    #[test]
+    fn search_hides_hits_in_secrets() {
+        let n = notes(vec![
+            note(
+                1,
+                "",
+                "bank",
+                "> [!secret] the key\n> key 4321\n> more key\n\npin key\n",
+            ),
+            note(2, "", "plain.txt", "> [!secret] x\n> key 9876"),
+        ]);
+        let found = output(&n, "search key");
+        assert_eq!(
+            found,
+            [
+                "bank · markdown",
+                "  > [!secret] the key",
+                "  [secret]",
+                "  pin key",
+                "plain · text",
+                "  > key 9876",
+            ]
+        );
+        assert!(!found.concat().contains("4321"));
+        assert_eq!(output(&n, "search 4321"), ["bank · markdown", "  [secret]"]);
     }
 
     #[test]

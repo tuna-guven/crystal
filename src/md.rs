@@ -1,9 +1,14 @@
 //! Markdown and plain text for the screen: the sanitizer (`safe`), the
 //! renderer over pulldown-cmark events (`render`), and the check of which
 //! link targets may be clickable (`link`), and the blocks a link can
-//! point into (`blocks`).
+//! point into (`blocks`), a note's properties (`props`), its footnotes'
+//! numbers (`footnotes`), its highlights (`highlight`) and comments
+//! (`comment`). Every reader of a
+//! note parses it through `events`.
 
-use pulldown_cmark::{Event, Options};
+use std::ops::Range;
+
+use pulldown_cmark::{CowStr, Event, MetadataBlockKind, Options, Parser, Tag, TagEnd};
 use zeroize::Zeroizing;
 
 /// The one set of parser options for Markdown notes: the renderer, live
@@ -11,14 +16,83 @@ use zeroize::Zeroizing;
 /// so a link, tag or heading Crystal draws is one it indexes, and the
 /// reverse (decision 0080).
 pub const OPTIONS: Options = Options::ENABLE_TABLES
+    .union(Options::ENABLE_FOOTNOTES)
     .union(Options::ENABLE_STRIKETHROUGH)
     .union(Options::ENABLE_TASKLISTS)
     .union(Options::ENABLE_WIKILINKS);
 
 pub mod blocks;
+pub mod callout;
+pub mod comment;
+pub mod footnotes;
+pub mod highlight;
 pub mod link;
+pub mod props;
 pub mod render;
 pub mod safe;
+
+/// A note's frontmatter, Obsidian's properties: a `---` line first in the
+/// note, up to the next `---` line (trailing blanks allowed on both).
+/// `all` runs from the note's start to past the closing line's break,
+/// `inner` is the text between the two lines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Frontmatter {
+    pub all: Range<usize>,
+    pub inner: Range<usize>,
+}
+
+/// The note's frontmatter, if it starts with one. Only at the very top,
+/// as in Obsidian: pulldown-cmark's own option takes a `---` block
+/// anywhere, which would turn a rule, text and a rule into properties.
+pub fn frontmatter(text: &str) -> Option<Frontmatter> {
+    // One line ending (`\n` or `\r\n`, as the sanitizer keeps them), then
+    // blanks: a lone `\r` is spelled out on screen, so it is no fence.
+    let fence = |line: &str| {
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        line.trim_end_matches([' ', '\t']) == "---"
+    };
+    let mut lines = text.split_inclusive('\n');
+    let first = lines.next()?;
+    if !fence(first) || !first.ends_with('\n') {
+        return None;
+    }
+    let mut at = first.len();
+    for line in lines {
+        if fence(line) {
+            return Some(Frontmatter {
+                all: 0..at + line.len(),
+                inner: first.len()..at,
+            });
+        }
+        at += line.len();
+    }
+    None
+}
+
+/// The parser's events for a Markdown note, each with its range in
+/// `text`: a frontmatter first as a metadata block (one text event for
+/// its inner lines, none if empty), then the rest of the note parsed on
+/// its own, as Obsidian reads it, with `OPTIONS`.
+pub fn events(text: &str) -> impl Iterator<Item = (Event<'_>, Range<usize>)> {
+    let found = frontmatter(text);
+    let skip = found.as_ref().map_or(0, |f| f.all.end);
+    let head = found.into_iter().flat_map(move |f| {
+        let kind = MetadataBlockKind::YamlStyle;
+        let inner = (!f.inner.is_empty()).then(|| {
+            let t = Event::Text(CowStr::Borrowed(&text[f.inner.clone()]));
+            (t, f.inner.clone())
+        });
+        [(Event::Start(Tag::MetadataBlock(kind)), f.all.clone())]
+            .into_iter()
+            .chain(inner)
+            .chain([(Event::End(TagEnd::MetadataBlock(kind)), f.all)])
+    });
+    let rest = Parser::new_ext(&text[skip..], OPTIONS)
+        .into_offset_iter()
+        .map(move |(event, r)| (event, r.start + skip..r.end + skip));
+    head.chain(rest)
+}
 
 /// What an event inside a heading adds to the heading's text, one rule
 /// for the index, the viewer and live mode's jumps, so a `[[#heading]]`
@@ -43,4 +117,52 @@ pub fn push_wiped(buffer: &mut Zeroizing<String>, text: &str) {
         *buffer = larger;
     }
     buffer.push_str(text);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Frontmatter only on the note's first line, as in Obsidian, closed
+    /// by a `---` line; never further down, where `---` is a rule.
+    #[test]
+    fn frontmatter_only_at_the_top() {
+        let f = frontmatter("---\na: b\n---\ntext").unwrap();
+        assert_eq!((f.all, f.inner), (0..13, 4..9));
+        let f = frontmatter("--- \r\n---\r\n").unwrap();
+        assert_eq!((f.all, f.inner), (0..11, 6..6));
+        assert_eq!(frontmatter("---\na: b\n--- \n").unwrap().all, 0..14);
+        for text in [
+            "---\na: b",
+            "---",
+            "x\n---\na\n---\n",
+            " ---\na\n---",
+            "----\na\n---",
+            "---\na\n...\n",
+            "---\r\r\na\n---\n",
+        ] {
+            assert_eq!(frontmatter(text), None, "{text:?}");
+        }
+        // A `---` block further down is a rule and a Setext heading.
+        let names: Vec<String> = events("para\n\n---\na: b\n---\n")
+            .map(|(e, _)| format!("{e:?}"))
+            .collect();
+        assert!(!names.iter().any(|e| e.contains("Metadata")), "{names:?}");
+    }
+
+    /// After the frontmatter the note is parsed on its own, and every
+    /// range is into the whole note: a fence or link definition inside
+    /// the frontmatter reaches nothing after it.
+    #[test]
+    fn the_rest_is_parsed_on_its_own() {
+        let text = "---\nx: ```\n[r]: http://a\n---\n# Head [r]\n";
+        let got: Vec<(String, &str)> = events(text)
+            .map(|(e, r)| (format!("{e:?}"), &text[r]))
+            .collect();
+        assert!(got[0].0.starts_with("Start(MetadataBlock"));
+        assert_eq!(got[1].1, "x: ```\n[r]: http://a\n");
+        assert!(got[3].0.starts_with("Start(Heading"), "{got:?}");
+        assert_eq!(got[4].1, "Head ");
+        assert!(!got.iter().any(|(e, _)| e.contains("Link")), "{got:?}");
+    }
 }

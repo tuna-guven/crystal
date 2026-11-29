@@ -541,7 +541,7 @@ fn run_loop(
                             if let Key::Mouse { event, column, row } = key {
                                 match e.view.mouse(&e.editor, event, column, row) {
                                     Click::Taken => continue,
-                                    Click::Fold { cursor } => {
+                                    Click::Fold { cursor } | Click::Jump { cursor } => {
                                         e.editor.jump_to(cursor);
                                         continue;
                                     }
