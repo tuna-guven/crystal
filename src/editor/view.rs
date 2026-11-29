@@ -136,8 +136,13 @@ pub enum Click {
     /// dropped, so the fold stays (as in Obsidian).
     Fold { cursor: usize },
     /// A press on a link not drawn as written: its target, where it is
-    /// written in the text, and whether it is a web link.
-    Link { target: Range<usize>, web: bool },
+    /// written in the text, whether it is a web link, and whether a
+    /// Markdown link to a note (its target a percent-encoded path, LK4).
+    Link {
+        target: Range<usize>,
+        web: bool,
+        markdown: bool,
+    },
     /// A press on a footnote's number (MD7): the cursor goes to its
     /// definition's text, or back to its first reference.
     Jump { cursor: usize },
@@ -302,6 +307,7 @@ impl View {
             Some(link) => Click::Link {
                 target: link.target.clone(),
                 web: link.web,
+                markdown: link.markdown,
             },
             None => Click::Editor,
         }
@@ -2505,12 +2511,18 @@ mod tests {
         assert_eq!(rows(&grid)[1], "  a alias b site");
         // `alias` at columns 4 to 8, `site` at 12 to 15.
         let wiki = view.mouse(&ed, MouseEvent::Press, 5, 1);
-        let Click::Link { target, web: false } = wiki else {
+        let Click::Link {
+            target, web: false, ..
+        } = wiki
+        else {
             panic!("{wiki:?}");
         };
         assert_eq!(&text[target], "Note#Head");
         let site = view.mouse(&ed, MouseEvent::Press, 13, 1);
-        let Click::Link { target, web: true } = site else {
+        let Click::Link {
+            target, web: true, ..
+        } = site
+        else {
             panic!("{site:?}");
         };
         // Told, the bottom line shows its address before the notice.
@@ -2535,6 +2547,59 @@ mod tests {
         assert_eq!(view.mouse(&ed, MouseEvent::Press, 5, 1), Click::Editor);
     }
 
+    /// Markdown links to notes in live mode (LK4): drawn as their text in
+    /// the link style, as the viewer draws them; a press on one is for
+    /// the caller to follow, its target the path as written (decoded
+    /// there); one to another file type is no link.
+    #[test]
+    fn live_markdown_links_are_note_links() {
+        let mut clip = Clipboard::default();
+        let text = "a [plan](work/My%20plan.md#Goals) b ![e](x.md) [p](p.png)\nlast";
+        let mut ed = Editor::new(text).unwrap();
+        ed.key(Key::Down, &mut clip);
+        let mut view = View::live();
+        let grid = drawn(&mut ed, &mut view, 50, 4);
+        assert_eq!(rows(&grid)[1], "  a plan b e p");
+        assert_eq!(grid.cell(4, 1).unwrap().style(), crate::md::render::LINK);
+        assert_eq!(grid.cell(11, 1).unwrap().style(), crate::md::render::LINK);
+        let Click::Link {
+            target,
+            web: false,
+            markdown: true,
+        } = view.mouse(&ed, MouseEvent::Press, 5, 1)
+        else {
+            panic!("no note link");
+        };
+        assert_eq!(&text[target], "work/My%20plan.md#Goals");
+        view.mouse(&ed, MouseEvent::Release, 5, 1);
+        let Click::Link { target, .. } = view.mouse(&ed, MouseEvent::Press, 11, 1) else {
+            panic!("no embed link");
+        };
+        assert_eq!(&text[target], "x.md");
+        view.mouse(&ed, MouseEvent::Release, 11, 1);
+        assert_eq!(
+            view.mouse(&ed, MouseEvent::Press, 13, 1),
+            Click::Editor,
+            "a file"
+        );
+        // A `[[link]]` says it is none.
+        let mut wiki = Editor::new("[[plan]]\nx").unwrap();
+        wiki.key(Key::Down, &mut clip);
+        let mut view = View::live();
+        drawn(&mut wiki, &mut view, 30, 4);
+        let click = view.mouse(&wiki, MouseEvent::Press, 3, 1);
+        assert!(
+            matches!(
+                click,
+                Click::Link {
+                    markdown: false,
+                    ..
+                }
+            ),
+            "{click:?}"
+        );
+    }
+
     /// Bare links in live mode (MD18): drawn as links, a press on one for
     /// the caller as a web link, its cells carrying its address (a `www.`
     /// one as `https://`); the cursor in one shows it as written, and a
@@ -2553,7 +2618,10 @@ mod tests {
         assert_eq!(target(20), Some("https://b.org"));
         assert_eq!((target(15), target(32)), (None, None), "punctuation");
         assert_eq!(grid.cell(4, 1).unwrap().style(), crate::md::render::LINK);
-        let Click::Link { target, web: true } = view.mouse(&ed, MouseEvent::Press, 5, 1) else {
+        let Click::Link {
+            target, web: true, ..
+        } = view.mouse(&ed, MouseEvent::Press, 5, 1)
+        else {
             panic!("no web link");
         };
         assert_eq!(&text[target], "www.a.org/x");
@@ -3270,7 +3338,7 @@ mod tests {
                     foxtrot [Monero](https://getmonero.org)\nI am golf testing:\n- \
                     [[hotel#^3y5wrv]]\n\n| Name | Qty |\n|:--|--:|\n| **india** | 3 |\n\
                     | juliet | 120 |\n\nmike ==kilo *lima*== end www.oscar.org/x.\n\n\
-                    math $q_1 *r*$ then\n$$\nzeta_2\n$$\nphi\n\nA long line wraps between words as in the \
+                    math $q_1 *r*$ then\n$$\nzeta_2\n$$\nphi [papa](sub/Papa%20note.md) end\n\nA long line wraps between words as in the \
                     viewer: november oscar papa quebec romeo sierra tango uniform victor \
                     whiskey xray yankee zulu.";
         let words = [
@@ -3310,6 +3378,8 @@ mod tests {
             "then",
             "zeta₂",
             "phi",
+            // A Markdown link to a note (LK4): its text only.
+            "papa end",
             // A paragraph over two rows of 70 columns: no word cut.
             "november",
             "sierra",

@@ -23,9 +23,10 @@ use crate::editor::suggest::{ID_FULL, ID_REFUSED};
 use crate::editor::view::{Click, LIVE_MAX, View};
 use crate::editor::{Editor, EditorAction, UNSAVED};
 use crate::md::blocks::{add_id, blocks};
+use crate::md::notelink::note_link;
 use crate::md::render::{Kind, kind_of, shown};
 use crate::model::{NoteText, lines};
-use crate::notes::Notes;
+use crate::notes::{Form, Notes};
 use crate::pager::{History, Pager, PagerAction, Spot};
 use crate::session::{Change, SaveError, Session};
 use crate::settings::Settings;
@@ -549,9 +550,15 @@ fn run_loop(
                                         e.editor.toggle_task(at);
                                         continue;
                                     }
-                                    Click::Link { target, web } => {
+                                    Click::Link {
+                                        target,
+                                        web,
+                                        markdown,
+                                    } => {
+                                        let form =
+                                            if markdown { Form::Markdown } else { Form::Wiki };
                                         if let Some(next) =
-                                            follow(session.notes(), e, target, web, shell)
+                                            follow(session.notes(), e, target, web, form, shell)
                                         {
                                             mode = next;
                                         }
@@ -681,20 +688,26 @@ fn follow(
     e: &mut Editing,
     target: std::ops::Range<usize>,
     web: bool,
+    form: Form,
     shell: &mut Shell,
 ) -> Option<Mode> {
     if web {
         e.editor.tell_web(target);
         return None;
     }
-    // The text may have changed since the frame the click is on.
-    let target = Zeroizing::new(e.editor.text().get(target)?.to_owned());
+    // The text may have changed since the frame the click is on. A
+    // Markdown link's path is decoded as the index decodes it (LK4).
+    let written = e.editor.text().get(target)?;
+    let target = match form {
+        Form::Wiki => Zeroizing::new(written.to_owned()),
+        Form::Markdown => note_link(written).filter(|l| !l.file)?.target,
+    };
     let Target::Note(from) = e.target else {
         e.editor
             .tell("A new note's links work once Ctrl+S saved it.");
         return None;
     };
-    match notes.resolve(from, &target) {
+    match notes.resolve_as(from, &target, form) {
         Err(why) => {
             e.editor.tell(why.describe());
             None

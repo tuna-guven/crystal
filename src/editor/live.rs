@@ -35,6 +35,7 @@ use crate::md::comment::hidden;
 use crate::md::footnotes::{Inline, Numbers};
 use crate::md::highlight::marks;
 use crate::md::link::clickable;
+use crate::md::notelink::note_link;
 use crate::md::props::{Part, link, rows, widest};
 use crate::md::render::{CODE, HIGHLIGHT_BG, LINK, QUOTE_BAR, eq_ci, heading_mark};
 use crate::md::tex::{Out, pieces};
@@ -132,6 +133,9 @@ pub struct Link {
     pub target: Range<usize>,
     /// A web link: the terminal's to open (Ctrl+click), never Crystal's.
     pub web: bool,
+    /// A Markdown link to a note (LK4): `target` is its path as written,
+    /// percent-encoded, which `md::notelink` decodes.
+    pub markdown: bool,
     /// A bare `www.` link (MD18): it opens as `https://` and the target.
     pub www: bool,
     /// A footnote's number (MD7): where a click puts the cursor, at its
@@ -344,19 +348,34 @@ pub fn parse(text: &str, indent_sections: bool) -> Parsed {
                         dest_url,
                         ..
                     } => Some((link_type, dest_url)),
+                    // `![text](note.md)`, as the viewer draws it (LK4).
+                    Tag::Image {
+                        link_type,
+                        dest_url,
+                        ..
+                    } if note_link(dest_url).is_some_and(|l| !l.file) => {
+                        Some((link_type, dest_url))
+                    }
                     _ => None,
                 };
                 if let Some((link_type, dest_url)) = link {
                     let wiki = matches!(link_type, LinkType::WikiLink { .. });
+                    let web = !wiki && clickable(dest_url);
+                    // A Markdown link naming a note, as the viewer reads it
+                    // (LK4); never one to another file type.
+                    let address = !matches!(link_type, LinkType::Autolink | LinkType::Email);
+                    let markdown =
+                        !wiki && !web && address && note_link(dest_url).is_some_and(|l| !l.file);
                     let found = text[range.clone()].find(&**dest_url);
                     if let Some(i) = found.filter(|_| !dest_url.is_empty())
-                        && (wiki || clickable(dest_url))
+                        && (wiki || web || markdown)
                     {
                         let start = range.start + i;
                         links.push(Link {
                             range: range.clone(),
                             target: start..start + dest_url.len(),
-                            web: !wiki,
+                            web,
+                            markdown,
                             www: false,
                             jump: None,
                         });
@@ -389,6 +408,11 @@ pub fn parse(text: &str, indent_sections: bool) -> Parsed {
                         link_type: LinkType::WikiLink { .. },
                         ..
                     } => inner.style = LINK,
+                    Tag::Image { ref dest_url, .. }
+                        if note_link(dest_url).is_some_and(|l| !l.file) =>
+                    {
+                        inner.style = LINK
+                    }
                     Tag::Image { .. } => inner.style = add(frame.style, Mods::DIM),
                     Tag::Heading { level, .. } => inner.style = heading_mark(level).1,
                     // A footnote's definition: its `[^1]:` its number, a
@@ -418,6 +442,7 @@ pub fn parse(text: &str, indent_sections: bool) -> Parsed {
                                 range: range.start..marker,
                                 target: range.start..marker,
                                 web: false,
+                                markdown: false,
                                 www: false,
                                 jump: None,
                             });
@@ -587,6 +612,7 @@ pub fn parse(text: &str, indent_sections: bool) -> Parsed {
                             range: range.clone(),
                             target: range.clone(),
                             web: false,
+                            markdown: false,
                             www: false,
                             jump: None,
                         });
@@ -692,6 +718,7 @@ fn linked_text(
             range: b.range.clone(),
             target: b.range.clone(),
             web: true,
+            markdown: false,
             www: b.www,
             jump: None,
         });
@@ -827,6 +854,7 @@ fn properties(
                             range: written.clone(),
                             target: at(&l.target),
                             web: false,
+                            markdown: false,
                             www: false,
                             jump: None,
                         });
@@ -1153,13 +1181,18 @@ mod tests {
     fn links_record_their_targets() {
         let text = "see [[Note#Head|alias]], [site](https://example.org) and [rel](notes.md)";
         let links = parse(text, true).links;
-        let targets: Vec<(&str, bool)> = links
+        let targets: Vec<(&str, bool, bool)> = links
             .iter()
-            .map(|link| (&text[link.target.clone()], link.web))
+            .map(|link| (&text[link.target.clone()], link.web, link.markdown))
             .collect();
+        // A Markdown link to a note is one too (LK4).
         assert_eq!(
             targets,
-            [("Note#Head", false), ("https://example.org", true)]
+            [
+                ("Note#Head", false, false),
+                ("https://example.org", true, false),
+                ("notes.md", false, true)
+            ]
         );
         assert_eq!(&text[links[0].range.clone()], "[[Note#Head|alias]]");
         // An embed is a note link too (decision 0080); an image is none.
