@@ -56,6 +56,7 @@
 use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
+use zeroize::Zeroizing;
 
 mod fold;
 mod glyph;
@@ -780,11 +781,20 @@ fn put_grapheme(
     style: Style,
     live: &Look,
 ) -> usize {
-    let link = live
-        .link(at)
-        .filter(|link| link.web)
-        .and_then(|link| text.get(link.target.clone()));
-    glyph::put(grid, cell, grapheme, column, style, live.at(at).0, link)
+    let link = live.link(at).filter(|link| link.web);
+    let written = link.and_then(|link| text.get(link.target.clone()));
+    // A bare `www.` link opens as `https://` (MD18).
+    let https = link
+        .filter(|link| link.www)
+        .zip(written)
+        .map(|(_, written)| {
+            let mut https = Zeroizing::new(String::with_capacity(written.len() + 8));
+            https.push_str("https://");
+            https.push_str(written);
+            https
+        });
+    let target = https.as_ref().map(|t| t.as_str()).or(written);
+    glyph::put(grid, cell, grapheme, column, style, live.at(at).0, target)
 }
 
 /// The style of the grapheme at `at`: the cursor's, the selection's, or
@@ -2495,6 +2505,35 @@ mod tests {
         assert_eq!(view.mouse(&ed, MouseEvent::Press, 5, 1), Click::Editor);
     }
 
+    /// Bare links in live mode (MD18): drawn as links, a press on one for
+    /// the caller as a web link, its cells carrying its address (a `www.`
+    /// one as `https://`); the cursor in one shows it as written, and a
+    /// press there is the editor's.
+    #[test]
+    fn live_bare_links_are_web_links() {
+        let mut clip = Clipboard::default();
+        let text = "a www.a.org/x, b https://b.org.\nlast";
+        let mut ed = Editor::new(text).unwrap();
+        ed.key(Key::Down, &mut clip);
+        let mut view = View::live();
+        let grid = drawn(&mut ed, &mut view, 40, 4);
+        assert_eq!(rows(&grid)[1], "  a www.a.org/x, b https://b.org.");
+        let target = |x| grid.link_target(grid.cell(x, 1).unwrap().link());
+        assert_eq!(target(4), Some("https://www.a.org/x"));
+        assert_eq!(target(20), Some("https://b.org"));
+        assert_eq!((target(15), target(32)), (None, None), "punctuation");
+        assert_eq!(grid.cell(4, 1).unwrap().style(), crate::md::render::LINK);
+        let Click::Link { target, web: true } = view.mouse(&ed, MouseEvent::Press, 5, 1) else {
+            panic!("no web link");
+        };
+        assert_eq!(&text[target], "www.a.org/x");
+        drawn(&mut ed, &mut view, 40, 4);
+        view.mouse(&ed, MouseEvent::Release, 5, 1);
+        ed.jump_to(5);
+        drawn(&mut ed, &mut view, 40, 4);
+        assert_eq!(view.mouse(&ed, MouseEvent::Press, 5, 1), Click::Editor);
+    }
+
     /// Back from the viewer (Ctrl+E): the placed line on its row, in plain
     /// and live mode, the cursor left where it is, off screen or not.
     #[test]
@@ -3135,7 +3174,7 @@ mod tests {
                     Look delta `another` echo.\n\n## Subheading\n\n### Subsub\n\nThis is \
                     foxtrot [Monero](https://getmonero.org)\nI am golf testing:\n- \
                     [[hotel#^3y5wrv]]\n\n| Name | Qty |\n|:--|--:|\n| **india** | 3 |\n\
-                    | juliet | 120 |\n\nmike ==kilo *lima*== end\n\nA long line wraps between words as in the \
+                    | juliet | 120 |\n\nmike ==kilo *lima*== end www.oscar.org/x.\n\nA long line wraps between words as in the \
                     viewer: november oscar papa quebec romeo sierra tango uniform victor \
                     whiskey xray yankee zulu.";
         let words = [
@@ -3169,6 +3208,7 @@ mod tests {
             "kilo",
             "lima",
             "end",
+            "oscar",
             // A paragraph over two rows of 70 columns: no word cut.
             "november",
             "sierra",

@@ -28,6 +28,7 @@ use std::ops::Range;
 use pulldown_cmark::{CodeBlockKind, Event, LinkType, Tag, TagEnd};
 use zeroize::Zeroizing;
 
+use crate::md::bare::{Bare, links as bare_links};
 use crate::md::blocks::blocks;
 use crate::md::callout::callout;
 use crate::md::comment::hidden;
@@ -129,6 +130,8 @@ pub struct Link {
     pub target: Range<usize>,
     /// A web link: the terminal's to open (Ctrl+click), never Crystal's.
     pub web: bool,
+    /// A bare `www.` link (MD18): it opens as `https://` and the target.
+    pub www: bool,
     /// A footnote's number (MD7): where a click puts the cursor, at its
     /// definition's text or its first reference; `target` is unused.
     pub jump: Option<usize>,
@@ -213,6 +216,8 @@ pub fn parse(text: &str, indent_sections: bool) -> Parsed {
     // closing one.
     let marks = marks(text);
     let mut highlit: Vec<Style> = Vec::new();
+    // Bare links (MD18).
+    let bare = bare_links(text);
     // A callout's title (MD10): its style, for the paragraph about to
     // start; then where its line ends and the paragraph's own style.
     let mut title_next: Option<(usize, Style)> = None;
@@ -264,13 +269,15 @@ pub fn parse(text: &str, indent_sections: bool) -> Parsed {
             let first = marks.partition_point(|m| m.at < range.start);
             let written = text.get(range.clone()) == Some(&**t);
             let marked = written && marks.get(first).is_some_and(|m| m.at < range.end);
-            if marked || caret.is_some() {
+            let i = bare.partition_point(|b| b.range.end <= range.start);
+            let linked = written && bare.get(i).is_some_and(|b| b.range.start < range.end);
+            if marked || linked || caret.is_some() {
                 out.gap(range.start, frame);
                 let end = caret.map_or(range.end, |f| f.caret);
                 let mut at = range.start;
                 for m in marks[first..].iter().take_while(|m| m.at < end) {
                     let style = stack.last().map_or(top.style, |f| f.style);
-                    out.push(at..m.at, Show::Text, style);
+                    linked_text(&mut out, at..m.at, style, &bare, &mut links);
                     if let Some(frame) = stack.last_mut() {
                         if m.open {
                             out.element(m.at..m.end);
@@ -284,7 +291,7 @@ pub fn parse(text: &str, indent_sections: bool) -> Parsed {
                     at = m.at + 2;
                 }
                 let style = stack.last().map_or(top.style, |f| f.style);
-                out.push(at..end, Show::Text, style);
+                linked_text(&mut out, at..end, style, &bare, &mut links);
                 if let Some(f) = caret {
                     out.element(f.caret..f.close + 1);
                     let number = u32::try_from(f.number).unwrap_or(u32::MAX);
@@ -342,6 +349,7 @@ pub fn parse(text: &str, indent_sections: bool) -> Parsed {
                             range: range.clone(),
                             target: start..start + dest_url.len(),
                             web: !wiki,
+                            www: false,
                             jump: None,
                         });
                     }
@@ -402,6 +410,7 @@ pub fn parse(text: &str, indent_sections: bool) -> Parsed {
                                 range: range.start..marker,
                                 target: range.start..marker,
                                 web: false,
+                                www: false,
                                 jump: None,
                             });
                             place(&mut places, n).1.get_or_insert(content);
@@ -522,6 +531,7 @@ pub fn parse(text: &str, indent_sections: bool) -> Parsed {
                             range: range.clone(),
                             target: range.clone(),
                             web: false,
+                            www: false,
                             jump: None,
                         });
                         place(&mut places, n).0.get_or_insert(range.start);
@@ -595,6 +605,37 @@ pub fn parse(text: &str, indent_sections: bool) -> Parsed {
         code: out.code,
         fenced,
     }
+}
+
+/// `range`, written text in `style`, its bare links (MD18) drawn as the
+/// viewer draws them, each an element and a link a click follows.
+fn linked_text(
+    out: &mut Runs<'_>,
+    range: Range<usize>,
+    style: Style,
+    bare: &[Bare],
+    links: &mut Vec<Link>,
+) {
+    let mut at = range.start;
+    let i = bare.partition_point(|b| b.range.end <= at);
+    for b in bare[i..].iter().take_while(|b| b.range.end <= range.end) {
+        if b.range.start < at {
+            continue;
+        }
+        out.push(at..b.range.start, Show::Text, style);
+        out.element(b.range.clone());
+        let link = LINK.mods(style.mods | Mods::UNDERLINED);
+        out.push(b.range.clone(), Show::Text, link);
+        links.push(Link {
+            range: b.range.clone(),
+            target: b.range.clone(),
+            web: true,
+            www: b.www,
+            jump: None,
+        });
+        at = b.range.end;
+    }
+    out.push(at..range.end, Show::Text, style);
 }
 
 /// `runs` with every byte in one of `comments` shown as written, dimmed.
@@ -724,6 +765,7 @@ fn properties(
                             range: written.clone(),
                             target: at(&l.target),
                             web: false,
+                            www: false,
                             jump: None,
                         });
                         out.hide(written.start..shown.start);
