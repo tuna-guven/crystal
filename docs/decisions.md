@@ -1222,7 +1222,8 @@ superscripts and subscripts drawn as Unicode; and a click on a task's
 box toggling it in the editor. Every reader parses a note through
 `md::events` with one set of options, so the index and the screen agree,
 and each extension's pass takes time linear in the note, so a hostile
-note cannot hang Crystal while the vault is open. Crystal adds no syntax
+note cannot hang Crystal while the vault is open. Markdown links to notes, aliases and nested tags
+follow Obsidian too ([0082](#0082)). Crystal adds no syntax
 of its own: anything beyond these is a callout type or a frontmatter
 key, so a note reads the same in Obsidian and on GitHub. Not rendered:
 images, Mermaid, embedded notes (drawn and followed as a link),
@@ -1250,10 +1251,16 @@ on GitHub it is a plain callout.
 link whose destination names a note, `[text](Folder/My%20note.md#Heading)`
 (percent-encoded and `.md` optional, as Obsidian writes it), is a link as
 `[[Folder/My note#Heading]]` is: drawn as its text and followed, counted
-in backlinks and `links`, rewritten by `mv`. Its path only ever names a
+in backlinks and `links`, rewritten by `mv` so it leads where it did (a
+moved note's own relative links too). Obsidian does not say how it
+reads a path, so Crystal reads it from the note's folder first, then
+from the vault's top, a bare name as a title, which finds each of
+Obsidian's three link formats. A link to another kind of file is none:
+Crystal holds notes only. Its path only ever names a
 note in the vault, never a file, so it reaches nothing outside the vault,
 and it is never an OSC 8 target. A note's `aliases` property lists other
 names for it: the `[[` suggestions offer them and write `[[Title|alias]]`,
 as Obsidian does, and an alias is no link target of its own; Obsidian's
 unlinked mentions are not shown. A nested tag, `#a/b`, counts for `#a`
-too: `tags` lists it under its parent, and `ls #a` finds it.
+too (at most eight levels up): `tags` lists it under its parent, a
+parent's count its notes and its children's, and `ls #a` finds it.
