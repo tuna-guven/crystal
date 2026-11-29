@@ -5,6 +5,7 @@
 use pulldown_cmark::{Event, Tag};
 use zeroize::Zeroizing;
 
+use super::callout::{in_spans, secret_spans};
 use super::{events, push_wiped};
 
 /// An inline footnote, `^[text]` (Obsidian): where its `^`, its `[` and
@@ -20,8 +21,11 @@ pub struct Inline {
 /// Each footnote's number: by first reference, as on GitHub, an inline
 /// footnote counting as one where it is written, as in Obsidian; a
 /// definition no reference names after those, in the order written.
-/// Labels match ignoring case, as the parser matches them. Holds note
-/// text (the labels): no Debug.
+/// Labels match ignoring case, as the parser matches them. A footnote in
+/// a `[!secret]` body counts for nothing, so the numbers shown never tell
+/// what one holds (MD22); shown, its reference keeps the number of its
+/// label if the note has one elsewhere. Holds note text (the labels): no
+/// Debug.
 #[derive(Default)]
 pub struct Numbers {
     /// Each label (lowercase) and its number, sorted by label.
@@ -55,12 +59,16 @@ impl Numbers {
         // A `^` as written ending the last text event: where, and where
         // that event ends.
         let mut caret: Option<(usize, usize)> = None;
+        let secrets = secret_spans(text);
+        let secret = |at: usize| in_spans(&secrets, at);
         for (event, range) in events(text) {
             let before = caret.take();
             match &event {
                 Event::Start(tag) => {
                     tags += 1;
-                    if let Tag::FootnoteDefinition(label) = tag {
+                    if let Tag::FootnoteDefinition(label) = tag
+                        && !secret(range.start)
+                    {
                         defs.push(key(label));
                     }
                 }
@@ -69,7 +77,9 @@ impl Numbers {
                     tags = tags.saturating_sub(1);
                     open = open.filter(|o| o.tags <= tags);
                 }
-                Event::FootnoteReference(label) => refs.push((Some(key(label)), range.start)),
+                Event::FootnoteReference(label) if !secret(range.start) => {
+                    refs.push((Some(key(label)), range.start));
+                }
                 Event::Text(t) => {
                     let written = text.get(range.clone()) == Some(&**t);
                     match (&mut open, &**t) {
@@ -78,6 +88,10 @@ impl Numbers {
                             o.depth -= 1;
                             // Closed inside an element opened in it: none.
                             if o.depth == 0 && o.tags < tags {
+                                open = None;
+                            } else if o.depth == 0 && (secret(o.caret) || secret(range.start)) {
+                                // In a secret, or from its title into its
+                                // body: none.
                                 open = None;
                             } else if o.depth == 0 {
                                 refs.push((None, o.caret));
@@ -205,6 +219,26 @@ mod tests {
         assert!(n.referenced(2) && !n.referenced(3));
         assert_eq!(superscript(1), "¹");
         assert_eq!(superscript(209), "²⁰⁹");
+    }
+
+    /// A footnote in a secret's body takes no number: the ones shown are
+    /// the same whatever the secret holds (MD22).
+    #[test]
+    fn secrets_take_no_numbers() {
+        let plain = "a[^a] ^[i] b\n\n[^a]: x\n[^b]: y\n";
+        let with = "a[^a] ^[i] b\n\n> [!secret]\n> [^b] ^[j] [^c]\n> [^c]: z\n\n[^a]: x\n[^b]: y\n";
+        let (p, w) = (Numbers::new(plain), Numbers::new(with));
+        for label in ["a", "b"] {
+            assert_eq!(p.number(label), w.number(label), "{label}");
+        }
+        assert!(!w.referenced(3) && w.number("c").is_none());
+        assert_eq!(w.inline().len(), 1);
+        // One from a secret's title into its body is none either.
+        assert!(
+            Numbers::new("> [!secret] t ^[a\n> b] c\n")
+                .inline()
+                .is_empty()
+        );
     }
 
     /// `^[text]`, as Obsidian has it: numbered with the references in

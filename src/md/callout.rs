@@ -75,12 +75,18 @@ pub struct Callout {
 /// The callout the quote starting at `quote` (its `>`) opens, if its
 /// first line is one.
 pub fn callout(text: &str, quote: usize) -> Option<Callout> {
-    let line_end = text[quote..]
+    // `>`, blanks and `[!` first, and only then the line's end: a quote
+    // in a quote starts on the same line, so reading every quote's line
+    // to its end took quadratic time on deep nesting (MD22).
+    let after = text[quote..].strip_prefix('>')?;
+    let blanks = after.len() - after.trim_start_matches([' ', '\t']).len();
+    let start = quote + 1 + blanks;
+    if !text[start..].starts_with("[!") {
+        return None;
+    }
+    let line_end = text[start..]
         .find(['\n', '\r'])
-        .map_or(text.len(), |i| quote + i);
-    let line = &text[quote..line_end];
-    let after = line.strip_prefix('>')?;
-    let start = quote + 1 + (after.len() - after.trim_start_matches([' ', '\t']).len());
+        .map_or(text.len(), |i| start + i);
     let rest = text[start..line_end].strip_prefix("[!")?;
     let kind_len = rest
         .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
@@ -142,6 +148,29 @@ pub fn secret_bodies(text: &str) -> Vec<Range<usize>> {
             _ => None,
         })
         .collect()
+}
+
+/// The `[!secret]` bodies of `text`, merged where one holds another, in
+/// order: whether an offset is in one is one search (`in_spans`, MD22).
+pub fn secret_spans(text: &str) -> Vec<Range<usize>> {
+    // Most notes have none: no parse for them.
+    if !text.contains("[!") {
+        return Vec::new();
+    }
+    let mut spans: Vec<Range<usize>> = Vec::new();
+    for body in secret_bodies(text) {
+        match spans.last_mut() {
+            Some(last) if body.start <= last.end => last.end = last.end.max(body.end),
+            _ => spans.push(body),
+        }
+    }
+    spans
+}
+
+/// Whether `at` is in one of `spans` (`secret_spans`).
+pub fn in_spans(spans: &[Range<usize>], at: usize) -> bool {
+    let i = spans.partition_point(|s| s.end <= at);
+    spans.get(i).is_some_and(|s| s.start <= at)
 }
 
 /// The look of type `kind`, ignoring case; an unknown type looks like

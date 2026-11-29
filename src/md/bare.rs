@@ -25,6 +25,9 @@ use super::comment::comments;
 use super::link::clickable;
 use super::{events, push_wiped};
 
+/// The longest domain read, in bytes (DNS's limit).
+const MAX_DOMAIN: usize = 253;
+
 /// A bare link: where it is written, and whether it starts with `www.`
 /// (opened as `https://`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,9 +102,11 @@ fn scan(text: &str, range: Range<usize>, found: &mut Vec<Bare>) {
             };
             if clickable(&bare.target(text)) {
                 found.push(bare);
-                at = end;
-                continue;
             }
+            // Past it either way, as GitHub reads one link there: no
+            // later start inside it is scanned again (MD22).
+            at = end;
+            continue;
         }
         at += rest.chars().next().map_or(1, char::len_utf8);
     }
@@ -116,8 +121,13 @@ fn link_end(text: &str, start: usize, head: &str, limit: usize) -> Option<usize>
     } else {
         start + head.len()
     };
+    // A domain has at most `MAX_DOMAIN` bytes: one longer is none, so no
+    // scan runs far (MD22).
     let mut end = domain_start;
     while end < limit && (bytes[end].is_ascii_alphanumeric() || b"-_.".contains(&bytes[end])) {
+        if end - domain_start > MAX_DOMAIN {
+            return None;
+        }
         end += 1;
     }
     let domain = text[domain_start..end].trim_end_matches('.');
@@ -133,12 +143,18 @@ fn link_end(text: &str, start: usize, head: &str, limit: usize) -> Option<usize>
     end += rest
         .find(|c: char| c.is_whitespace() || c == '<')
         .unwrap_or(rest.len());
-    // Trailing punctuation, unbalanced `)` and an entity left out.
+    // Trailing punctuation, unbalanced `)` and an entity left out; the
+    // brackets counted once (MD22).
+    let open = text[start..end].matches('(').count();
+    let mut close = text[start..end].matches(')').count();
     loop {
         let link = &text[start..end];
         match link.as_bytes().last() {
             Some(b'?' | b'!' | b'.' | b',' | b':' | b'*' | b'_' | b'~') => end -= 1,
-            Some(b')') if link.matches(')').count() > link.matches('(').count() => end -= 1,
+            Some(b')') if close > open => {
+                close -= 1;
+                end -= 1;
+            }
             Some(b';') => {
                 let name = link[..link.len() - 1]
                     .bytes()

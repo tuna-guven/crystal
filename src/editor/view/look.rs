@@ -59,8 +59,16 @@ pub struct Look {
     pub boxed: Vec<Boxed>,
     /// Code blocks and inline code, sorted (`Parsed::code`).
     code: Vec<Range<usize>>,
-    /// The hidden `[!secret]` callouts (MD11), in order.
+    /// The hidden `[!secret]` callouts (MD11), in order, and their
+    /// bodies merged.
     secrets: Vec<Secret>,
+    bodies: Vec<Range<usize>>,
+    /// For the row walk's searches (MD22): what the folds hide, merged;
+    /// each fold's hidden lines' start and end, and its heading line's
+    /// end, sorted.
+    folded: Vec<Range<usize>>,
+    fold_starts: Vec<(usize, usize)>,
+    heading_ends: Vec<usize>,
 }
 
 /// A `[!secret]` callout not being edited (MD11): its body hidden, its
@@ -109,15 +117,50 @@ fn secrets(layout: &Layout, text: &str, editing: Editing) -> Vec<Secret> {
     out
 }
 
-/// `runs` with each secret's first line one fixed run, dimmed.
+/// `ranges` (sorted by start) merged where they overlap: sorted and
+/// apart, so whether one holds an offset is one search (`within`).
+fn merged_ranges(ranges: impl Iterator<Item = Range<usize>>) -> Vec<Range<usize>> {
+    let mut sorted: Vec<Range<usize>> = ranges.filter(|r| !r.is_empty()).collect();
+    sorted.sort_by_key(|r| r.start);
+    let mut out: Vec<Range<usize>> = Vec::with_capacity(sorted.len());
+    for r in sorted {
+        match out.last_mut() {
+            Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
+            _ => out.push(r),
+        }
+    }
+    out
+}
+
+/// Whether `at` is in one of `ranges` (`merged_ranges`).
+fn within(ranges: &[Range<usize>], at: usize) -> bool {
+    let i = ranges.partition_point(|r| r.end <= at);
+    ranges.get(i).is_some_and(|r| r.start <= at)
+}
+
+/// Whether `range` meets one of `ranges` (`merged_ranges`).
+fn meets(ranges: &[Range<usize>], range: &Range<usize>) -> bool {
+    let i = ranges.partition_point(|r| r.end <= range.start);
+    ranges.get(i).is_some_and(|r| r.start < range.end)
+}
+
+/// `runs` with each secret's first line one fixed run, dimmed. Runs and
+/// covers are both in order: one pass (MD22).
 fn covered(runs: Vec<Run>, secrets: &[Secret]) -> Vec<Run> {
     if secrets.is_empty() {
         return runs;
     }
     let mut out = Vec::with_capacity(runs.len());
+    let mut first = 0;
     for run in runs {
         let mut at = run.range.start;
-        for cover in secrets.iter().map(|s| &s.cover) {
+        while secrets.get(first).is_some_and(|s| s.cover.end <= at) {
+            first += 1;
+        }
+        let near = secrets[first.min(secrets.len())..]
+            .iter()
+            .take_while(|s| s.cover.start < run.range.end);
+        for cover in near.map(|s| &s.cover) {
             if cover.end <= at || run.range.end <= cover.start {
                 continue;
             }
@@ -323,8 +366,12 @@ impl Editing<'_> {
 /// goes before the line that is drawn, never into a fold.
 pub struct Hiding<'a> {
     skips: &'a [Range<usize>],
-    folds: &'a [Fold],
-    /// The hidden secrets' bodies (MD11): no drawn row, no boxed table.
+    /// What the folds hide, merged, and where each fold's hidden lines
+    /// end, sorted (MD22: a search, not a scan of every fold).
+    folded: &'a [Range<usize>],
+    fold_ends: &'a [usize],
+    /// The hidden secrets' bodies (MD11), merged: no drawn row, no boxed
+    /// table.
     secrets: &'a [Range<usize>],
 }
 
@@ -342,11 +389,9 @@ impl Hiding<'_> {
     /// after one (the viewer's fold hides the blank row before the next
     /// heading too).
     pub fn open(&self, at: usize) -> bool {
-        !self
-            .folds
-            .iter()
-            .any(|f| f.hidden.contains(&at) || f.hidden.end == at)
-            && !self.secrets.iter().any(|b| b.contains(&at))
+        !within(self.folded, at)
+            && self.fold_ends.binary_search(&at).is_err()
+            && !within(self.secrets, at)
     }
 }
 
@@ -448,7 +493,8 @@ impl Look {
         // the rest is folded behind it, with no ` …`; a fence first is
         // drawn, as the fixed line (MD11).
         let secrets = secrets(&parsed.layout, text, editing);
-        hidden.retain(|m| !secrets.iter().any(|s| s.cover.contains(&m.start)));
+        let covers = merged_ranges(secrets.iter().map(|s| s.cover.clone()));
+        hidden.retain(|m| !within(&covers, m.start));
         let mut folds = folds(kept, &parsed.layout, text, editing);
         for secret in &secrets {
             let next = text[secret.cover.end..]
@@ -466,10 +512,30 @@ impl Look {
         let mut drawn_raw = raw.clone();
         drawn_raw.extend(secrets.iter().map(|s| s.cover.clone()));
         let skips = skipped(&parsed.layout, text, &merged(drawn_raw));
-        let bodies: Vec<Range<usize>> = secrets.iter().map(|s| s.body.clone()).collect();
+        let bodies = merged_ranges(secrets.iter().map(|s| s.body.clone()));
+        let folded = merged_ranges(folds.iter().map(|f| f.hidden.clone()));
+        let mut fold_ends: Vec<usize> = folds.iter().map(|f| f.hidden.end).collect();
+        fold_ends.sort_unstable();
+        let mut fold_starts: Vec<(usize, usize)> = folds
+            .iter()
+            .map(|f| (f.hidden.start, f.hidden.end))
+            .collect();
+        fold_starts.sort_unstable();
+        // Folds starting on the same line (a folded callout first in a
+        // secret's body): the longest hides.
+        fold_starts.dedup_by(|later, first| {
+            let same = later.0 == first.0;
+            if same {
+                first.1 = first.1.max(later.1);
+            }
+            same
+        });
+        let mut heading_ends: Vec<usize> = folds.iter().map(|f| f.end).collect();
+        heading_ends.sort_unstable();
         let hiding = Hiding {
             skips: &skips,
-            folds: &folds,
+            folded: &folded,
+            fold_ends: &fold_ends,
             secrets: &bodies,
         };
         let mut drawn = gaps(&parsed.layout, text, &hiding);
@@ -490,11 +556,7 @@ impl Look {
             .links
             .into_iter()
             .filter(|link| !overlaps(&raw, &link.range))
-            .filter(|link| {
-                !bodies
-                    .iter()
-                    .any(|b| b.start < link.range.end && link.range.start < b.end)
-            })
+            .filter(|link| !meets(&bodies, &link.range))
             .collect();
         Self {
             runs,
@@ -502,12 +564,16 @@ impl Look {
             hidden,
             layout,
             folds,
+            folded,
+            fold_starts,
+            heading_ends,
             links,
             skips,
             drawn: by_line(drawn),
             boxed,
             code: parsed.code,
             secrets,
+            bodies,
         }
     }
 
@@ -581,7 +647,7 @@ impl Look {
 
     /// Whether `at` is in a `[!secret]` body this look hides (MD11).
     pub fn covers(&self, at: usize) -> bool {
-        self.secrets.iter().any(|s| s.body.contains(&at))
+        within(&self.bodies, at)
     }
 
     /// The link drawn at `at`, if any.
@@ -592,14 +658,19 @@ impl Look {
 
     /// The end of the folded section starting at `at`, if one does.
     fn skip(&self, at: usize) -> Option<usize> {
-        self.folds
-            .iter()
-            .find(|fold| fold.hidden.start == at)
-            .map(|fold| fold.hidden.end)
+        let i = self.fold_starts.partition_point(|&(start, _)| start < at);
+        self.fold_starts
+            .get(i)
+            .filter(|&&(start, _)| start == at)
+            .map(|&(_, end)| end)
     }
 
     /// The heading line of the folded section `at` is in, if any.
     pub fn folded_heading(&self, at: usize) -> Option<usize> {
+        // Most rows are in no fold: one search answers (MD22).
+        if !within(&self.folded, at) {
+            return None;
+        }
         self.folds
             .iter()
             .find(|fold| fold.hidden.contains(&at))
@@ -608,7 +679,7 @@ impl Look {
 
     /// Whether a folded heading's line ends at `end`.
     pub fn folded_end(&self, end: usize) -> bool {
-        self.folds.iter().any(|fold| fold.end == end)
+        self.heading_ends.binary_search(&end).is_ok()
     }
 
     /// The prefix of the row starting at `start`: a line's first row gets
@@ -621,7 +692,8 @@ impl Look {
             return Prefix::NONE;
         };
         // A hidden secret's line: its title line's prefix, its bars.
-        if let Some(secret) = self.secrets.iter().find(|s| s.cover.start == start)
+        let i = self.secrets.partition_point(|s| s.cover.start < start);
+        if let Some(secret) = self.secrets.get(i).filter(|s| s.cover.start == start)
             && let Some(title) = lines.get(secret.title)
         {
             return Prefix {

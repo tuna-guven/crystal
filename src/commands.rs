@@ -8,7 +8,7 @@
 
 use zeroize::Zeroizing;
 
-use crate::md::callout::secret_bodies;
+use crate::md::callout::secret_spans;
 use crate::md::render::{Kind, shown};
 use crate::model::name::{check_folder, check_segment, unique_key};
 use crate::notes::{Found, Notes, cmp_ci};
@@ -593,8 +593,9 @@ fn search(notes: &Notes, query: &str, shell: &mut Shell) {
         let name_hit = find_ci(title, &needle).is_some();
         let body = notes.note(index).body.as_str();
         // A hit in a `[!secret]` callout's body is not shown (MD11).
-        let secrets = if kind == Kind::Markdown && body.contains("[!") {
-            secret_bodies(body)
+        // Merged and in order: each hit one search (MD22).
+        let secrets = if kind == Kind::Markdown {
+            secret_spans(body)
         } else {
             Vec::new()
         };
@@ -611,7 +612,8 @@ fn search(notes: &Notes, query: &str, shell: &mut Shell) {
                 let Some(at) = find_ci(line, &needle) else {
                     return Some(None);
                 };
-                let secret = secrets.iter().position(|r| r.contains(&(start + at)));
+                let i = secrets.partition_point(|r| r.end <= start + at);
+                let secret = secrets.get(i).filter(|r| r.start <= start + at).map(|_| i);
                 Some(match secret {
                     Some(i) if *last == Some(i) => None,
                     Some(i) => {

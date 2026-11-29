@@ -462,6 +462,21 @@ mod tests {
         assert!(COMMANDS.len() >= 190, "{}", COMMANDS.len());
     }
 
+    /// Every symbol is safe on screen: no control, BiDi or invisible
+    /// character the grid would refuse (MD22).
+    #[test]
+    fn symbols_are_safe_to_draw() {
+        let all = COMMANDS.iter().map(|c| c.1);
+        let scripts = SUPER.iter().chain(SUB).map(|c| c.1);
+        for symbol in all.chain(scripts) {
+            assert!(!symbol.is_empty());
+            assert!(
+                !symbol.chars().any(crate::ui::grid::is_forbidden),
+                "{symbol:?}"
+            );
+        }
+    }
+
     #[test]
     fn common_tex_becomes_unicode() {
         for (tex, want) in [

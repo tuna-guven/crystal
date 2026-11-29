@@ -65,7 +65,9 @@ pub fn folds(kept: &mut Vec<usize>, layout: &Layout, text: &str, editing: Editin
 pub fn section(layout: &Layout, text: &str, start: usize) -> Option<Fold> {
     let headings = &layout.headings;
     let heading = headings.binary_search_by_key(&start, |&(line, _)| line);
-    let callout = layout.callouts.iter().find(|c| c.0 == start);
+    // In order by title line: one search, not a scan per kept fold (MD22).
+    let i = layout.callouts.partition_point(|c| c.0 < start);
+    let callout = layout.callouts.get(i).filter(|c| c.0 == start);
     // Nothing starts there: no slicing at an offset kept from before.
     if heading.is_err() && callout.is_none() {
         return None;

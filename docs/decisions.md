@@ -1203,22 +1203,29 @@ dark set. No setting and no new syscall: writes and reads on the
 
 ## 0080 Notes speak GitHub and Obsidian Markdown, nothing of their own {#0080}
 
-*2026-11-23.* Asked for usability, with no security benefit. Besides
-CommonMark, tables, strikethrough, task lists and `[[links]]`, notes
-gain frontmatter (only on the note's first line, as in Obsidian, the
-rest of the note parsed on its own; shown as properties; its `tags`
-property holds tags and a value that is one `[[link]]` is a link,
-followed, in backlinks and rewritten by `mv`, as in Obsidian; nothing
-else in it is read as Markdown), footnotes
-(`[^1]` and inline `^[…]`, definitions shown where written), callouts
-(`> [!type] Title`, folded by `-`, GitHub's alerts included),
-`==highlight==`, `%%comments%%`, bare `https://`, `http://` and `www.`
-links (each still passing the OSC 8 check of [0054](#0054)), and math
-shown as TeX, common commands turned into Unicode. Every parse uses the
-same options, so the index and the screen never disagree. Crystal adds
-no syntax of its own: anything beyond these is a callout type or a
-frontmatter key, so a note reads the same in Obsidian and on GitHub.
-Not rendered: images, Mermaid, embedded notes (drawn and followed as a link),
+*2026-11-23, brought up to what was built 2026-11-29.* Asked for
+usability, with no security benefit. Besides CommonMark, tables,
+strikethrough, task lists and `[[links]]`, notes gain: frontmatter, only
+on the note's first line as in Obsidian, shown as properties, its `tags`
+holding tags and a value that is one `[[link]]` a link (followed, in
+backlinks, rewritten by `mv`), nothing else in it read as Markdown;
+footnotes, `[^1]` and inline `^[…]`, numbered as on GitHub and shown
+where written; callouts, `> [!type] Title` (GitHub's alerts included),
+folded by `-`, and `[!secret]` ([0081](#0081)); `==highlight==`, a pair
+on one line; `%%comments%%`, hidden in the viewer and dimmed as written
+in live mode as in Obsidian's live preview, their links and tags indexed
+as Obsidian indexes them, their headings and block ids not; bare
+`https://`, `http://` and `www.` links found by GitHub's rules, each
+passing the OSC 8 check of [0054](#0054) or staying text; math, its TeX
+in the code style with about 200 common commands and simple
+superscripts and subscripts drawn as Unicode; and a click on a task's
+box toggling it in the editor. Every reader parses a note through
+`md::events` with one set of options, so the index and the screen agree,
+and each extension's pass takes time linear in the note, so a hostile
+note cannot hang Crystal while the vault is open. Crystal adds no syntax
+of its own: anything beyond these is a callout type or a frontmatter
+key, so a note reads the same in Obsidian and on GitHub. Not rendered:
+images, Mermaid, embedded notes (drawn and followed as a link),
 two-dimensional math and HTML, each a parser or decoder on hostile text
 for little gain.
 
@@ -1233,5 +1240,6 @@ not encryption: the body sits in memory and in the vault like any note
 text, the editor shows it while the cursor is on its lines, and the
 index reads it as any text, so its tags (`tags`), a broken link's
 target (`links`), its headings and block ids (the `[[` popup) and its
-links (backlinks, `mv`) can show. In Obsidian and on GitHub it is a
-plain callout.
+links (backlinks, `mv`) can show. A footnote in its body takes no
+number, so the numbers shown do not tell what it holds. In Obsidian and
+on GitHub it is a plain callout.

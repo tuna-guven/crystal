@@ -2420,6 +2420,22 @@ mod tests {
         }
     }
 
+    /// A folded callout first in a `[!secret]`'s body (MD22): the two
+    /// folds start on the same line, and the secret's, the longer, wins;
+    /// no line of the body after the callout is drawn.
+    #[test]
+    fn a_folded_callout_in_a_secret_hides_nothing_of_it() {
+        let text = "> [!secret] PIN\n> > [!note]- inner\n> > yankee\n> zulu\n> xray\n\nafter";
+        let mut ed = Editor::new(text).unwrap();
+        ed.jump_to(text.len());
+        let live = drawn(&mut ed, &mut View::live(), 60, 12);
+        let shown = rows(&live).concat();
+        for word in ["inner", "yankee", "zulu", "xray"] {
+            assert!(!shown.contains(word), "{word}: {:#?}", rows(&live));
+        }
+        assert!(shown.contains("after") && shown.contains("PIN"));
+    }
+
     /// `[!secret]` in live mode (MD11): its body one fixed line in the
     /// viewer's row and column, the cursor away; no grapheme of the body
     /// on the screen, nor a link address in the grid, whatever the body

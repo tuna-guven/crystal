@@ -34,10 +34,20 @@ pub fn marks(text: &str) -> Vec<Mark> {
         return Vec::new();
     }
     let mut found = Vec::new();
-    // Open marks waiting for their close, each with its element depth.
+    // Open marks waiting for their close, each with its element depth;
+    // the depths never fall from the first to the last, so an element's
+    // end drops its own from the end (MD22: no rescan, no quadratic
+    // time on a long line).
     let mut open: Vec<(usize, usize)> = Vec::new();
-    // The inline elements open, each whether its text is no markup.
+    // The inline elements open, each whether its text is no markup, and
+    // how many are.
     let mut inline: Vec<bool> = Vec::new();
+    let mut literal = 0usize;
+    let close = |open: &mut Vec<(usize, usize)>, depth: usize| {
+        while open.last().is_some_and(|&(_, d)| d > depth) {
+            open.pop();
+        }
+    };
     // Inside a code block or the frontmatter.
     let mut code = false;
     // An inline footnote, `^[…]`, is an element too: its `[` and `]`.
@@ -58,28 +68,30 @@ pub fn marks(text: &str) -> Vec<Mark> {
         match &event {
             Event::Text(_) if at(&range, |f| f.open) => inline.push(false),
             Event::Text(_) if at(&range, |f| f.close) => {
-                inline.pop();
-                open.retain(|&(_, depth)| depth <= inline.len());
+                literal -= usize::from(inline.pop() == Some(true));
+                close(&mut open, inline.len());
             }
             Event::Start(tag) => match inline_tag(tag) {
-                Some(literal) => inline.push(literal),
+                Some(no_markup) => {
+                    literal += usize::from(no_markup);
+                    inline.push(no_markup);
+                }
                 None => {
                     open.clear();
                     inline.clear();
+                    literal = 0;
                     code = matches!(tag, Tag::CodeBlock(_) | Tag::MetadataBlock(_));
                 }
             },
             Event::End(_) if !inline.is_empty() => {
-                inline.pop();
-                open.retain(|&(_, depth)| depth <= inline.len());
+                literal -= usize::from(inline.pop() == Some(true));
+                close(&mut open, inline.len());
             }
             Event::End(_) | Event::SoftBreak | Event::HardBreak => {
                 open.clear();
                 code = false;
             }
-            Event::Text(t)
-                if !code && !inline.contains(&true) && text.get(range.clone()) == Some(&**t) =>
-            {
+            Event::Text(t) if !code && literal == 0 && text.get(range.clone()) == Some(&**t) => {
                 runs(text, range, inline.len(), &bare, &mut open, &mut found);
             }
             _ => {}
@@ -135,7 +147,8 @@ fn runs(
             .rev()
             .take_while(|&&b| b == b'\\')
             .count();
-        let linked = bare.iter().any(|b| b.contains(&start));
+        let i = bare.partition_point(|b| b.end <= start);
+        let linked = bare.get(i).is_some_and(|b| b.start <= start);
         if at - start != 2 || !alone || slashes % 2 == 1 || linked {
             continue;
         }

@@ -16,7 +16,7 @@ use std::ops::Range;
 
 use pulldown_cmark::{Event, Tag, TagEnd};
 
-use super::callout::secret_bodies;
+use super::callout::{in_spans, secret_spans};
 use super::events;
 
 /// The comments in `text`, a Markdown note, in order: each from its
@@ -65,8 +65,9 @@ pub fn comments(text: &str) -> Vec<Range<usize>> {
     }
     // Read only when a note has comments: finding secrets parses again.
     if !delimiters.is_empty() {
-        let secrets = secret_bodies(text);
-        delimiters.retain(|at| !secrets.iter().any(|s| s.contains(at)));
+        // Each delimiter one search (MD22: no scan of every secret).
+        let secrets = secret_spans(text);
+        delimiters.retain(|&at| !in_spans(&secrets, at));
     }
     delimiters
         .chunks(2)

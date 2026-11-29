@@ -233,7 +233,11 @@ pub fn parse(text: &str, indent_sections: bool) -> Parsed {
             front = !matches!(event, Event::End(TagEnd::MetadataBlock(_)));
             continue;
         }
-        if let (Event::Start(Tag::MetadataBlock(_)), Some(f)) = (&event, frontmatter(text)) {
+        // Read only at its event: `frontmatter` reads the first line,
+        // which may be the whole note (MD22: once, not once per event).
+        if let Event::Start(Tag::MetadataBlock(_)) = &event
+            && let Some(f) = frontmatter(text)
+        {
             properties(text, &f, &mut out, &mut lines, &mut links);
             fenced.push(out.fences(&f));
             front = true;
@@ -523,6 +527,18 @@ pub fn parse(text: &str, indent_sections: bool) -> Parsed {
                 } else {
                     1
                 };
+                // Delimited by its `$`s as written, as the parser gives it;
+                // else drawn as written (MD22: never a mark hidden that is
+                // not one).
+                let delimited = text.get(range.clone()).is_some_and(|w| {
+                    w.len() >= 2 * marks
+                        && w.as_bytes()[..marks].iter().all(|&b| b == b'$')
+                        && w.as_bytes()[w.len() - marks..].iter().all(|&b| b == b'$')
+                });
+                if !delimited {
+                    out.push(range, Show::Text, code(frame.style));
+                    continue;
+                }
                 let (open, close) = (range.start + marks, range.end - marks);
                 out.hide(range.start..open);
                 // Common TeX as Unicode (MD20), as the viewer draws it.

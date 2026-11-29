@@ -2544,6 +2544,20 @@ b
         assert_eq!(style(0).bg, HIGHLIGHT_BG);
         assert_eq!(style(3), PLAIN, "the highlight ended");
         assert_eq!(style(10), PLAIN, "the footnote's dim ended");
+        // An inline footnote from a secret's title into its body: none,
+        // the title as if the body held no `]`, the text after it plain.
+        let crossing = md("> [!secret] t ^[a\n> b] c\n\nafter", 60);
+        assert_eq!(crossing, md("> [!secret] t ^[a\n> b c\n\nafter", 60));
+        let page = render(
+            "> [!secret] t ^[a\n> b] c\n\nafter",
+            Kind::Markdown,
+            60,
+            true,
+        );
+        let mut grid = Grid::new(60, 4);
+        let area = grid.area();
+        page.draw(&mut grid, area, 0);
+        assert_eq!(grid.cell(0, 3).unwrap().style(), PLAIN, "after");
         // A `%%` in a secret's body changes nothing shown.
         let with = md("> [!secret] t %%\n> a %% b\n\nafter %%\n\nend", 60);
         assert_eq!(with, md("> [!secret] t %%\n> a b\n\nafter %%\n\nend", 60));
@@ -3045,6 +3059,39 @@ b
         assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
         let shown = md(&quotes, 40);
         assert!(shown.iter().all(|l| l.chars().count() <= 40));
+    }
+
+    // Hostile shapes for the Markdown extensions (MD22) take time linear
+    // in their size, in the viewer and live mode: before the review each
+    // took minutes (a bare link's scans, open highlight marks, comment
+    // delimiters against secrets, a callout's line per nested quote, the
+    // frontmatter's first line per event).
+    #[test]
+    fn hostile_shapes_take_linear_time() {
+        let n = 20_000;
+        let started = std::time::Instant::now();
+        for text in [
+            "_www.a".repeat(n),
+            format!("{}ä", "(www.a.a".repeat(n)),
+            format!("www.a.org/{}", ")".repeat(n)),
+            "==a *b* ".repeat(n),
+            format!(
+                "{} {}",
+                "==a== ".repeat(n / 2),
+                "https://a.org ".repeat(n / 2)
+            ),
+            format!(
+                "{}{}",
+                "> [!secret]\n> x\n\n".repeat(n / 8),
+                "%% ".repeat(n)
+            ),
+            format!("{}[!note] t", "> ".repeat(n)),
+        ] {
+            let page = render(&text, Kind::Markdown, 80, true);
+            assert!(page.line_count() >= 1);
+            let _ = crate::editor::live::parse(&text, true);
+        }
+        assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
     }
 
     // A large note renders in reasonable time and memory: one megabyte of
