@@ -461,6 +461,30 @@ impl Editor {
         EditorAction::Stay
     }
 
+    /// Toggles the task box whose inner byte is at `at` (`md::task_box`,
+    /// MD21): `[ ]` to `[x]`, `[x]` or `[X]` to `[ ]`, that one byte, as
+    /// an undo step of its own; the cursor and the selection stay. False
+    /// if no task's box is there.
+    pub fn toggle_task(&mut self, at: usize) -> bool {
+        if !self.markdown || crate::md::task_box(self.text(), at) != Some(at) {
+            return false;
+        }
+        let mark = if self.text().as_bytes()[at] == b' ' {
+            "x"
+        } else {
+            " "
+        };
+        self.buffer.commit();
+        if self.buffer.replace(at..at + 1, mark).is_err() {
+            return false;
+        }
+        self.buffer.commit();
+        self.dirty = true;
+        self.notice = None;
+        self.quit_armed = false;
+        true
+    }
+
     /// Replaces the selection, or inserts at the cursor, and leaves the
     /// cursor after the new text; true if the text went in. A refusal
     /// leaves everything as it was.
@@ -559,6 +583,30 @@ mod tests {
 
     pub(super) fn selected(ed: &Editor) -> &str {
         ed.selection().map_or("", |r| &ed.text()[r])
+    }
+
+    /// A task's box (MD21): toggled, that one byte, as an undo step of
+    /// its own, the cursor where it was; nothing elsewhere or in a plain
+    /// text note.
+    #[test]
+    fn task_boxes_toggle_and_undo() {
+        let mut clip = Clipboard::default();
+        let mut ed = Editor::new("- [ ] a\n- [X] b").unwrap();
+        ed.jump_to(7);
+        assert!(ed.toggle_task(3));
+        assert_eq!(
+            (ed.text(), ed.cursor(), ed.is_dirty()),
+            ("- [x] a\n- [X] b", 7, true)
+        );
+        assert!(ed.toggle_task(11));
+        assert_eq!(ed.text(), "- [x] a\n- [ ] b");
+        assert!(!ed.toggle_task(2) && !ed.toggle_task(0));
+        ed.key(Key::Ctrl('z'), &mut clip);
+        assert_eq!(ed.text(), "- [x] a\n- [X] b");
+        ed.key(Key::Ctrl('z'), &mut clip);
+        assert_eq!(ed.text(), "- [ ] a\n- [X] b");
+        ed.set_note(None, false);
+        assert!(!ed.toggle_task(3));
     }
 
     #[test]

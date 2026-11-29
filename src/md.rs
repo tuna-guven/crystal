@@ -126,6 +126,32 @@ pub fn math_fence(text: &str, at: usize) -> bool {
     line.trim_start_matches(['>', ' ', '\t']) == "$$"
 }
 
+/// The box of the task a press at `at` lands on (MD21): the byte between
+/// the brackets of a `[ ]`, `[x]` or `[X]` the parser reads as a task, not
+/// one wholly in a comment (drawn as text there).
+pub fn task_box(text: &str, at: usize) -> Option<usize> {
+    // A press off anything like a box parses nothing.
+    let boxed = |s: usize| {
+        matches!(
+            text.as_bytes().get(s..s + 3),
+            Some([b'[', b' ' | b'x' | b'X', b']'])
+        )
+    };
+    if !(at.saturating_sub(2)..=at).any(boxed) {
+        return None;
+    }
+    let found = events(text).find_map(|(event, range)| match event {
+        Event::TaskListMarker(_) if range.contains(&at) => Some(range),
+        _ => None,
+    })?;
+    let written = matches!(
+        text.as_bytes().get(found.clone()),
+        Some([b'[', b' ' | b'x' | b'X', b']'])
+    );
+    let commented = comment::hidden(&comment::comments(text), text, &found);
+    (written && !commented).then_some(found.start + 1)
+}
+
 /// Appends `text` to `buffer`; if it would not fit, moves to a larger
 /// buffer first so the old one is wiped, never reallocated in place.
 pub fn push_wiped(buffer: &mut Zeroizing<String>, text: &str) {
@@ -141,6 +167,22 @@ pub fn push_wiped(buffer: &mut Zeroizing<String>, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A task's box (MD21): only three bytes the parser reads as a task,
+    /// not in code or a comment, not a `[ ]` outside a list item.
+    #[test]
+    fn task_boxes() {
+        let text = "- [ ] a\n- [x] b\n  * [X] c\n\n[ ] d\n\n`- [ ]`\n\n%%\n- [ ] e\n%%\n";
+        let at = |s: &str| text.find(s).unwrap();
+        for i in 2..5 {
+            assert_eq!(task_box(text, i), Some(3), "{i}");
+        }
+        assert_eq!(task_box(text, at("[x]") + 1), Some(at("[x]") + 1));
+        assert_eq!(task_box(text, at("[X]")), Some(at("[X]") + 1));
+        for i in [0, 1, 5, at("[ ] d") + 1, at("`- [ ]`") + 4, at("[ ] e") + 1] {
+            assert_eq!(task_box(text, i), None, "{i}");
+        }
+    }
 
     /// Frontmatter only on the note's first line, as in Obsidian, closed
     /// by a `---` line; never further down, where `---` is a rule.

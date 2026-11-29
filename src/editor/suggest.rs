@@ -100,6 +100,11 @@ impl Editor {
         self.markdown = markdown;
     }
 
+    /// Whether the note is Markdown (`set_note`).
+    pub fn is_markdown(&self) -> bool {
+        self.markdown
+    }
+
     /// `key` with link suggestions over `notes` (see the module comment).
     /// A key the list takes ends a typing run, clears the notice and
     /// disarms Ctrl+Q, like any key that is not typing.

@@ -545,6 +545,10 @@ fn run_loop(
                                         e.editor.jump_to(cursor);
                                         continue;
                                     }
+                                    Click::Task { at } => {
+                                        e.editor.toggle_task(at);
+                                        continue;
+                                    }
                                     Click::Link { target, web } => {
                                         if let Some(next) =
                                             follow(session.notes(), e, target, web, shell)

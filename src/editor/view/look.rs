@@ -579,6 +579,11 @@ impl Look {
         self.skips.get(i).filter(|r| r.start <= at)
     }
 
+    /// Whether `at` is in a `[!secret]` body this look hides (MD11).
+    pub fn covers(&self, at: usize) -> bool {
+        self.secrets.iter().any(|s| s.body.contains(&at))
+    }
+
     /// The link drawn at `at`, if any.
     pub fn link(&self, at: usize) -> Option<&Link> {
         let i = self.links.partition_point(|link| link.range.end <= at);

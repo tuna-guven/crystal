@@ -141,6 +141,9 @@ pub enum Click {
     /// A press on a footnote's number (MD7): the cursor goes to its
     /// definition's text, or back to its first reference.
     Jump { cursor: usize },
+    /// A press on a task's box (MD21): the byte between its brackets,
+    /// for the editor to toggle.
+    Task { at: usize },
     /// The editor's: the cursor, a selection, the wheel.
     Editor,
 }
@@ -226,6 +229,17 @@ impl View {
             self.wheel(editor.text(), event == MouseEvent::WheelDown);
             self.free = Some((editor.cursor(), editor.selection()));
             return Click::Taken;
+        }
+        // A press on a task's box drawn on screen (not under a secret's
+        // fixed line) toggles it, in both modes (MD21).
+        if event == MouseEvent::Press && editor.is_markdown() {
+            let text = editor.text();
+            let at = self.position_at(text, column, row, false);
+            let shown = at.filter(|&at| !self.live || !self.look.covers(at));
+            if let Some(at) = shown.and_then(|at| crate::md::task_box(text, at)) {
+                self.pressed = self.live;
+                return Click::Task { at };
+            }
         }
         if !self.live {
             return Click::Editor;
@@ -2562,6 +2576,40 @@ mod tests {
                 })
                 .collect();
             assert_eq!(rows(&live)[1..5], want, "{text:?}");
+        }
+    }
+
+    /// Task boxes (MD21): a press on one is the editor's to toggle, in
+    /// live and plain mode, its drag and release then the view's in live
+    /// mode; beside it, and on one under a hidden secret, the editor's.
+    #[test]
+    fn task_box_presses_toggle() {
+        let text = "- [ ] a\n\n> [!secret]\n> - [ ] pin\n\nend";
+        for live in [true, false] {
+            let mut ed = Editor::new(text).unwrap();
+            ed.jump_to(text.len());
+            let mut view = if live { View::live() } else { View::default() };
+            let grid = drawn(&mut ed, &mut view, 40, 8);
+            let (x, y) = find(&grid, "[ ] a").unwrap();
+            for dx in 0..3 {
+                let click = view.mouse(&ed, MouseEvent::Press, x + dx, y);
+                assert_eq!(click, Click::Task { at: 3 }, "live {live}, {dx}");
+            }
+            assert_eq!(
+                view.mouse(&ed, MouseEvent::Release, x, y),
+                if live { Click::Taken } else { Click::Editor }
+            );
+            assert_eq!(view.mouse(&ed, MouseEvent::Press, x + 4, y), Click::Editor);
+            view.mouse(&ed, MouseEvent::Release, x + 4, y);
+            if live {
+                // Under the secret's fixed line: the box is not drawn.
+                let (_, y) = find(&grid, "••••").unwrap();
+                for x in 0..40 {
+                    let click = view.mouse(&ed, MouseEvent::Press, x, y);
+                    assert!(!matches!(click, Click::Task { .. }), "{x}");
+                    view.mouse(&ed, MouseEvent::Release, x, y);
+                }
+            }
         }
     }
 
