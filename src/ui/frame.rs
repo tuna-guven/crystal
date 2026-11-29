@@ -191,8 +191,11 @@ fn write_style<W: Write>(out: &mut FrameWriter<W>, style: Style) -> io::Result<(
 /// dark in light themes), the foreground 255 dark gray 235, the selection 60
 /// lavender 189, the quote bar's comment 61 olive 101, the heading
 /// marker's orange 215 dark orange 130, the highlight's olive 58 light
-/// orange 222. The terminal's own colors already
-/// follow its theme.
+/// orange 222. A callout's tint (`md::callout`, CB2) becomes a pale shade
+/// of its color, none the selection's, code's or a highlight's: blue 17
+/// light blue 153, cyan 23 195, green 22 194, yellow 94 229, orange 130
+/// 223, red 52 224, purple 53 225, gray 237 254. The terminal's own
+/// colors already follow its theme.
 fn for_light(color: Color) -> Color {
     match color {
         Color::Indexed(236) => Color::Indexed(230),
@@ -201,6 +204,14 @@ fn for_light(color: Color) -> Color {
         Color::Indexed(61) => Color::Indexed(101),
         Color::Indexed(215) => Color::Indexed(130),
         Color::Indexed(58) => Color::Indexed(222),
+        Color::Indexed(17) => Color::Indexed(153),
+        Color::Indexed(23) => Color::Indexed(195),
+        Color::Indexed(22) => Color::Indexed(194),
+        Color::Indexed(94) => Color::Indexed(229),
+        Color::Indexed(130) => Color::Indexed(223),
+        Color::Indexed(52) => Color::Indexed(224),
+        Color::Indexed(53) => Color::Indexed(225),
+        Color::Indexed(237) => Color::Indexed(254),
         other => other,
     }
 }
@@ -566,5 +577,24 @@ mod tests {
             "\x1b[0m\x1b[1;1H\x1b[0;33;48;5;230mc\x1b[0;31mr\x1b[0;38;5;101mq\x1b[0m"
         );
         assert_eq!(next.cell(0, 0).unwrap().style(), code);
+    }
+
+    /// Every callout tint (CB2) turns pale in light themes, each its own
+    /// shade, none the light code box's, selection's or highlight's, so
+    /// those still stand out inside a callout.
+    #[test]
+    fn callout_tints_turn_pale() {
+        let taken = [236, 60, 58].map(|i| for_light(Color::Indexed(i)));
+        let mut pale: Vec<Color> = Vec::new();
+        for (name, _, _) in crate::md::callout::TYPES {
+            let tint = crate::md::callout::look(name).tint();
+            let light = for_light(tint);
+            assert_ne!(light, tint, "{name}");
+            assert!(!taken.contains(&light), "{name}");
+            if !pale.contains(&light) {
+                pale.push(light);
+            }
+        }
+        assert_eq!(pale.len(), 8, "{pale:?}");
     }
 }
