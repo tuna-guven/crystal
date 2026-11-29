@@ -32,6 +32,32 @@ scrolls; after `[[` it suggests notes to link, filtered as you type.
 `edit --live` (an experiment) shows the Markdown styled on every line
 but the cursor's, as in Obsidian's live preview.
 
+## Steps LK0 to LK9 (Obsidian parity: Markdown links to notes, aliases, nested tags)
+
+Asked by the user (2026-11-29), after comparing Obsidian's Markdown with
+Crystal's: the three gaps that decide whether links, backlinks and tags
+work the same in Crystal as in a vault Obsidian wrote. The rule of
+decision 0080 holds: only what Obsidian already does, no syntax of
+Crystal's own. Link targets name notes in the vault, never files: a path
+in a link is looked up among the notes' names, nothing is opened, so
+`../` cannot leave the vault (there is nothing outside it to reach).
+Points marked *check* are confirmed against Obsidian's help in their
+step before code is written. About 650 lines and 400 of tests; LK5 (`mv`)
+is the largest and the most delicate.
+
+| Step | What | Check |
+| --- | --- | --- |
+| LK0 | Decision 0082 written first, as the target: Markdown links to notes count as `[[links]]` do (followed, indexed, listed by `links`, rewritten by `mv`); aliases are offered by the `[[` suggestions and written `[[Title\|alias]]`, as in Obsidian, and are no link targets of their own (a bare `[[alias]]` stays broken there too); a nested tag counts for each tag above it. Docs only | `mdbook build` |
+| LK1 | `md::notelink`: which links are note links. An inline or reference link whose destination has no scheme (`x:`), does not start with `//` and is not empty: `[t](plan.md)`, `[t](work/plan.md#Heading)`, `[t](<my plan.md>)`, `[t](#Heading)` in the same note (*check*), `[t](plan)` without `.md` (*check*). The destination percent-decoded (`%20` and every `%XX`) into zeroizing memory; one that does not decode to UTF-8 is no note link. Split at the first `#` into path and fragment, `#^id` a block, as `split_target` does. Pure, no index yet. About 120 lines | Table tests from Obsidian's examples; a property test that decoding never panics and every `%XX` round-trips |
+| LK2 | Resolving and indexing: a path is resolved as Obsidian resolves it (*check* the order): relative to the linking note's folder (`./` and `../` normalized; past the vault's top it is broken), then from the vault's top, then, with no `/`, as a bare title like `[[plan]]`, `.md` optional. The index records each note link with its form (`[[…]]` or Markdown), so backlinks, `links` (broken ones printed as written) and `b` in the viewer count both. Tags are untouched. About 110 lines | Resolution tests (relative, absolute, bare, `..` past the top, ambiguous); `index_and_screen_agree` extended to Markdown links |
+| LK3 | Viewer: a note link drawn as its text in the link style, its address hidden like a web link's; a page link, so n/N, Enter, a click and Backspace work as for `[[links]]`, to its note, heading or block. A link that resolves to no note stays as today (its address dimmed after it). Never an OSC 8 target: Crystal follows it, the terminal never sees it. About 60 lines | Golden tests; pager follow tests |
+| LK4 | Live mode, clicks too, as the viewer; the cursor in it shows it as written. About 50 lines | `live_rows_are_the_viewers`; click tests |
+| LK5 | `mv` rewrites Markdown links as it rewrites `[[links]]` (same rule: every link that would lead elsewhere, nowhere or become ambiguous after the move): the new path percent-encoded where Obsidian encodes (spaces as `%20`, *check* the rest), `.md` kept if it was written, the fragment and the `<…>` form kept; a bare title stays bare when unambiguous, else the vault path. Moving a note also rewrites its own relative links whose target its new folder would change (Obsidian does, *check*). The link's text is never touched. About 150 lines | `mv` tests for each form; a property test: after a move, every link resolves to the note it did before, or was already broken |
+| LK6 | Aliases: the `aliases` property (and `alias`, Obsidian's older key, *check*), one value or a list, any case, read by `md::props` into the index. The `[[` suggestions list a note under each alias too (the alias, the note's name dimmed after it), filtered as titles are; choosing one writes `[[Title\|alias]]` (the full name when the title is shared). Aliases resolve nothing and are not searched by `find`, as in Obsidian. About 100 lines | Suggestion tests; a link chosen by alias resolves |
+| LK7 | Nested tags (Obsidian): `#a/b/c` (and a frontmatter `a/b/c`) counts for `#a/b` and `#a` too, any case, each shown as first written. `tags` lists them as a tree, a child indented under its parent, a parent's count the notes with it or a tag below it, as Obsidian's tag pane counts; `ls #a` lists the notes tagged `#a` or below. About 60 lines | Tag tests; `tags` output |
+| LK8 | The guide (`view`, `edit --live`, `mv`, `links`, `ls #TAG`, `tags`, the `[[` suggestions); decision 0080 brought up to date. Docs only | `mdbook build` |
+| LK9 | Security review of LK1 to LK7: percent-decoding and path normalization on hostile text (no panic, linear time, a decoded control character only ever looked up, never drawn or printed but sanitized), no note link reaching an OSC 8 sequence, `mv` rewriting only link destinations; status. Docs and fixes only | Every check in CLAUDE.md |
+
 ## Steps MD0 to MD22 (GitHub and Obsidian Markdown, then beyond)
 
 Asked by the user (2026-11-23): notes compatible with GitHub Flavored
