@@ -468,9 +468,13 @@ fn tags(notes: &Notes, shell: &mut Shell) {
     if tags.is_empty() {
         shell.print("No tags yet.", QUIET);
     }
+    // A nested tag indented under its parent, as a tree (LK7); the count
+    // is the notes with it or a tag below it.
     for tag in tags {
         let count = tag.notes.len().to_string();
-        say(shell, &["#", &tag.shown, "  ", &count], NAME_STYLE);
+        let depth = tag.shown.matches('/').count().min(8);
+        let indent = &"                "[..depth * 2];
+        say(shell, &[indent, "#", &tag.shown, "  ", &count], NAME_STYLE);
     }
 }
 
@@ -724,7 +728,13 @@ mod tests {
         assert_eq!(output(&sample(), "ls #nope"), ["No note has that tag."]);
         assert_eq!(
             output(&sample(), "tags"),
-            ["#crystal  1", "#Home  1", "#idea/sub  1", "#Work  2"]
+            [
+                "#crystal  1",
+                "#Home  1",
+                "#idea  1",
+                "  #idea/sub  1",
+                "#Work  2"
+            ]
         );
     }
 

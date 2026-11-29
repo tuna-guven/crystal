@@ -26,6 +26,10 @@ use crate::model::Note;
 use crate::model::name::{NameKey, unique_key};
 use crate::vault::codec::VaultContents;
 
+/// How many tags above a nested one it counts for (LK7): `#a/b/…/i/j`
+/// counts for its first eight parents.
+const MAX_TAG_PARENTS: usize = 8;
+
 /// One tag: as first written, and the notes that have it.
 pub struct TagEntry {
     pub shown: Zeroizing<String>,
@@ -208,16 +212,33 @@ impl Notes {
                     after,
                 });
             }
+            // A nested tag counts for each tag above it too (LK7):
+            // `#a/b/c` for `#a/b` and `#a`, as Obsidian's search finds
+            // `#a/b/c` by `tag:a`; each shown as first written. At most
+            // `MAX_TAG_PARENTS` of them, so a tag of a million `/`s is no
+            // million copies of itself (MD22's rule: linear in the note).
             for tag in tags {
-                let entry = notes
-                    .tags
-                    .entry(unique_key("", &tag))
-                    .or_insert_with(|| TagEntry {
-                        shown: tag,
-                        notes: Vec::new(),
-                    });
-                if entry.notes.last() != Some(&index) {
-                    entry.notes.push(index);
+                let ends = tag
+                    .match_indices('/')
+                    .map(|(i, _)| i)
+                    .take(MAX_TAG_PARENTS)
+                    .chain([tag.len()]);
+                for end in ends {
+                    let name = &tag[..end];
+                    if name.is_empty() {
+                        continue;
+                    }
+                    let entry =
+                        notes
+                            .tags
+                            .entry(unique_key("", name))
+                            .or_insert_with(|| TagEntry {
+                                shown: Zeroizing::new(name.to_owned()),
+                                notes: Vec::new(),
+                            });
+                    if entry.notes.last() != Some(&index) {
+                        entry.notes.push(index);
+                    }
                 }
             }
             notes.links.push(links);
@@ -414,10 +435,30 @@ impl Notes {
         }
     }
 
-    /// Every tag, sorted case-insensitively.
+    /// Every tag, sorted case-insensitively part by part, so a nested
+    /// tag follows its parent (`a`, `a/b`, `a-x`; LK7).
     pub fn tags(&self) -> Vec<&TagEntry> {
         let mut tags: Vec<&TagEntry> = self.tags.values().collect();
-        tags.sort_by(|a, b| cmp_ci(&a.shown, &b.shown));
+        // Each part ignoring case only, compared in place (no copy of
+        // the tag); the case breaks a tie last.
+        tags.sort_by(|a, b| {
+            let mut x = a.shown.split('/');
+            let mut y = b.shown.split('/');
+            loop {
+                let order = match (x.next(), y.next()) {
+                    (Some(p), Some(q)) => p
+                        .chars()
+                        .flat_map(char::to_lowercase)
+                        .cmp(q.chars().flat_map(char::to_lowercase)),
+                    (None, Some(_)) => std::cmp::Ordering::Less,
+                    (Some(_), None) => std::cmp::Ordering::Greater,
+                    (None, None) => return cmp_ci(&a.shown, &b.shown),
+                };
+                if order != std::cmp::Ordering::Equal {
+                    return order;
+                }
+            }
+        });
         tags
     }
 
@@ -1115,11 +1156,45 @@ pub(crate) mod tests {
         assert_eq!(more.find("x"), Found::Ambiguous(vec![0, 1]));
     }
 
+    /// Nested tags (LK7): each counts for the tags above it, which take
+    /// the case first written; a parent's notes are its own and its
+    /// children's, once each; sorted part by part, a child after its
+    /// parent and before a sibling such as `a-x`.
+    #[test]
+    fn nested_tags_count_for_their_parents() {
+        let n = notes(vec![
+            note(1, "", "a", "#Proj/web/ui #proj/web"),
+            note(2, "", "b", "#proj-x #PROJ/api"),
+            note(3, "", "c", "---\ntags: [proj/web/ui]\n---\n"),
+        ]);
+        let tags: Vec<(&str, &[usize])> = n
+            .tags()
+            .iter()
+            .map(|t| (t.shown.as_str(), t.notes.as_slice()))
+            .collect();
+        assert_eq!(
+            tags,
+            [
+                ("Proj", &[0, 1, 2][..]),
+                ("PROJ/api", &[1][..]),
+                ("Proj/web", &[0, 2][..]),
+                ("Proj/web/ui", &[0, 2][..]),
+                ("proj-x", &[1][..]),
+            ]
+        );
+        assert_eq!(n.tagged("#proj"), [0, 1, 2]);
+        assert_eq!(n.tagged("proj/WEB"), [0, 2]);
+        // A deep tag: eight parents and itself.
+        let deep = format!("#{}", ["x"; 2000].join("/"));
+        let n = notes(vec![note(1, "", "d", &deep)]);
+        assert_eq!(n.tags().len(), MAX_TAG_PARENTS + 1);
+    }
+
     #[test]
     fn tags_from_markdown_text_only() {
         let n = sample();
         let tags: Vec<&str> = n.tags().iter().map(|t| t.shown.as_str()).collect();
-        assert_eq!(tags, ["crystal", "Home", "idea/sub", "Work"]);
+        assert_eq!(tags, ["crystal", "Home", "idea", "idea/sub", "Work"]);
         assert_eq!(n.tagged("#work"), [0, 1]);
         assert_eq!(n.tagged("WORK"), [0, 1]);
         assert!(n.tagged("plain").is_empty(), "plain text has no tags");
@@ -1366,7 +1441,7 @@ pub(crate) mod tests {
         let body = "---\ntags: [work, \"#idea/sub\", 12]\n# not: #tag\nup: \"[[plan#Goals|P]]\"\nrel:\n  - \"[[plan]]\"\n  - see [[plan]]\n---\nText #body [[plan]]\n";
         let n = notes(vec![note(1, "", "a", body), note(2, "", "plan", "")]);
         let tags: Vec<&str> = n.tags().iter().map(|t| t.shown.as_str()).collect();
-        assert_eq!(tags, ["body", "idea/sub", "work"]);
+        assert_eq!(tags, ["body", "idea", "idea/sub", "work"]);
         let links: Vec<&str> = n.links(0).iter().map(|l| l.target.as_str()).collect();
         assert_eq!(links, ["plan#Goals", "plan", "plan"]);
         let page = crate::md::render::render(body, Kind::Markdown, 60, true);
