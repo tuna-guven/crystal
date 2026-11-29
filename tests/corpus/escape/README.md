@@ -9,7 +9,7 @@ Each `NAME.md` places one terminal attack in every Markdown context
 list, quote, table, tag line); `frontmatter.md` puts them in every
 part of a note's properties (key, value, list, unread line), and
 `footnotes.md` in footnote labels, definitions and inline footnotes,
-`callouts.md` in callout types, titles and bodies, `highlight.md` inside `==highlights==` in each context, `comments.md` inside and around `%%comments%%`, `bare-links.md` in and after bare `https://` and `www.` links. `md::render::tests::escape_corpus` renders
+`callouts.md` in callout types, titles and bodies, `highlight.md` inside `==highlights==` in each context, `comments.md` inside and around `%%comments%%`, `bare-links.md` in and after bare `https://` and `www.` links, `math.md` in inline and display math. `md::render::tests::escape_corpus` renders
 each at 60 columns, as Markdown and as plain text, and checks:
 
 1. no cell of the screen holds a control or BiDi character;

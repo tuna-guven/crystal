@@ -19,7 +19,8 @@ pub const OPTIONS: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_FOOTNOTES)
     .union(Options::ENABLE_STRIKETHROUGH)
     .union(Options::ENABLE_TASKLISTS)
-    .union(Options::ENABLE_WIKILINKS);
+    .union(Options::ENABLE_WIKILINKS)
+    .union(Options::ENABLE_MATH);
 
 pub mod bare;
 pub mod blocks;
@@ -98,14 +99,29 @@ pub fn events(text: &str) -> impl Iterator<Item = (Event<'_>, Range<usize>)> {
 /// What an event inside a heading adds to the heading's text, one rule
 /// for the index, the viewer and live mode's jumps, so a `[[#heading]]`
 /// the index suggests is one the viewer finds (decision 0080): text,
-/// inline code and HTML as parsed, a line break as one space. What else
+/// inline code, math's TeX (MD19) and HTML as parsed, a line break as one
+/// space. What else
 /// the viewer draws (a link's address, a task box) is no part of it.
 pub fn heading_text<'e>(event: &'e Event<'_>) -> Option<&'e str> {
     match event {
-        Event::Text(t) | Event::Code(t) | Event::InlineHtml(t) => Some(t),
+        Event::Text(t)
+        | Event::Code(t)
+        | Event::InlineMath(t)
+        | Event::DisplayMath(t)
+        | Event::InlineHtml(t) => Some(t),
         Event::SoftBreak | Event::HardBreak => Some(" "),
         _ => None,
     }
+}
+
+/// Whether the `$$` at `at` in `text` stands alone on its line, but for
+/// blanks and quote markers (MD19): a fence of display math, whose line
+/// the viewer gives no row and live mode hides until edited.
+pub fn math_fence(text: &str, at: usize) -> bool {
+    let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
+    let line = text[start..end].trim_end_matches(['\r', ' ', '\t']);
+    line.trim_start_matches(['>', ' ', '\t']) == "$$"
 }
 
 /// Appends `text` to `buffer`; if it would not fit, moves to a larger

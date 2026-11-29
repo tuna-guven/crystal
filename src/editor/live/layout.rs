@@ -299,6 +299,10 @@ impl<'a> Builder<'a> {
                 self.content(range);
                 self.ended = true;
             }
+            // Inline code and math may run over lines, even in a list
+            // item with no paragraph: their later lines' leading blanks
+            // are markup, as the parser strips them (MD19).
+            Event::Code(_) | Event::InlineMath(_) | Event::DisplayMath(_) => self.paragraph(range),
             _ => self.content(range),
         }
     }
@@ -491,7 +495,8 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// A paragraph over `range`: as `content`, but a later line's leading
+    /// A paragraph (or inline code or math) over `range`: as `content`,
+    /// but a later line's leading
     /// blanks (and `>`s in a quote) are markup, as the parser strips them
     /// and the viewer draws none (a footnote's `    more`, MD7).
     fn paragraph(&mut self, range: &Range<usize>) {

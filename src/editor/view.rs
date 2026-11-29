@@ -2534,6 +2534,37 @@ mod tests {
         assert_eq!(view.mouse(&ed, MouseEvent::Press, 5, 1), Click::Editor);
     }
 
+    /// Display math in live mode (MD19), in a quote, a list item with no
+    /// paragraph (its later lines' blanks are markup) and after text: the
+    /// viewer's rows, its gutter left of them.
+    #[test]
+    fn live_math_rows_are_the_viewers() {
+        for text in [
+            "> $$\n> q_1\n> $$\n\nend",
+            "- $$\n  q_1\n  $$\n\nend",
+            "a\n$$\nq\n$$ b",
+        ] {
+            let page = crate::md::render::render(text, crate::md::render::Kind::Markdown, 40, true);
+            let mut viewer = Grid::new(40, 6);
+            page.draw(&mut viewer, Rect::new(0, 0, 40, 6), 0);
+            let mut ed = Editor::new(text).unwrap();
+            ed.jump_to(text.len());
+            let live = drawn(&mut ed, &mut View::live(), 40 + GUTTER, 8);
+            let gutter = " ".repeat(usize::from(GUTTER));
+            let want: Vec<String> = rows(&viewer)[..4]
+                .iter()
+                .map(|r| {
+                    if r.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{gutter}{r}")
+                    }
+                })
+                .collect();
+            assert_eq!(rows(&live)[1..5], want, "{text:?}");
+        }
+    }
+
     /// Back from the viewer (Ctrl+E): the placed line on its row, in plain
     /// and live mode, the cursor left where it is, off screen or not.
     #[test]
@@ -3174,7 +3205,8 @@ mod tests {
                     Look delta `another` echo.\n\n## Subheading\n\n### Subsub\n\nThis is \
                     foxtrot [Monero](https://getmonero.org)\nI am golf testing:\n- \
                     [[hotel#^3y5wrv]]\n\n| Name | Qty |\n|:--|--:|\n| **india** | 3 |\n\
-                    | juliet | 120 |\n\nmike ==kilo *lima*== end www.oscar.org/x.\n\nA long line wraps between words as in the \
+                    | juliet | 120 |\n\nmike ==kilo *lima*== end www.oscar.org/x.\n\n\
+                    math $q_1 *r*$ then\n$$\nzeta_2\n$$\nphi\n\nA long line wraps between words as in the \
                     viewer: november oscar papa quebec romeo sierra tango uniform victor \
                     whiskey xray yankee zulu.";
         let words = [
@@ -3209,6 +3241,11 @@ mod tests {
             "lima",
             "end",
             "oscar",
+            // Math (MD19): its marks hidden, a `$$` line no row.
+            "q_1 *r*",
+            "then",
+            "zeta_2",
+            "phi",
             // A paragraph over two rows of 70 columns: no word cut.
             "november",
             "sierra",

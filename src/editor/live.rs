@@ -37,7 +37,7 @@ use crate::md::highlight::marks;
 use crate::md::link::clickable;
 use crate::md::props::{Part, link, rows, widest};
 use crate::md::render::{CODE, HIGHLIGHT_BG, LINK, QUOTE_BAR, eq_ci, heading_mark};
-use crate::md::{Frontmatter, events, frontmatter, heading_text};
+use crate::md::{Frontmatter, events, frontmatter, heading_text, math_fence};
 use crate::notes::Fragment;
 use crate::ui::grid::{Mods, Style, display_width};
 
@@ -218,6 +218,8 @@ pub fn parse(text: &str, indent_sections: bool) -> Parsed {
     let mut highlit: Vec<Style> = Vec::new();
     // Bare links (MD18).
     let bare = bare_links(text);
+    // Where a `$$` alone on its line is (MD19): its line has no row.
+    let mut math_fences: Vec<usize> = Vec::new();
     // A callout's title (MD10): its style, for the paragraph about to
     // start; then where its line ends and the paragraph's own style.
     let mut title_next: Option<(usize, Style)> = None;
@@ -506,6 +508,37 @@ pub fn parse(text: &str, indent_sections: bool) -> Parsed {
                 }
                 out.hide(end..range.end);
             }
+            // Math (MD19): its `$` or `$$` hidden as inline code's
+            // backticks, its TeX in the code style; a `$$` alone on its
+            // line is a fence, a line with no row until the cursor is in
+            // the math, as the viewer gives it none.
+            Event::InlineMath(_) | Event::DisplayMath(_) => {
+                out.gap(range.start, frame);
+                out.element(range.clone());
+                out.code(range.clone());
+                let marks = if matches!(event, Event::DisplayMath(_)) {
+                    2
+                } else {
+                    1
+                };
+                let (open, close) = (range.start + marks, range.end - marks);
+                out.hide(range.start..open);
+                if open < close {
+                    out.push(open..close, Show::Text, code(frame.style));
+                }
+                out.hide(close..range.end);
+                if marks == 2 {
+                    let fences: Vec<Range<usize>> = [range.start..open, close..range.end]
+                        .into_iter()
+                        .filter(|f| math_fence(text, f.start))
+                        .collect();
+                    if !fences.is_empty() {
+                        let line = text[..range.start].rfind('\n').map_or(0, |i| i + 1);
+                        math_fences.extend(fences.iter().map(|f| f.start));
+                        fenced.push((line..range.end, fences));
+                    }
+                }
+            }
             Event::Rule => {
                 out.gap(range.start, frame);
                 // The line break after it stays shown.
@@ -584,6 +617,12 @@ pub fn parse(text: &str, indent_sections: bool) -> Parsed {
         fenced.retain(|(block, _)| !inside(block));
     }
     let mut layout = lines.finish();
+    for at in math_fences {
+        let i = layout.lines.partition_point(|l| l.markup.start <= at);
+        if let Some(line) = i.checked_sub(1).and_then(|i| layout.lines.get_mut(i)) {
+            line.skip = true;
+        }
+    }
     if !comments.is_empty() {
         commented(&mut layout, text, &inside);
     }
@@ -970,6 +1009,19 @@ mod tests {
         let parsed = parse(text, true);
         assert!(parsed.elements.contains(&(2..11)));
         assert!(parsed.elements.contains(&(26..31)));
+    }
+
+    /// Math (MD19): its `$` and `$$` hidden, its TeX code, each an
+    /// element; a `$$` alone on its line a fence.
+    #[test]
+    fn math_hides_its_marks() {
+        let text = "a $x_1$ $$y$$\n\n$$\nz\n$$";
+        assert_eq!(shown(text), "a x_1 y\n\n\nz\n");
+        assert_eq!(style_of(text, "x_1"), CODE);
+        let parsed = parse(text, true);
+        assert!(parsed.elements.contains(&(2..7)) && parsed.code.contains(&(15..22)));
+        assert_eq!(parsed.fenced, [(15..22, vec![15..17, 20..22])]);
+        assert!(parsed.layout.lines[2].skip && !parsed.layout.lines[3].skip);
     }
 
     /// The style of the first shown run holding `part`.
