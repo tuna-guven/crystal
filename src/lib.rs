@@ -147,23 +147,27 @@ fn startup() -> Result<(), Box<dyn Error>> {
     let mut locked: Option<app::LockReason> = None;
     loop {
         let unlocked = match locked {
-            // At start, one try (decision 0023): a wrong passphrase exits.
-            // unlock takes the passphrase and wipes it as soon as
-            // identity.age is open, before vault.age is read.
-            None => {
-                let pass = terminal.read_passphrase(&signals, &welcome_screen())?;
-                unlock::unlock(&vault_dir, &args.name, pass, &state_dir)?
-            }
+            // At start, as on the lock screen, a wrong passphrase asks
+            // again (decision 0084); leaving the prompt ends Crystal with
+            // "cancelled" (or "the terminal closed"), as before.
+            None => ask_until_unlocked(
+                &mut terminal,
+                &signals,
+                &vault_dir,
+                &args.name,
+                &state_dir,
+                welcome_screen,
+            )??,
             Some(reason) => {
-                let again = unlock_again(
+                let again = ask_until_unlocked(
                     &mut terminal,
                     &signals,
                     &vault_dir,
                     &args.name,
                     &state_dir,
-                    reason_line(reason),
+                    |note| lock_screen(reason_line(reason), note),
                 )?;
-                let Some(unlocked) = again else {
+                let Ok(unlocked) = again else {
                     return Ok(());
                 };
                 unlocked
@@ -233,9 +237,14 @@ fn cow_screen(balloon: &[&str], lines: &[&str]) -> String {
     screen
 }
 
-/// The first unlock's screen: the welcome cow and the prompt.
-fn welcome_screen() -> String {
-    cow_screen(&WELCOME_BALLOON, &[PROMPT])
+/// The first unlock's screen: the welcome cow, after a wrong passphrase
+/// a note, and the prompt.
+fn welcome_screen(note: &str) -> String {
+    if note.is_empty() {
+        cow_screen(&WELCOME_BALLOON, &[PROMPT])
+    } else {
+        cow_screen(&WELCOME_BALLOON, &[note, PROMPT])
+    }
 }
 
 const LOCKED_BY_COMMAND: &str =
@@ -271,29 +280,35 @@ fn lock_screen(reason: &str, note: &str) -> String {
     cow_screen(&LOCKED_BALLOON, &[reason, note, PROMPT])
 }
 
-/// After a lock (decision 0048): asks on the lock screen until the
-/// passphrase opens the vault; a wrong one asks again (each try costs
-/// scrypt's second). `None` when the user leaves (Esc, Ctrl+C, an exit
-/// signal, a closed terminal): Crystal exits, with nothing left to wipe.
-/// Any other failure (the vault changed into something that does not
-/// open) ends Crystal with its error, as at start.
-fn unlock_again(
+/// At start and after a lock (decisions 0048, 0084): asks on `screen`
+/// (given a note, blank at first) until the passphrase opens the vault; a
+/// wrong one asks again with `WRONG_PASSPHRASE` (each try costs scrypt's
+/// seconds, which is the only limit that matters: a copy of identity.age
+/// can be guessed offline without Crystal). The inner `Err` when the user
+/// leaves: `Cancelled` (Esc, Ctrl+C, an exit signal) or `Closed`; at start
+/// it is Crystal's error, after a lock a quiet exit. Any other failure (a
+/// vault that is damaged, swapped or older) ends Crystal with its error:
+/// only a wrong passphrase is retried. unlock wipes each passphrase as
+/// soon as identity.age is open, or failed to open.
+fn ask_until_unlocked(
     terminal: &mut term::TerminalGuard,
     signals: &term::Signals,
     vault_dir: &vault::vault_dir::VaultDir,
     name: &vault::VaultName,
     state_dir: &vault::StateDir,
-    reason: &str,
-) -> Result<Option<unlock::Unlocked>, Box<dyn Error>> {
+    screen: impl Fn(&str) -> String,
+) -> Result<Result<unlock::Unlocked, term::PromptError>, Box<dyn Error>> {
     let mut note = "";
     loop {
-        let pass = match terminal.read_passphrase(signals, &lock_screen(reason, note)) {
+        let pass = match terminal.read_passphrase(signals, &screen(note)) {
             Ok(pass) => pass,
-            Err(term::PromptError::Cancelled | term::PromptError::Closed) => return Ok(None),
+            Err(left @ (term::PromptError::Cancelled | term::PromptError::Closed)) => {
+                return Ok(Err(left));
+            }
             Err(e) => return Err(e.into()),
         };
         match unlock::unlock(vault_dir, name, pass, state_dir) {
-            Ok(unlocked) => return Ok(Some(unlocked)),
+            Ok(unlocked) => return Ok(Ok(unlocked)),
             Err(unlock::UnlockError::Identity(crypto::CryptoError::WrongPassphrase)) => {
                 note = WRONG_PASSPHRASE;
             }
@@ -759,7 +774,7 @@ mod tests {
     // columns, the balloon closed at the top, the prompt last.
     #[test]
     fn welcome_screen() {
-        let screen = super::welcome_screen();
+        let screen = super::welcome_screen("");
         assert!(
             screen
                 .bytes()
@@ -769,13 +784,16 @@ mod tests {
         assert!(screen.split("\r\n").all(|line| line.len() <= 80));
         assert!(screen.contains("< Welcome to Crystal! >"));
         assert!(screen.ends_with("||\r\n\r\nPassphrase: "));
+        // After a wrong passphrase (decision 0084): the note, then the prompt.
+        let again = super::welcome_screen(WRONG_PASSPHRASE);
+        assert!(again.ends_with("||\r\n\r\nWrong passphrase; try again.\r\nPassphrase: "));
     }
 
     // Both cow screens start at the top left: the balloon on the first
     // row with no padding, each line below the cow unpadded too.
     #[test]
     fn cow_screens_are_at_the_top_left() {
-        let welcome = super::welcome_screen();
+        let welcome = super::welcome_screen("");
         let rows: Vec<&str> = welcome.split("\r\n").collect();
         assert_eq!(rows.len(), 10);
         assert_eq!(rows[0], WELCOME_BALLOON[0]);

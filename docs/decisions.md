@@ -184,13 +184,13 @@ checks the result, and writes the pin and the counter. If a step fails,
 exactly what this run created is removed and the error says so; a
 directory that existed before is never removed.
 
-## 0023 Unlock: one prompt, fail closed, pinned vault id {#0023}
+## 0023 Unlock: fail closed, pinned vault id {#0023}
 
 *2026-11-06.* `crystal unlock NAME` ([0058](#0058)) treats every input as untrusted. Before
 asking for anything it opens the vault directory ([0078](#0078)), reads
 `VERSION`, and refuses while a `vault.sync-conflict-*.age` copy sits
-beside `vault.age` (the user keeps one version, [0045](#0045)). After one
-passphrase prompt it opens `identity.age`, decrypts `vault.age`
+beside `vault.age` (the user keeps one version, [0045](#0045)). After the
+passphrase prompt ([0084](#0084)) it opens `identity.age`, decrypts `vault.age`
 (authenticated as a whole), requires its `vault_id` to equal the pin, so
 a vault swapped in under the name is refused, and checks and updates the
 generation counter ([0019](#0019)). The passphrase is wiped once the
@@ -1272,3 +1272,12 @@ spaces, hyphens, O as 0 and I or L as 1, and on a wrong passphrase also
 tries the input as typed, so older vaults with a chosen passphrase still
 open. This replaces the 20-character minimum
 (0028, deleted).
+
+## 0084 A wrong passphrase at start asks again {#0084}
+
+*2026-11-30.* `crystal unlock` asks again after a wrong passphrase, under
+the welcome cow with "Wrong passphrase; try again.", as the lock screen
+already did ([0048](#0048)); Esc or Ctrl+C ends it. No count or delay:
+each try costs scrypt's seconds, and a copy of `identity.age` is guessed
+offline without Crystal anyway. Every other failure still exits
+([0023](#0023)), and `passwd` keeps one try.

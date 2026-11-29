@@ -115,19 +115,44 @@ fn init_then_unlock() {
     unlock_ok(&home, "diary", &code(&home));
 }
 
-#[test]
-fn refuses_wrong_passphrase() {
-    let (home, _) = home_with_vault("wrong_pass");
-    let (ok, output) = dialog(
-        &format!("'{BIN}' unlock diary"),
-        &home,
-        &pass_step("not-the-passphrase"),
-    );
+/// The note under the welcome cow after a wrong passphrase at start.
+const TRY_AGAIN: &str = "Wrong passphrase; try again.";
+
+/// Unlocking `name` with `wrong` asks again (decision 0084); Esc there
+/// ends Crystal with "cancelled". Neither entry is shown.
+fn wrong_then_leave(home: &Path, name: &str, wrong: &str) {
+    let steps = [
+        (PROMPT, format!("{wrong}\r").into_bytes()),
+        (TRY_AGAIN, b"\x1b".to_vec()),
+    ];
+    let (ok, output) = dialog(&format!("'{BIN}' unlock {name}"), home, &steps);
     assert!(
-        !ok && output.contains("identity.age does not open with this passphrase"),
+        !ok && output.contains("passphrase entry cancelled"),
         "{output}"
     );
+    assert!(output.contains(TRY_AGAIN), "{output}");
+    assert!(!output.contains(wrong), "{output}");
+}
+
+/// Decision 0084: a wrong passphrase at start asks again under the
+/// welcome cow, and the right one then unlocks in the same run.
+#[test]
+fn wrong_passphrase_asks_again() {
+    let (home, _) = home_with_vault("wrong_pass");
+    let steps = [
+        (PROMPT, b"not-the-passphrase\r".to_vec()),
+        (TRY_AGAIN, format!("{}\r", code(&home)).into_bytes()),
+        ("crystal:diary> ", b"quit\r".to_vec()),
+    ];
+    let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
+    assert!(
+        ok && visible(&output).contains("0 notes unlocked"),
+        "{output}"
+    );
+    assert!(output.contains("Welcome to Crystal"), "{output}");
     assert!(!output.contains("not-the-passphrase"), "{output}");
+    assert!(!output.contains(&code(&home)), "{output}");
+    wrong_then_leave(&home, "diary", "not-the-passphrase");
 }
 
 #[test]
@@ -558,15 +583,7 @@ fn vaults_have_their_own_passphrases() {
     let other = init_vault(&home, "work");
     assert_ne!(other, code(&home));
     unlock_ok(&home, "work", &other);
-    let (ok, output) = dialog(
-        &format!("'{BIN}' unlock work"),
-        &home,
-        &pass_step(&code(&home)),
-    );
-    assert!(
-        !ok && output.contains("does not open with this passphrase"),
-        "{output}"
-    );
+    wrong_then_leave(&home, "work", &code(&home));
 }
 
 // ---- crystal passwd ----
@@ -604,11 +621,7 @@ fn passwd_changes_the_passphrase() {
         b"3\n"
     );
     unlock_ok(&home, "diary", &new);
-    let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &pass_step(&old));
-    assert!(
-        !ok && output.contains("does not open with this passphrase"),
-        "{output}"
-    );
+    wrong_then_leave(&home, "diary", &old);
     assert_eq!(
         vault_files(&vault),
         ["VERSION", "identity.age", "vault.age"]
