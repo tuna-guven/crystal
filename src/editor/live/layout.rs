@@ -317,7 +317,10 @@ impl<'a> Builder<'a> {
         while self.next < f.all.end {
             let start = self.next;
             let end = start + self.text[start..self.next_end].trim_end_matches('\r').len();
-            let item = items.iter().find(|(line, _)| *line == start);
+            // `items` is in line order: one search a line, not a scan
+            // (LK9: a list of many items took quadratic time).
+            let i = items.partition_point(|&(line, _)| line < start);
+            let item = items.get(i).filter(|&&(line, _)| line == start);
             let fence = !f.inner.contains(&start);
             self.scratch.clear();
             let markup = match item {

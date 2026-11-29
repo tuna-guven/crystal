@@ -567,7 +567,7 @@ mod tests {
                 1,
                 "animals",
                 "Dog",
-                "---\naliases:\n  - Doggo\n  - Woofer\n  - \"\"\n---\n",
+                "---\naliases:\n  - Doggo\n  - Woofer\n  - \"\"\n  - a]]b\n  - x|y\n---\n",
             ),
             note(2, "", "Woofer park", ""),
             note(3, "work", "plan", "---\nAliases: Roadmap\n---\n"),
@@ -588,8 +588,11 @@ mod tests {
         assert_eq!(listed(&ed, &n), ["↪ Roadmap"]);
         send(&mut ed, &mut clip, &n, [Key::Tab]);
         assert_eq!(ed.text(), "[[work/plan|Roadmap]]");
-        // An alias is no link target.
+        // An alias is no link target, and one that would end its link
+        // is not offered (LK9).
         assert_eq!(n.find("Doggo"), Found::None);
+        let offered: Vec<&str> = n.aliases().iter().map(|a| a.alias.as_str()).collect();
+        assert_eq!(offered, ["Doggo", "Woofer", "Roadmap"]);
     }
 
     pub(super) fn chars(text: &str) -> Vec<Key> {

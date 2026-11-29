@@ -842,17 +842,21 @@ fn scan(body: &str) -> Scan {
                     form: Form::Wiki,
                 }));
                 // `aliases` (Obsidian's key, any case), a list or one
-                // value; an empty one is none (LK6).
+                // value; an empty one is none (LK6), and so is one that
+                // would end the link it is written in, `[[Note|alias]]`
+                // (`[[`, `]]` or `|`, LK9).
                 for prop in props::props(inner) {
                     if let props::Prop::Field { key, values } = prop
                         && inner[key].eq_ignore_ascii_case("aliases")
                     {
                         let found = values.into_iter().map(|v| inner[v].trim());
-                        aliases.extend(
-                            found
-                                .filter(|v| !v.is_empty())
-                                .map(|v| Zeroizing::new(v.to_owned())),
-                        );
+                        let fits = |v: &&str| {
+                            !v.is_empty()
+                                && !v.contains("[[")
+                                && !v.contains("]]")
+                                && !v.contains('|')
+                        };
+                        aliases.extend(found.filter(fits).map(|v| Zeroizing::new(v.to_owned())));
                     }
                 }
             }
@@ -939,40 +943,72 @@ fn scan(body: &str) -> Scan {
 /// for `[[links]]`, and never empty (a link into the same note moves with
 /// it). A reference link's definition elsewhere is not rewritten.
 fn md_paths(body: &str) -> Vec<Range<usize>> {
+    // Each open link: whether it names a note, its destination, and where
+    // its text ends so far. The destination is written right after the
+    // text, `](` (and `<`) between: found there, not by a search, so a
+    // title holding `](` is never taken for it, and the scan is one pass
+    // (LK9).
+    struct Open<'a> {
+        named: bool,
+        dest: pulldown_cmark::CowStr<'a>,
+        text_end: usize,
+    }
     let mut paths = Vec::new();
+    let mut open: Vec<Open<'_>> = Vec::new();
     for (event, range) in events(body) {
-        let (Event::Start(Tag::Link {
-            link_type,
-            dest_url,
-            ..
-        })
-        | Event::Start(Tag::Image {
-            link_type,
-            dest_url,
-            ..
-        })) = event
-        else {
-            continue;
-        };
-        if matches!(
-            link_type,
-            LinkType::WikiLink { .. } | LinkType::Autolink | LinkType::Email
-        ) || note_link(&dest_url).is_none_or(|l| l.file)
-        {
-            continue;
-        }
-        let written = &body[range.clone()];
-        let found = written.rmatch_indices("](").find_map(|(i, _)| {
-            let at = i + 2 + usize::from(written[i + 2..].starts_with('<'));
-            written[at..].starts_with(&*dest_url).then_some(at)
-        });
-        let Some(at) = found else {
-            continue;
-        };
-        let path = dest_url.split('#').next().unwrap_or("");
-        if !path.is_empty() {
-            let start = range.start + at;
-            paths.push(start..start + path.len());
+        match event {
+            Event::Start(
+                Tag::Link {
+                    link_type,
+                    dest_url,
+                    ..
+                }
+                | Tag::Image {
+                    link_type,
+                    dest_url,
+                    ..
+                },
+            ) => {
+                let image = body[range.clone()].starts_with('!');
+                let named = !matches!(
+                    link_type,
+                    LinkType::WikiLink { .. } | LinkType::Autolink | LinkType::Email
+                ) && note_link(&dest_url).is_some_and(|l| !l.file);
+                open.push(Open {
+                    named,
+                    dest: dest_url,
+                    text_end: range.start + 1 + usize::from(image),
+                });
+            }
+            Event::End(TagEnd::Link | TagEnd::Image) => {
+                let Some(link) = open.pop() else {
+                    continue;
+                };
+                if let Some(parent) = open.last_mut() {
+                    parent.text_end = parent.text_end.max(range.end);
+                }
+                if !link.named {
+                    continue;
+                }
+                let after = body.get(link.text_end..).unwrap_or("");
+                let Some(rest) = after.strip_prefix("](") else {
+                    continue;
+                };
+                let angle = usize::from(rest.starts_with('<'));
+                if !rest[angle..].starts_with(&*link.dest) {
+                    continue;
+                }
+                let path = link.dest.split('#').next().unwrap_or("");
+                if !path.is_empty() {
+                    let start = link.text_end + 2 + angle;
+                    paths.push(start..start + path.len());
+                }
+            }
+            _ => {
+                if let Some(top) = open.last_mut() {
+                    top.text_end = top.text_end.max(range.end);
+                }
+            }
         }
     }
     paths
@@ -1383,6 +1419,24 @@ pub(crate) mod tests {
                  [e](work/sub/deep.md) [f](#Own) [g](Top) [h](../../top.md \"t\") \
                  `[x](plan.md)`\n\n# Own\n"
                     .to_owned()
+            )]
+        );
+        // A title holding `](` and the path: only the destination moves
+        // (LK9); a link inside a link's text too.
+        let n = notes(vec![
+            note(
+                1,
+                "",
+                "a",
+                "[t](plan.md \"x](plan.md\") [`](plan.md` ![i](plan)](plan)",
+            ),
+            note(2, "", "plan", ""),
+        ]);
+        assert_eq!(
+            after_move(&n, 1, "", "goal"),
+            [(
+                0,
+                "[t](goal.md \"x](plan.md\") [`](plan.md` ![i](goal)](goal)".to_owned()
             )]
         );
         // A name needing escapes; a link to another file type is no link.

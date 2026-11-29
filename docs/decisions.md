@@ -1263,4 +1263,5 @@ names for it: the `[[` suggestions offer them and write `[[Title|alias]]`,
 as Obsidian does, and an alias is no link target of its own; Obsidian's
 unlinked mentions are not shown. A nested tag, `#a/b`, counts for `#a`
 too (at most eight levels up): `tags` lists it under its parent, a
-parent's count its notes and its children's, and `ls #a` finds it.
+parent's count its notes and its children's, and `ls #a` finds it. As
+[0080](#0080) asks, each takes time linear in the note.

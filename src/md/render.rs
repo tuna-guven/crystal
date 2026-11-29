@@ -3129,6 +3129,9 @@ b
                 "%% ".repeat(n)
             ),
             format!("{}[!note] t", "> ".repeat(n)),
+            // LK9: a frontmatter list of many items, many note links.
+            format!("---\naliases:\n{}---\n", "  - a\n".repeat(n)),
+            "[p](plan.md) [q](../a/b%20c.md#H) ".repeat(n / 2),
         ] {
             let page = render(&text, Kind::Markdown, 80, true);
             assert!(page.line_count() >= 1);
