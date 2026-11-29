@@ -32,6 +32,8 @@ mod base64;
 mod bech32;
 #[cfg(test)]
 mod cctv;
+#[cfg(test)]
+mod go_age;
 mod header;
 mod primitives;
 #[cfg(test)]
