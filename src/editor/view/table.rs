@@ -136,12 +136,12 @@ fn column_widths(text: &str, runs: &[Run], table: &Table) -> Vec<u16> {
 }
 
 /// The columns of a table whose natural widths are `natural`, as the
-/// viewer fits them in the screen's width (the cursor's column too: the
-/// cursor in a boxed table is drawn inside its box), less the table's `prefix` and `│ ` before each
+/// viewer fits them in the text's `width` (the cursor in a boxed table is
+/// drawn inside its box), less the table's `prefix` and `│ ` before each
 /// cell, ` ` after it, the closing `│` (step LW3); `None` if they do not
 /// fit, or the table has no columns: it is drawn as written.
 fn fit(prefix: &[Piece], natural: &[u16], width: usize) -> Option<Vec<u16>> {
-    let screen = width + 1;
+    let screen = width;
     let screen = match prefix.iter().map(|(s, _)| display_width(s)).sum::<usize>() {
         w if w >= screen => screen,
         w => screen - w,

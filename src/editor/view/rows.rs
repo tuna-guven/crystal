@@ -216,7 +216,7 @@ pub fn row_at(text: &str, start: RowStart, width: usize, live: &Look) -> Row {
         let w = live.width(at, grapheme, column);
         let space = w > 0 && matches!(grapheme, " " | "\t");
         // A space one column past the row stays at its end, as in the
-        // viewer: the text area keeps that column for the cursor.
+        // viewer: that column, right of the text, is the cursor's.
         let hangs = space && column + w <= width + 1;
         if column > 0 && column + w > width && !hangs {
             let cut = if space { None } else { after_space };

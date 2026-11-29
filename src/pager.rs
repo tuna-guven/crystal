@@ -45,6 +45,14 @@ const SELECTED: Style = Style::PLAIN.mods(Mods::REVERSED);
 /// editor's live mode leaves the same columns, so lines start where the
 /// viewer draws them.
 pub const GUTTER: u16 = 2;
+
+/// 1 when `column` reaches the right edge of `screen`, else 0: the text
+/// then ends one column short of the edge, so the viewer and the editor's
+/// live mode wrap at the same width; the editor draws its cursor after a
+/// full row in that column, or right of the column when there is room.
+pub fn kept_column(screen: Rect, column: Rect) -> u16 {
+    u16::from(column.right() >= screen.right())
+}
 /// A heading's marker in the gutter, shown only while the mouse is over
 /// it: `v` for an open section, `>` for a folded one; a click folds or
 /// unfolds it. Bold orange (256-color 208), to find at a glance
@@ -105,8 +113,8 @@ pub struct Pager {
     note: usize,
     history: History,
     page: Option<Page>,
-    /// The text column's width the page was rendered for, gutter
-    /// included: the readable line length or the note area's width.
+    /// The text's width the page was rendered for, gutter and kept
+    /// column (`kept_column`) left out.
     width: u16,
     /// Whether the page was rendered with indented sections (only when
     /// the readable column is off).
@@ -577,7 +585,8 @@ impl Pager {
         // In the readable column no section is indented, so the text is
         // centered as it is (decision 0078).
         let body = settings.readable_column(body, GUTTER);
-        let column = body.width;
+        let kept = kept_column(rest, body);
+        let width = body.width.saturating_sub(GUTTER).saturating_sub(kept);
         let indented = settings.readable.is_none();
         self.rows = usize::from(body.height).max(1);
         // What the mouse can point at: only what this frame draws.
@@ -587,16 +596,15 @@ impl Pager {
         // A note just opened: its `[!type]-` callouts start folded (MD9).
         let opened = self.page.is_none();
         let stale = std::mem::take(&mut self.stale);
-        if self.page.is_none() || stale || self.width != column || self.indented != indented {
+        if self.page.is_none() || stale || self.width != width || self.indented != indented {
             let note = notes.note(self.note);
             let text = match editor_text {
                 Some(text) if previewing => text,
                 _ => note.body.as_str(),
             };
-            let width = column.saturating_sub(GUTTER);
             let kind = kind_of(note.title.as_str());
             self.page = Some(render_shown(text, kind, width, indented, &self.secrets));
-            self.width = column;
+            self.width = width;
             self.indented = indented;
             self.selected = None;
             // Sections do not depend on the width; a fold past the end
@@ -679,7 +687,7 @@ impl Pager {
                     let mark = if self.folded.contains(&i) { ">" } else { "v" };
                     grid.put_str(gutter.x, y, mark, MARKER, gutter.width);
                 }
-                let (x, width) = (text_area.x, text_area.width);
+                let x = text_area.x;
                 let used = page.draw_line(
                     grid,
                     (x, y),
@@ -1371,6 +1379,47 @@ mod tests {
         assert_eq!(p.folded.len(), 1);
         p.key(at(MouseEvent::Press, 7, 1), &n);
         assert_eq!(rows(&mut p, &n, 40, 8)[0], " b");
+    }
+
+    /// The viewer and live mode wrap a paragraph at the same width: on a
+    /// wide screen (the cursor's column right of the text column), on one
+    /// just the column's width and with the column off (the last column
+    /// kept free in both).
+    #[test]
+    fn the_viewer_and_live_mode_wrap_alike() {
+        use crate::editor::Editor;
+        use crate::editor::view::View;
+        // Its first row is 105 columns to `only`.
+        let text = "A release is one annotated tag on one commit. Two machines build \
+                    it (CI and yours), and it is signed only if both give the same \
+                    SHA-256. It is signed with a YubiKey and published as three \
+                    files.\n\nend";
+        let n = notes(vec![note(1, "", "home", text)]);
+        let off = Settings { readable: None };
+        for (width, settings) in [
+            (140, Settings::default()),
+            (107, Settings::default()),
+            (60, off),
+        ] {
+            let viewer = rows_with(&mut Pager::open(0), &n, width, 12, settings);
+            let mut ed = Editor::new(text).unwrap();
+            ed.jump_to(text.len());
+            let mut grid = Grid::new(width, 12);
+            View::live().draw(&mut grid, &mut ed, "home", settings);
+            let live: Vec<String> = (1..8)
+                .map(|y| {
+                    (0..width)
+                        .map(|x| grid.cell(x, y).unwrap().symbol())
+                        .collect::<String>()
+                        .trim_end()
+                        .to_owned()
+                })
+                .collect();
+            assert_eq!(live, viewer[1..8], "{width}");
+            assert!(viewer[1..8].iter().any(|r| r.ends_with("end")), "{width}");
+        }
+        let wide = rows_with(&mut Pager::open(0), &n, 140, 12, Settings::default());
+        assert!(wide[1].ends_with("signed only"), "{wide:#?}");
     }
 
     /// On a wide screen the note is a centered column, 105 columns of text

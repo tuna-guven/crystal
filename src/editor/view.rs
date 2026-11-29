@@ -78,7 +78,7 @@ use super::live::layout::on;
 use super::suggest::Source;
 use crate::md::render::CODE;
 use crate::model::lines;
-use crate::pager::{GUTTER, MARKER, NOTICE, put_notice};
+use crate::pager::{GUTTER, MARKER, NOTICE, kept_column, put_notice};
 use crate::settings::Settings;
 use crate::shell::keys::MouseEvent;
 use crate::ui::grid::{Color, Grid, Mods, Style, display_width};
@@ -368,6 +368,10 @@ impl View {
             Some(_) => settings.readable_column(body, GUTTER),
             None => body,
         };
+        // The column right of the text, for the cursor after a full row:
+        // the margin right of the readable column, or the text's last
+        // column, kept free as in the viewer (`kept_column`).
+        let kept = kept_column(rest, body);
         // `[+]` and `live` stay visible however long the name. Laid out as
         // the viewer's title (`pager.rs`): the name one column in, the
         // marker ending one column before the edge, as `preview ` does.
@@ -432,8 +436,9 @@ impl View {
         } else {
             0
         };
-        let area = Rect::new(body.x + gutter, body.y, body.width - gutter, body.height);
-        let width = usize::from(area.width - 1);
+        let columns = body.width - gutter - kept;
+        let area = Rect::new(body.x + gutter, body.y, columns, body.height);
+        let width = usize::from(area.width);
         self.area = Some(area);
         self.look = Look::default();
         if let Some(parsed) = parsed {
@@ -555,6 +560,8 @@ impl View {
         let Some(selection) = editor.selection() else {
             return;
         };
+        // Through the cursor's column right of the text, as before it.
+        let area = Rect::new(area.x, area.y, area.width + 1, area.height);
         let (start, end) = (selection.start, selection.end);
         let blue = |grid: &Grid, x: u16, y: u16| {
             grid.cell(x, y).is_some_and(|c| c.style().bg == SELECTED_BG)
@@ -647,7 +654,7 @@ impl View {
             return None;
         }
         let y = row.clamp(area.y, area.bottom() - 1);
-        let width = usize::from(area.width - 1);
+        let width = usize::from(area.width);
         let top = if text.is_char_boundary(self.top.line()) {
             row_start(text, self.top, width, &self.look)
         } else {
@@ -694,7 +701,7 @@ impl View {
     /// frame or when the line is not on screen.
     pub fn line_row(&self, text: &str, at: usize) -> Option<isize> {
         let area = self.area?;
-        let width = usize::from(area.width - 1);
+        let width = usize::from(area.width);
         if !text.is_char_boundary(self.top.line()) || !text.is_char_boundary(at) {
             return None;
         }
@@ -741,7 +748,7 @@ impl View {
         if !text.is_char_boundary(self.top.line()) {
             return;
         }
-        let (width, height) = (usize::from(area.width - 1), usize::from(area.height));
+        let (width, height) = (usize::from(area.width), usize::from(area.height));
         let live = &self.look;
         let shown = self::rows(text, self.top, width, live);
         if down {
@@ -916,7 +923,9 @@ fn draw_row(grid: &mut Grid, area: Rect, editor: &Editor, row: &Row, live: &Look
         let x = area
             .x
             .saturating_add(u16::try_from(column).unwrap_or(u16::MAX));
-        let room = area.width.saturating_sub(x - area.x);
+        // Up to the column right of the area, kept for the cursor: a
+        // space there stays at the row's end (`rows::row`).
+        let room = (area.width + 1).saturating_sub(x - area.x);
         if at == editor.cursor() {
             cursor = Some(x);
         }
@@ -955,11 +964,10 @@ fn draw_row(grid: &mut Grid, area: Rect, editor: &Editor, row: &Row, live: &Look
     if row.ends_line {
         let style = style_at(row.range.end);
         if style == CURSOR || style == CURSOR_BESIDE {
-            // The column kept free on the right holds it, unless a single
-            // grapheme wider than the row filled the row: then the last
-            // cell, so the cursor is never off screen.
+            // The column right of the area holds it after a full row, or
+            // after a single grapheme wider than the row: never off screen.
             let column = u16::try_from(column).unwrap_or(u16::MAX);
-            let x = area.x + column.min(area.width - 1);
+            let x = area.x + column.min(area.width);
             grid.put_str(x, area.y, " ", style, 1);
             cursor = Some(x);
         }
@@ -3024,11 +3032,12 @@ mod tests {
         for _ in 0..5 {
             ed.key(Key::Down, &mut clip);
         }
-        // The box takes 9 columns: as in the viewer, it fits 9 (the
-        // cursor's column too); in 8, a column would keep fewer than 3.
-        let grid = drawn(&mut ed, &mut View::live(), 9, 12);
+        // The box takes 9 columns: as in the viewer, it fits 10 (the
+        // last one kept for the cursor); in 9, a column would keep fewer
+        // than 3.
+        let grid = drawn(&mut ed, &mut View::live(), 10, 12);
         assert_eq!(body(&grid, 1), ["┌───┬───┐"]);
-        let grid = drawn(&mut ed, &mut View::live(), 8, 12);
+        let grid = drawn(&mut ed, &mut View::live(), 9, 12);
         assert_eq!(body(&grid, 1), ["| a | b"]);
 
         // After a heading (the viewer's blank row first), at the text's
@@ -3163,14 +3172,14 @@ mod tests {
                     **main**, commit, and redo section three. Nothing is tagged yet. |\n\
                     | Hashes differ | Nothing was signed. |\n\nend";
         // The viewer's page 40 wide; the editor's text area too, right of
-        // the gutter.
+        // the gutter and left of the kept column.
         let page = crate::md::render::render(text, crate::md::render::Kind::Markdown, 40, true);
         let mut viewer = Grid::new(40, 20);
         page.draw(&mut viewer, Rect::new(0, 0, 40, 20), 0);
         let mut ed = Editor::new(text).unwrap();
         ed.jump_to(text.len());
         let mut view = View::live();
-        let live = drawn(&mut ed, &mut view, 42, 22);
+        let live = drawn(&mut ed, &mut view, 43, 22);
         let seen: Vec<String> = rows(&viewer).into_iter().take(13).collect();
         let shown: Vec<String> = rows(&live)[1..14]
             .iter()
@@ -3183,7 +3192,7 @@ mod tests {
         assert_eq!(view.position_at(text, x, y, false), text.find("tagged"));
         // Fewer rows: the last ones, whatever row the top is.
         for height in 4..14usize {
-            let grid = drawn(&mut ed, &mut View::live(), 42, height as u16 + 2);
+            let grid = drawn(&mut ed, &mut View::live(), 43, height as u16 + 2);
             let tail = &rows(&live)[14 - height..14];
             assert_eq!(rows(&grid)[1..=height], *tail, "{height}");
         }
