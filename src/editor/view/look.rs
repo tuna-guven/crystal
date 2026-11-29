@@ -28,7 +28,7 @@ use crate::editor::live::layout::{Layout, Piece};
 use crate::editor::live::{Link, Parsed, Run, Show};
 use crate::md::callout::SECRET_LINE;
 use crate::md::render::CODE;
-use crate::ui::grid::{Mods, Style, display_width};
+use crate::ui::grid::{Color, Mods, Style, display_width};
 
 /// How live mode draws the text (steps LE1 to LE7, LR1, LI2): the runs
 /// and the line layout of the last frame (`live::parse`), the bytes drawn
@@ -209,6 +209,9 @@ pub struct Prefix<'a> {
     pub pieces: &'a [Piece],
     /// A code line: its block's widest line, for the gray box.
     pub code: Option<u16>,
+    /// A callout's line: its tint, for the row's text and the rest of
+    /// the row (`Line::fill`, CB6).
+    pub fill: Option<Color>,
 }
 
 impl Prefix<'_> {
@@ -216,6 +219,7 @@ impl Prefix<'_> {
         spaces: 0,
         pieces: &[],
         code: None,
+        fill: None,
     };
 
     pub fn width(&self) -> usize {
@@ -700,6 +704,7 @@ impl Look {
                 spaces: 0,
                 pieces: self.layout.prefix(&title.first),
                 code: None,
+                fill: title.fill,
             };
         }
         if start != line.markup.start {
@@ -707,19 +712,24 @@ impl Look {
                 spaces: 0,
                 pieces: self.layout.prefix(&line.rest),
                 code: line.code,
+                fill: line.fill,
             };
         }
         if !line.markup.is_empty() && !overlaps(&self.hidden, &line.markup) {
+            // Still on its callout's tint, as Obsidian keeps the box
+            // around the line being edited.
             return Prefix {
                 spaces: line.section,
                 pieces: &[],
                 code: None,
+                fill: line.fill,
             };
         }
         Prefix {
             spaces: 0,
             pieces: self.layout.prefix(&line.first),
             code: line.code,
+            fill: line.fill,
         }
     }
 

@@ -450,23 +450,27 @@ pub fn parse(text: &str, indent_sections: bool) -> Parsed {
                         }
                     }
                     // A callout (MD10): its `[!type]` and the blanks after
-                    // it hidden, an element; its title bold in its color,
-                    // or its type's label, as the viewer draws it.
+                    // it an element, drawn as the viewer draws it: its
+                    // `[` the type's icon and its `!` a blank (CB5), then
+                    // its title bold in its color, or its type's label;
+                    // the rest hidden.
                     Tag::BlockQuote(_) => {
                         if let Some(c) = callout(text, range.start) {
                             let style = c.look.title();
+                            let (bang, after) = (c.marker.start + 1, c.marker.start + 2);
                             out.push(out.pos..c.marker.start, Show::Text, Style::PLAIN);
                             out.element(c.marker.start..c.title.start.max(c.marker.end));
+                            out.push(c.marker.start..bang, Show::Fixed(c.look.icon), style);
+                            out.push(bang..after, Show::Pad(1), Style::PLAIN);
                             match c.look.label.filter(|_| c.title.is_empty()) {
                                 Some(label) => {
-                                    out.push(c.marker.clone(), Show::Fixed(label), style)
+                                    out.push(after..c.marker.end, Show::Fixed(label), style)
                                 }
                                 None if c.title.is_empty() => {
-                                    out.hide(c.marker.start..c.kind.start);
                                     out.push(c.kind.clone(), Show::Text, style);
                                     out.hide(c.kind.end..c.marker.end);
                                 }
-                                None => out.hide(c.marker.clone()),
+                                None => out.hide(after..c.marker.end),
                             }
                             out.hide(out.pos..c.title.start);
                             title_next = Some((line_end(text, c.marker.start), style));

@@ -236,11 +236,6 @@ impl Look {
         })
     }
 
-    /// The bar's style.
-    pub fn bar(self) -> Style {
-        Style::PLAIN.fg(self.color)
-    }
-
     /// The title's: bold, in the callout's color.
     pub fn title(self) -> Style {
         Style::PLAIN.fg(self.color).mods(Mods::BOLD)

@@ -32,6 +32,34 @@ scrolls; after `[[` it suggests notes to link, filtered as you type.
 `edit --live` (an experiment) shows the Markdown styled on every line
 but the cursor's, as in Obsidian's live preview.
 
+## Steps CB1 to CB9 (callouts as boxes, not quotes)
+
+Asked 2026-11-29: `> [!note]` and a plain `> ` quote looked alike (the
+same `│` bar, only its color told them apart); draw callouts as Obsidian
+does, with its icons. The user chose a tinted block over a thick colored
+bar. No security benefit and none lost: only fixed symbols and colors are
+drawn, no note text is copied, and the escape corpus still shows every
+control character as text. No new decision (a look, not a format).
+No extra rows above and below the box: live mode keeps the viewer's rows.
+
+| Step | What | Why |
+| --- | --- | --- |
+| CB1 (done) | `md::callout`: an icon per type (Obsidian's, one column wide, text not emoji: ✎ ▤ ℹ ☑ ✦ ✓ ? ⚠ ✗ ϟ ✱ ≡ ❝ ⚿) and a dark tint per color (17, 23, 22, 94, 130, 52, 53, 237), none code's 236 or a highlight's 58 | One look for the viewer and live mode |
+| CB2 (done) | `ui::frame`: the tints' light-theme shades (153, 195, 194, 229, 223, 224, 225, 254), none the selection's, code's or a highlight's | Light themes (0079) |
+| CB3 (done) | Viewer: `Container::Callout(tint)`, two tinted spaces for the bar, every part after its column on the tint (code and highlights keep their own), `Page::fills` to the right edge without padding text, blank rows tinted, the icon before the title | The box |
+| CB3a to CB3c (done) | `tint` drawn (its `expect` goes); the escape corpus's `callouts.golden` and `highlight.golden`; the pager's ` …` on a folded callout's tint, its tests | One file a step |
+| CB4 (done) | Live layout: the same container, tinted pieces, `Line::fill`; a callout's `>` still markup | Live mode as the viewer |
+| CB5 (done) | Live: the marker's `[` drawn as the icon, its `!` as the blank | Same columns as the viewer |
+| CB6, CB6b (done) | Live look: `Prefix::fill`; the view puts the text on it, fills to the edge past a code box, tints gap rows and the ` …`; a test compares every cell's background with the viewer's | The box in live mode |
+| CB6a (done) | `Look::bar` goes: nothing draws a callout's bar | No dead code |
+| CB7 (done) | Setup guide: `view` and `edit --live` | The book states what is drawn |
+| CB8 (done) | This table | |
+| CB9 | Security review; every check in CLAUDE.md | |
+
+Known, left as is: in live mode a gap row right before a callout nested
+without a blank line takes the inner callout's tint (the viewer the
+outer's), and a boxed table in a callout is not tinted.
+
 ## Steps LK0 to LK9 (Obsidian parity: Markdown links to notes, aliases, nested tags)
 
 Asked by the user (2026-11-29), after comparing Obsidian's Markdown with

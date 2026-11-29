@@ -1,6 +1,11 @@
 //! Live mode's line layout (step LI1): each line of the note indented as
 //! the viewer indents it (`md::render`, decision 0052).
 //!
+//! A callout has no bar: two spaces on its tint, and every piece after
+//! its column on the tint, a quote's bar or an item's marker too; each
+//! of its lines records the tint, for the view to fill the row with it
+//! to the right edge, as the viewer does (CB4).
+//!
 //! The viewer puts a prefix before every row: the section's indent (2
 //! columns per heading level, for what follows a heading outside quotes
 //! and lists), then for each container a quote's `│ ` or a list item's
@@ -28,7 +33,7 @@ use crate::md::Frontmatter;
 use crate::md::callout::callout;
 use crate::md::comment::{comments, hidden};
 use crate::md::render::{CODE, QUOTE_BAR, heading_mark};
-use crate::ui::grid::{Mods, Style, display_width};
+use crate::ui::grid::{Color, Mods, Style, display_width};
 
 /// Containers deeper than this indent no more, as in the viewer.
 const MAX_LEVELS: usize = 8;
@@ -60,6 +65,9 @@ pub struct Line {
     pub gap: bool,
     /// In a code block: its widest line, in columns, for the gray box.
     pub code: Option<u16>,
+    /// In a callout: the innermost one's tint, for its text and the rest
+    /// of its rows (CB4).
+    pub fill: Option<Color>,
 }
 
 /// The note's lines, in order, and the pieces their prefixes use.
@@ -109,8 +117,10 @@ impl Layout {
 
 /// A container a line can be inside, as in the viewer.
 enum Container {
-    /// A quote, its bar's style (a callout's color, MD10).
+    /// A quote, its bar's style.
     Quote(Style),
+    /// A callout (MD10): no bar, its lines on its tint (CB4).
+    Callout(Color),
     /// A list: whether it is numbered.
     List(bool),
     /// A list item or a heading: its marker, shown on its first line
@@ -342,6 +352,7 @@ impl<'a> Builder<'a> {
                 skip: fence,
                 gap: false,
                 code: None,
+                fill: None,
             });
             self.next = self.next_end + 1;
             self.next_end = self.end_of(self.next);
@@ -375,12 +386,14 @@ impl<'a> Builder<'a> {
 
     fn open(&mut self, tag: &Tag<'_>, at: usize) {
         match tag {
-            // A callout's bar in its color; a foldable one is recorded
+            // A callout on its tint (CB4); a foldable one is recorded
             // (MD10).
             Tag::BlockQuote(_) => {
                 let found = callout(self.text, at);
-                let bar = found.as_ref().map_or(QUOTE_BAR, |c| c.look.bar());
-                self.containers.push(Container::Quote(bar));
+                self.containers.push(match &found {
+                    Some(c) => Container::Callout(c.look.tint()),
+                    None => Container::Quote(QUOTE_BAR),
+                });
                 let fold = found.and_then(|c| c.fold);
                 self.callouts.push(fold.map(|open| {
                     let line = self.text[..at].rfind('\n').map_or(0, |i| i + 1);
@@ -510,7 +523,7 @@ impl<'a> Builder<'a> {
         let quoted = self
             .containers
             .iter()
-            .any(|c| matches!(c, Container::Quote(_)));
+            .any(|c| matches!(c, Container::Quote(_) | Container::Callout(_)));
         while self.next < range.end && self.next < self.text.len() {
             let start = self.next;
             let line = &self.text[start..self.next_end];
@@ -552,7 +565,7 @@ impl<'a> Builder<'a> {
         let quoted = self
             .containers
             .iter()
-            .any(|c| matches!(c, Container::Quote(_)));
+            .any(|c| matches!(c, Container::Quote(_) | Container::Callout(_)));
         // A heading's bare line (a Setext underline, an empty heading) is
         // markup whole; a fence only up to its backticks, so shown while
         // the cursor is in its block it sits in the gray box like code.
@@ -611,7 +624,7 @@ impl<'a> Builder<'a> {
         }
         self.prefix(content);
         let first = self.intern();
-        self.prefix(false);
+        let fill = self.prefix(false);
         let rest = self.intern();
         if self.code == Some(usize::MAX) {
             self.code = Some(self.layout.lines.len());
@@ -624,6 +637,7 @@ impl<'a> Builder<'a> {
             skip,
             gap: std::mem::take(&mut self.gap_next),
             code: None,
+            fill,
         });
         self.next = self.next_end + 1;
         self.next_end = self.end_of(self.next);
@@ -631,16 +645,22 @@ impl<'a> Builder<'a> {
 
     /// Builds the prefix of a row in `scratch`: on a line's first row
     /// (`first`), an item's marker not shown yet is shown, and then counts
-    /// as shown.
-    fn prefix(&mut self, first: bool) {
+    /// as shown. Every piece after a callout's column is on its tint
+    /// (CB4); the innermost callout's tint is returned.
+    fn prefix(&mut self, first: bool) -> Option<Color> {
         let pieces = &mut self.scratch;
         pieces.clear();
         if self.section > 0 {
             pieces.push((spaces(self.section), Style::PLAIN));
         }
+        let mut tint = None;
         for container in self.containers.iter_mut().take(MAX_LEVELS) {
             match container {
-                Container::Quote(bar) => pieces.push(("│ ", *bar)),
+                Container::Quote(bar) => pieces.push(("│ ", on(*bar, tint))),
+                Container::Callout(t) => {
+                    tint = Some(*t);
+                    pieces.push(("  ", on(Style::PLAIN, tint)));
+                }
                 Container::List(_) => {}
                 Container::Item {
                     marker,
@@ -648,20 +668,20 @@ impl<'a> Builder<'a> {
                     shown,
                     ..
                 } => match marker {
-                    Some(piece) if first && !*shown => {
-                        pieces.push(*piece);
+                    Some((text, style)) if first && !*shown => {
+                        pieces.push((text, on(*style, tint)));
                         *shown = true;
                     }
                     // A number is drawn as written on its first line.
                     None if first && !*shown => *shown = true,
-                    _ => pieces.push((spaces(*width), Style::PLAIN)),
+                    _ => pieces.push((spaces(*width), on(Style::PLAIN, tint))),
                 },
                 // Its number is drawn by the runs, on its first line.
                 Container::Note { width, shown, .. } => {
                     if first && !*shown {
                         *shown = true;
                     } else {
-                        pieces.push((spaces(*width), Style::PLAIN));
+                        pieces.push((spaces(*width), on(Style::PLAIN, tint)));
                     }
                 }
             }
@@ -669,6 +689,7 @@ impl<'a> Builder<'a> {
         if self.code.is_some() {
             pieces.push((" ", CODE));
         }
+        tint
     }
 
     /// Stores `scratch`, sharing it with the last prefix when the same.
@@ -697,6 +718,15 @@ fn trimmed(text: &str, range: &Range<usize>) -> Range<usize> {
     let start = range.start + (cell.len() - cell.trim_start_matches([' ', '\t']).len());
     let end = range.end - (cell.len() - cell.trim_end_matches([' ', '\t']).len());
     start..end
+}
+
+/// `style` on a callout's `tint`, unless it has a background of its own
+/// (code, a highlight), as the viewer's (CB4).
+pub fn on(style: Style, tint: Option<Color>) -> Style {
+    match tint {
+        Some(tint) if style.bg == Color::Default => style.bg(tint),
+        _ => style,
+    }
 }
 
 /// `width` spaces (at most `SPACES`).

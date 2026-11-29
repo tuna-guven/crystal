@@ -74,13 +74,14 @@ use table::draw_boxed;
 
 use super::Editor;
 use super::live;
+use super::live::layout::on;
 use super::suggest::Source;
 use crate::md::render::CODE;
 use crate::model::lines;
 use crate::pager::{GUTTER, MARKER, NOTICE, put_notice};
 use crate::settings::Settings;
 use crate::shell::keys::MouseEvent;
-use crate::ui::grid::{Color, Grid, Mods, Style};
+use crate::ui::grid::{Color, Grid, Mods, Style, display_width};
 use crate::ui::layout::Rect;
 use crate::ui::widgets::status_line;
 
@@ -477,6 +478,9 @@ impl View {
                 for (piece, style) in self.look.pieces(next) {
                     x += grid.put_str(x, y, piece, *style, area.right().saturating_sub(x));
                 }
+                if let Some(Drawn::Gap) = self.look.drawn_row(next) {
+                    draw_gap(grid, Rect::new(area.x, y, area.width, 1), &self.look, next);
+                }
                 continue;
             }
             let row_start = row.range.start;
@@ -830,6 +834,29 @@ fn drawn_style(editor: &Editor, live: &Look, at: usize) -> Style {
     }
 }
 
+/// The viewer's blank row between two blocks (`Drawn::Gap`) before the
+/// line at `next`: in a callout, its tint from the callout's column to
+/// the right edge, as the viewer's blank rows in one (CB6b). Its prefix
+/// pieces give their background only: no bar or marker. A gap before a
+/// callout nested without a blank line takes the inner tint, where the
+/// viewer keeps the outer one.
+fn draw_gap(grid: &mut Grid, area: Rect, live: &Look, next: RowStart) {
+    let prefix = live.prefix(next.line());
+    let Some(tint) = prefix.fill else {
+        return;
+    };
+    let mut x = area.x.saturating_add(prefix.spaces);
+    for (piece, style) in prefix.pieces {
+        // A code line's gray space is the callout's tint here.
+        let bg = if *style == CODE { tint } else { style.bg };
+        let blank = &SPACES[..display_width(piece).min(SPACES.len())];
+        let room = area.right().saturating_sub(x);
+        x += grid.put_str(x, area.y, blank, Style::PLAIN.bg(bg), room);
+    }
+    let room = area.right().saturating_sub(x);
+    grid.fill(Rect::new(x, area.y, room, 1), Style::PLAIN.bg(tint));
+}
+
 /// What `draw_row` drew: the cursor's column, if it is on the row, and
 /// where the row's text ends (none for a boxed table's row).
 struct Drew {
@@ -847,8 +874,10 @@ fn draw_row(grid: &mut Grid, area: Rect, editor: &Editor, row: &Row, live: &Look
         let cursor = draw_boxed(grid, area, editor, live, boxed, 0);
         return Drew { cursor, end: None };
     }
-    // Live mode's prefix, then the text right of it.
+    // Live mode's prefix, then the text right of it; in a callout, on
+    // its tint (CB6b).
     let prefix = live.prefix(row.range.start);
+    let fill = prefix.fill.filter(|_| row.indent > 0);
     let code = if row.indent > 0 {
         let mut x = area.x;
         let spaces = &SPACES[..usize::from(prefix.spaces).min(SPACES.len())];
@@ -868,7 +897,7 @@ fn draw_row(grid: &mut Grid, area: Rect, editor: &Editor, row: &Row, live: &Look
     let mut column = 0;
     for (i, grapheme) in text[row.range.clone()].grapheme_indices(true) {
         let at = row.range.start + i;
-        let style = style_at(at);
+        let style = on(style_at(at), fill);
         let x = area
             .x
             .saturating_add(u16::try_from(column).unwrap_or(u16::MAX));
@@ -889,11 +918,22 @@ fn draw_row(grid: &mut Grid, area: Rect, editor: &Editor, row: &Row, live: &Look
             grid.fill(Rect::new(x, area.y, fill, 1), CODE);
         }
     }
-    // A folded heading: ` …` after it, as in the viewer.
+    // A callout's tint to the row's right edge, past a code box, as the
+    // viewer fills it.
+    if let Some(tint) = fill {
+        let boxed = code.map_or(0, |widest| usize::from(widest) + 1);
+        let from = column.max(boxed).min(usize::from(area.width));
+        let x = area.x + u16::try_from(from).unwrap_or(u16::MAX);
+        let room = area.width - u16::try_from(from).unwrap_or(u16::MAX);
+        grid.fill(Rect::new(x, area.y, room, 1), Style::PLAIN.bg(tint));
+    }
+    // A folded heading: ` …` after it, as in the viewer; a folded
+    // callout's on its tint.
     if row.ends_line && live.folded_end(row.range.end) {
         let x = area.x + u16::try_from(column).unwrap_or(u16::MAX);
         let room = area.right().saturating_sub(x);
-        grid.put_str(x, area.y, " …", Style::PLAIN.mods(Mods::DIM), room);
+        let style = on(Style::PLAIN.mods(Mods::DIM), fill);
+        grid.put_str(x, area.y, " …", style, room);
     }
     // The line's end: the cursor there (a selected line break is the
     // band's, `View::band`).
@@ -2280,13 +2320,16 @@ mod tests {
         assert_eq!(view.mouse(&ed, MouseEvent::Press, x, y), Click::Editor);
     }
 
-    /// Callouts in live mode (MD10): every word in the viewer's row and
-    /// column, the cursor away, the bar and the title in the type's
-    /// color; the cursor on the first line shows its `[!type]`.
+    /// Callouts in live mode (MD10, CB6b): every word in the viewer's
+    /// row and column, the cursor away, and every cell on the viewer's
+    /// background: the tinted box to the right edge, its blank and gap
+    /// rows, code keeping its gray; the cursor on the first line shows
+    /// its `[!type]`, still on the tint.
     #[test]
     fn live_callouts_are_the_viewers() {
         let text = "> [!tip] Use *alpha*\n> bravo\n\n> [!WARNING]\n> charlie\n\n> [!my_type]\n\n\
-                    > > [!quote] delta\n> > echo\n\n> [!info]+ Open hotel\n> india\n\njuliet";
+                    > > [!quote] delta\n> > echo\n\n> [!info]+ Open hotel\n> india\n\n\
+                    > [!note] kilo\n> - lima\n>\n> ```\n> mike\n> ```\n\njuliet";
         let words = [
             "Use",
             "alpha",
@@ -2298,15 +2341,18 @@ mod tests {
             "echo",
             "Open hotel",
             "india",
+            "kilo",
+            "lima",
+            "mike",
             "juliet",
         ];
         let page = crate::md::render::render(text, crate::md::render::Kind::Markdown, 70, true);
-        let mut viewer = Grid::new(70, 20);
-        page.draw(&mut viewer, Rect::new(0, 0, 70, 20), 0);
+        let mut viewer = Grid::new(70, 28);
+        page.draw(&mut viewer, Rect::new(0, 0, 70, 28), 0);
         let mut ed = Editor::new(text).unwrap();
         ed.jump_to(text.len());
         let mut view = View::live();
-        let live = drawn(&mut ed, &mut view, 73, 22);
+        let live = drawn(&mut ed, &mut view, 73, 30);
         for word in words {
             let seen = find(&viewer, word).map(|(x, y)| (x + GUTTER, y + 1));
             assert!(
@@ -2316,33 +2362,49 @@ mod tests {
             );
             assert_eq!(find(&live, word), seen, "{word}: {:#?}", rows(&live));
         }
+        // Every cell on the viewer's background, up to `juliet`'s row
+        // (the cursor's).
+        let (_, last) = find(&viewer, "juliet").unwrap();
+        for (x, y) in (0..last).flat_map(|y| (0..70).map(move |x| (x, y))) {
+            assert_eq!(
+                style_at(&live, x + GUTTER, y + 1).bg,
+                style_at(&viewer, x, y).bg,
+                "({x}, {y}): {:#?}",
+                rows(&live)
+            );
+        }
         let tip = crate::md::callout::look("tip");
-        assert_eq!(style_at(&live, 2, 1), tip.bar());
-        assert_eq!(style_at(&live, 4, 1), tip.title());
+        assert_eq!(style_at(&live, 2, 1), Style::PLAIN.bg(tip.tint()), "no bar");
+        let on_tip = |style: Style| style.bg(tip.tint());
+        assert_eq!(live.cell(4, 1).unwrap().symbol(), tip.icon);
+        assert_eq!(style_at(&live, 4, 1), on_tip(tip.title()), "the icon");
+        assert_eq!(style_at(&live, 6, 1), on_tip(tip.title()), "the title");
         let (x, y) = find(&live, "alpha").unwrap();
         assert!(
             style_at(&live, x, y)
                 .mods
                 .contains(Mods::BOLD | Mods::ITALIC)
         );
-        assert_eq!(style_at(&live, 4, 2), Style::PLAIN, "the body");
+        assert_eq!(style_at(&live, 4, 2), on_tip(Style::PLAIN), "the body");
         let (x, y) = find(&live, "delta").unwrap();
         assert_eq!(
             style_at(&live, 2, y),
             crate::md::render::QUOTE_BAR,
             "the outer quote"
         );
-        assert_eq!(
-            style_at(&live, x, y),
-            crate::md::callout::look("quote").title()
-        );
-        // The cursor on the first line: its `[!tip]` as written.
+        let quote = crate::md::callout::look("quote");
+        assert_eq!(style_at(&live, x, y), quote.title().bg(quote.tint()));
+        // The cursor on the first line: its `[!tip]` as written, still on
+        // the tint to the edge.
         ed.jump_to(3);
-        let shown = rows(&drawn(&mut ed, &mut view, 73, 22));
+        let edited = drawn(&mut ed, &mut view, 73, 30);
         assert_eq!(
-            shown[1], "  │ [!tip] Use alpha",
+            rows(&edited)[1],
+            "    [!tip] Use alpha",
             "the emphasis stays styled"
         );
+        assert_eq!(style_at(&edited, 2, 1).bg, tip.tint());
+        assert_eq!(style_at(&edited, 71, 1).bg, tip.tint());
     }
 
     /// Callouts fold in live mode as headings do (MD10): `[!type]-`
@@ -2360,20 +2422,28 @@ mod tests {
             [
                 "  start",
                 "",
-                "  │ Hidden …",
+                "    ✦ Hidden …",
                 "",
-                "  │ Open",
-                "  │ seen",
+                "    ✎ Open",
+                "    seen",
                 ""
             ]
+        );
+        // The ` …` on the folded callout's tint (CB6b).
+        let grid = drawn(&mut ed, &mut view, 40, 12);
+        let tint = crate::md::callout::look("tip").tint();
+        assert_eq!(grid.cell(13, 3).unwrap().symbol(), "…");
+        assert_eq!(
+            (style_at(&grid, 12, 3).bg, style_at(&grid, 13, 3).bg),
+            (tint, tint)
         );
         // The gutter of `Open`'s row folds it; of `Hidden`'s opens it.
         assert_eq!(view.mouse(&ed, MouseEvent::Press, 0, 5), Click::Taken);
         let shown = rows(&drawn(&mut ed, &mut view, 40, 12));
-        assert_eq!(shown[5], "  │ Open …");
+        assert_eq!(shown[5], "    ✎ Open …");
         assert_eq!(view.mouse(&ed, MouseEvent::Press, 0, 3), Click::Taken);
         let shown = rows(&drawn(&mut ed, &mut view, 40, 12));
-        assert_eq!(shown[3..5], ["  │ Hidden", "  │ secret"]);
+        assert_eq!(shown[3..5], ["    ✦ Hidden", "    secret"]);
         // Folded again; Down from `start` into it opens it (its line's
         // `>` as written under the cursor).
         view.toggle_fold(text.find("> [!tip]").unwrap());
@@ -2464,13 +2534,13 @@ mod tests {
             [
                 "  before",
                 "",
-                "  │ PIN",
-                "  │ •••••••• (click to show)",
+                "    ⚿ PIN",
+                "    •••••••• (click to show)",
                 "",
                 "  after",
                 "",
-                "  │ Secret",
-                "  │ •••••••• (click to show)",
+                "    ⚿ Secret",
+                "    •••••••• (click to show)",
             ]
         );
         for word in ["PIN", "after", "Secret"] {

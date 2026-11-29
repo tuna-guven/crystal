@@ -692,8 +692,12 @@ impl Pager {
                     .folded
                     .iter()
                     .any(|&i| page.sections().get(i).is_some_and(|s| s.line == index));
+                // On the background under it: a folded callout's tint
+                // (CB3c), with no gap in its box.
                 if folded {
-                    grid.put_str(x + used, y, " …", HINT, width - used);
+                    let bg = grid.cell(x + used, y).map(|c| c.style().bg);
+                    let style = bg.map_or(HINT, |bg| HINT.bg(bg));
+                    grid.put_str(x + used, y, " …", style, width - used);
                 }
                 line = self.next_shown(index);
             }
@@ -994,29 +998,36 @@ mod tests {
         assert_eq!(
             shown[1..10],
             [
-                "  │ Hidden …",
+                "    ✦ Hidden …",
                 "",
-                "  │ Open",
-                "  │ seen line",
+                "    ✎ Open",
+                "    seen line",
                 "",
-                "  │ Fixed",
-                "  │ stays",
+                "    ℹ Fixed",
+                "    stays",
                 "",
                 "  end",
             ]
         );
+        // The ` …` on the callout's tint, no gap in its box.
+        let mut grid = Grid::new(60, 14);
+        p.draw(&mut grid, &n, None, INDENTED);
+        let tint = crate::md::callout::look("tip").tint();
+        let bg = |x| grid.cell(x, 1).unwrap().style().bg;
+        assert_eq!(grid.cell(13, 1).unwrap().symbol(), "…");
+        assert_eq!((bg(11), bg(12), bg(13), bg(14)), (tint, tint, tint, tint));
         // A click on the folded title opens it, on the open one folds it.
         p.mouse(MouseEvent::Press, 4, 1, &n);
         let shown = rows(&mut p, &n, 60, 14);
-        assert_eq!(shown[1..3], ["  │ Hidden", "  │ secret line"]);
+        assert_eq!(shown[1..3], ["    ✦ Hidden", "    secret line"]);
         p.mouse(MouseEvent::Press, 4, 4, &n);
-        assert_eq!(rows(&mut p, &n, 60, 14)[4], "  │ Open …");
+        assert_eq!(rows(&mut p, &n, 60, 14)[4], "    ✎ Open …");
         // No fold for a callout without a sign.
         p.mouse(MouseEvent::Press, 4, 6, &n);
-        assert_eq!(rows(&mut p, &n, 60, 14)[6..8], ["  │ Fixed", "  │ stays"]);
+        assert_eq!(rows(&mut p, &n, 60, 14)[6..8], ["    ℹ Fixed", "    stays"]);
         // Tab: the callout the top row is in.
         p.key(Key::Tab, &n);
-        assert_eq!(rows(&mut p, &n, 60, 14)[1], "  │ Hidden …");
+        assert_eq!(rows(&mut p, &n, 60, 14)[1], "    ✦ Hidden …");
     }
 
     /// A `[!secret]` (MD11): its fixed line shows it, by a click or by n
@@ -1027,11 +1038,11 @@ mod tests {
             note(1, "", "s", "> [!secret] PIN\n> 1234\n\n[[o]]"),
             note(2, "", "o", "other"),
         ]);
-        let hidden = "  │ •••••••• (click to show)";
+        let hidden = "    •••••••• (click to show)";
         let mut p = Pager::open(0);
-        assert_eq!(rows(&mut p, &n, 40, 8)[1..3], ["  │ PIN", hidden]);
+        assert_eq!(rows(&mut p, &n, 40, 8)[1..3], ["    ⚿ PIN", hidden]);
         p.mouse(MouseEvent::Press, 6, 2, &n);
-        assert_eq!(rows(&mut p, &n, 40, 8)[1..3], ["  │ PIN", "  │ 1234"]);
+        assert_eq!(rows(&mut p, &n, 40, 8)[1..3], ["    ⚿ PIN", "    1234"]);
         // To the other note and back: hidden again.
         p.key(Key::Char('n'), &n);
         p.key(Key::Enter, &n);
@@ -1041,7 +1052,7 @@ mod tests {
         // n selects the line, Enter shows it.
         p.key(Key::Char('n'), &n);
         p.key(Key::Enter, &n);
-        assert_eq!(rows(&mut p, &n, 40, 8)[2], "  │ 1234");
+        assert_eq!(rows(&mut p, &n, 40, 8)[2], "    1234");
     }
 
     #[test]

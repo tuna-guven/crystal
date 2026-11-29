@@ -9,7 +9,7 @@
   │ cell <U+001B>]0;title<U+0007> │
   └───────────────────────────────┘
 
-  │ title <U+001B>[2J
-  │ body <U+001B>P1$q<U+001B>\
+    ✎ title <U+001B>[2J
+    body <U+001B>P1$q<U+001B>\
 
   link <U+001B>c ==code <U+001B>[31m==
