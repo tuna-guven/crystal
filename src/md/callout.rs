@@ -223,7 +223,6 @@ impl Look {
     /// light background (decision 0079). None of them is a background
     /// already in use (code's 236, a highlight's 58), so code or a
     /// highlight in a callout still stands out.
-    #[cfg_attr(not(test), expect(dead_code, reason = "drawn from step CB3"))]
     pub fn tint(self) -> Color {
         Color::Indexed(match self.color {
             Color::Cyan => 23,
