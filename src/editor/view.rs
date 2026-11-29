@@ -2,10 +2,10 @@
 //! name on the top row, the text below, a key line at the bottom.
 //!
 //! The text is drawn as written, never rendered, except in live mode
-//! (`edit --live`, steps LE1 to LE7, LR1, LI2): there the text is drawn
-//! as `live::parse` says, its markup hidden (zero columns) or replaced by
-//! a fixed string, its text styled, except the elements the cursor
-//! touches or the selection overlaps, drawn as written; each row starts
+//! (`edit` of a Markdown note, steps LE1 to LE7, LR1, LI2): there the
+//! text is drawn as `live::parse` says, its markup hidden (zero columns)
+//! or replaced by a fixed string, its text styled, except the elements
+//! the cursor touches or the selection overlaps, drawn as written; each row starts
 //! with the viewer's prefix for its line (`live::layout`), which stands
 //! in for the line's leading markup unless the cursor is in it, and a
 //! code line ends in its block's gray box; every grapheme shown still goes through the checks below. The
@@ -175,7 +175,7 @@ pub struct View {
     /// Where the last frame drew the suggestion list, and the list entry
     /// on its first row, for the mouse; `None` when it was not drawn.
     list: Option<(Rect, usize)>,
-    /// `edit --live`: markup styled on lines away from the cursor (steps
+    /// Live mode: markup styled on lines away from the cursor (steps
     /// LE1 to LE7).
     live: bool,
     /// Live mode's runs, from the last frame; empty when not live.
@@ -206,7 +206,7 @@ pub struct View {
 }
 
 impl View {
-    /// A view in live mode (`edit --live`).
+    /// A view in live mode (a Markdown note's editor).
     pub fn live() -> Self {
         Self {
             live: true,
@@ -327,7 +327,7 @@ impl View {
         }
     }
 
-    /// Whether this view was opened live (`edit --live`).
+    /// Whether this view was opened live (a Markdown note).
     pub fn is_live(&self) -> bool {
         self.live
     }

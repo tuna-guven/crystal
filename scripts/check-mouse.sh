@@ -27,8 +27,8 @@ After unlocking, type:  edit welcome
 (A demo note: Ctrl+S refuses to save it, so nothing you do here lasts.)
 
 In the editor:
-  1. Click on a letter: the cursor moves there. Click on a line number,
-     past a line's end, below the text: line start, line end, text end.
+  1. Click on a letter: the cursor moves there. Click past a line's
+     end, below the text: line end, text end.
   2. Drag across two lines: they are selected; type x: replaced.
      Ctrl+Z undoes it.
   3. Double-click a word: it is selected. Triple-click: the whole line.
@@ -49,7 +49,7 @@ In the editor:
   4. Paste a long text (Ctrl+Shift+V, more lines than the window): the
      wheel moves the cursor 3 lines a step, and the text scrolls.
   5. Shift+drag: Ptyxis's own selection (it ignores Crystal's);
-     Ctrl+Shift+C copies it, line numbers included. A plain click does
+     Ctrl+Shift+C copies it, as drawn. A plain click does
      not clear it; Shift+click does.
   6. Ctrl+E: the preview (decision 0076). No marker left of the
      headings. Move the mouse over  Welcome : a bold orange  v  shows
@@ -62,12 +62,12 @@ In the editor:
      Ctrl+click it, nothing opens. Ctrl+click it: Ptyxis opens it
      (decision 0054; checked 2026-11-19). Shift+drag
      over a line: Ptyxis selects it. q: the shell.
- 6b. Live mode (decision 0045): type  edit --live welcome . Move the
+ 6b. Live mode (decision 0045): type  edit welcome . Move the
      mouse over  Welcome : the bold orange  v  shows in the gutter;
      click it: the section folds ( … ),  > . Click it again: open.
      Fold it once more and press Down: the section opens, the cursor
      inside. Click  guide#Keys : the guide opens live at  Keys .
-     Ctrl+Q, then  edit --live links : Ctrl+click  good : Ptyxis
+     Ctrl+Q, then  edit links : Ctrl+click  good : Ptyxis
      opens it; a plain click only says to Ctrl+click. Ctrl+Q.
   7. In the shell, where 6b ended. A click and a drag type
      nothing at the prompt; the wheel steps through the command history

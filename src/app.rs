@@ -178,7 +178,7 @@ fn act(
                     title,
                     name,
                 };
-                *mode = edit(session.notes(), target, false, shell);
+                *mode = edit(session.notes(), target, shell);
             }
         }
         Reply::Declined(said) => shell.print(said, Style::PLAIN),
@@ -404,9 +404,9 @@ fn run_loop(
                                         Some(Open::View(note)) => {
                                             mode = Mode::View(Box::new(Pager::open(note)));
                                         }
-                                        Some(Open::Edit { note, live }) => {
+                                        Some(Open::Edit(note)) => {
                                             let target = Target::Note(note);
-                                            mode = edit(session.notes(), target, live, shell);
+                                            mode = edit(session.notes(), target, shell);
                                         }
                                         Some(Open::Create { folder, title }) => {
                                             let name = full_name(&folder, &title);
@@ -453,11 +453,11 @@ fn run_loop(
                         Mode::View(pager) => match pager.key(key, session.notes()) {
                             PagerAction::Stay => {}
                             PagerAction::Close => mode = Mode::Shell,
-                            // The editor Crystal opens itself is live (a
-                            // text note: plain), the history kept.
+                            // Live, as every editor (a text note: plain),
+                            // the history kept.
                             PagerAction::Edit(note) => {
                                 let (top, history) = (pager.top_line(), pager.history().clone());
-                                mode = edit(session.notes(), Target::Note(note), true, shell);
+                                mode = edit(session.notes(), Target::Note(note), shell);
                                 if let Mode::Edit(e) = &mut mode {
                                     keep_screen(e, top);
                                     e.history = history;
@@ -490,7 +490,7 @@ fn run_loop(
                                             e.editor.tell(SAVE_FIRST);
                                         } else {
                                             let target = Target::Note(note);
-                                            mode = edit(session.notes(), target, true, shell);
+                                            mode = edit(session.notes(), target, shell);
                                             if let Mode::Edit(e) = &mut mode {
                                                 keep_screen(e, top);
                                                 e.history = history;
@@ -723,7 +723,7 @@ fn follow(
             None
         }
         Ok((note, fragment)) => {
-            let mut mode = edit(notes, Target::Note(note), true, shell);
+            let mut mode = edit(notes, Target::Note(note), shell);
             if let Mode::Edit(next) = &mut mode {
                 // This note, at its top line, for the viewer's Backspace.
                 let top = e.view.top_line(e.editor.text());
@@ -751,10 +751,10 @@ fn keep_screen(e: &mut Editing, top: Option<(u32, usize)>) {
     }
 }
 
-/// Opens the editor on `target`: a saved note's text, or an empty one;
-/// `live` shows a Markdown note's markup styled (steps LE1 to LE7), a text
-/// note opens as usual.
-fn edit(notes: &Notes, target: Target, live: bool, shell: &mut Shell) -> Mode {
+/// Opens the editor on `target`: a saved note's text, or an empty one. A
+/// Markdown note opens live, its markup styled (decision 0045); a text
+/// note, or one over `LIVE_MAX`, as written.
+fn edit(notes: &Notes, target: Target, shell: &mut Shell) -> Mode {
     let (body, own, title) = match &target {
         Target::Note(note) => {
             let note_ref = notes.note(*note);
@@ -768,13 +768,13 @@ fn edit(notes: &Notes, target: Target, live: bool, shell: &mut Shell) -> Mode {
             // For link suggestions into its own headings (decision 0075).
             editor: {
                 editor.set_note(own, markdown);
-                editor.set_live(live && markdown);
-                if live && markdown && body.len() > LIVE_MAX {
+                editor.set_live(markdown);
+                if markdown && body.len() > LIVE_MAX {
                     editor.tell("Too large for live mode: shown as written.");
                 }
                 editor
             },
-            view: if live && markdown {
+            view: if markdown {
                 View::live()
             } else {
                 View::default()

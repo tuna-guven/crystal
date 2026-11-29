@@ -1313,7 +1313,7 @@ fn edit_saves_when_leaving_and_previews() {
     steps.push((SHELL_READY, b"edit plan\r".to_vec()));
     // End of the text, a new line; Ctrl+E saves it, then the preview.
     steps.push(("Ctrl+S save", b"\x1b[B\x1b[F\rdraft-line\x05".to_vec()));
-    steps.push(("preview", b"\x05".to_vec()));
+    steps.push(("q shell", b"\x05".to_vec()));
     // Back in the editor, saved: change again and leave, which saves.
     steps.push(("Saved.", b"!\x11".to_vec()));
     steps.push((SHELL_READY, b"quit\r".to_vec()));
@@ -1329,9 +1329,9 @@ fn edit_saves_when_leaving_and_previews() {
     assert!(ok, "{output}");
 }
 
-/// `edit --live` (step LE6): the title says `live`, a line away from the
-/// cursor shows its text without its markup, and Ctrl+S saves the
-/// Markdown as written: the plain editor shows it again, markup and all.
+/// `edit` is live (step LE6): the title says `live`, a line away from
+/// the cursor shows its text without its markup, and Ctrl+S saves the
+/// Markdown as written: `search` shows it, markup and all.
 #[test]
 fn live_edit_styles_and_saves_the_markdown() {
     let (home, _) = home_with_vault("editor_live");
@@ -1340,15 +1340,14 @@ fn live_edit_styles_and_saves_the_markdown() {
     steps.push(("Create", b"y\r".to_vec()));
     steps.push(("Markdown", b"\r".to_vec()));
     steps.push(("Ctrl+S save", b"# Plan\r**qzx** end\x13\x11".to_vec()));
-    steps.push((SHELL_READY, b"edit --live missing\r".to_vec()));
-    steps.push(("Create it with edit NAME first.", b"quit\r".to_vec()));
+    steps.push((SHELL_READY, b"quit\r".to_vec()));
     let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
     assert!(ok, "{output}");
 
     // Live: the cursor stays on the first line, so the second is styled
     // and never drawn as written. A typed `x` and a save.
     let mut steps = pass_step(PASS);
-    steps.push((SHELL_READY, b"edit --live plan\r".to_vec()));
+    steps.push((SHELL_READY, b"edit plan\r".to_vec()));
     steps.push(("live", b"x\x13".to_vec()));
     steps.push(("Saved.", b"\x11".to_vec()));
     steps.push((SHELL_READY, b"quit\r".to_vec()));
@@ -1358,11 +1357,12 @@ fn live_edit_styles_and_saves_the_markdown() {
     assert!(shown.contains("qzx end"), "{shown:?}");
     assert!(!shown.contains("**qzx**"), "{shown:?}");
 
-    // As written in the plain editor: the markup kept, the `x` saved.
+    // As written: the markup kept, the `x` saved.
     let mut steps = pass_step(PASS);
-    steps.push((SHELL_READY, b"edit plan\r".to_vec()));
-    steps.push(("Ctrl+S save", b"\x11".to_vec()));
-    steps.push((SHELL_READY, b"quit\r".to_vec()));
+    // Words are drawn one by one: the waits are on single words.
+    steps.push((SHELL_READY, b"search Plan\r".to_vec()));
+    steps.push(("x#", b"search qzx\r".to_vec()));
+    steps.push(("**qzx**", b"quit\r".to_vec()));
     let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
     assert!(ok, "{output}");
     let shown = visible(&output);
@@ -1393,14 +1393,14 @@ fn preview_edits_the_note_a_link_led_to() {
     steps.push(("Ctrl+S save", b"see [[omega]]\x13".to_vec()));
     // Saved: preview, follow the link, Ctrl+E edits omega.
     steps.push(("Saved.", b"\x05".to_vec()));
-    steps.push(("preview", b"n\r".to_vec()));
+    steps.push(("q shell", b"n\r".to_vec()));
     steps.push(("zz", b"\x05".to_vec()));
     steps.push(("Ctrl+S save", b"!\x13".to_vec()));
     steps.push(("Saved.", b"\x11".to_vec()));
     // A change in alpha: Ctrl+E saves it, so Ctrl+E on omega edits it.
     steps.push((SHELL_READY, b"edit alpha\r".to_vec()));
     steps.push(("Ctrl+S save", b"x\x05".to_vec()));
-    steps.push(("preview", b"n\r".to_vec()));
+    steps.push(("q shell", b"n\r".to_vec()));
     steps.push(("!zz", b"\x05".to_vec()));
     steps.push(("Ctrl+S save", b"\x11".to_vec()));
     steps.push((SHELL_READY, b"view alpha\r".to_vec()));
@@ -1433,7 +1433,7 @@ fn viewer_keys_are_the_same_however_a_note_was_reached() {
     steps.push(("Ctrl+S save", b"see [[omega]]\x13".to_vec()));
     // alpha's preview, the link to omega, Ctrl+E edits omega (live).
     steps.push(("Saved.", b"\x05".to_vec()));
-    steps.push(("preview", b"n\r".to_vec()));
+    steps.push(("q shell", b"n\r".to_vec()));
     steps.push(("zz", b"\x05".to_vec()));
     // omega's preview: Backspace is alpha's, q the shell.
     steps.push(("live", b"\x05".to_vec()));
@@ -1466,7 +1466,8 @@ fn mouse_clicks_and_drags_in_the_editor_only() {
     let mut steps = pass_step(PASS);
     steps.push((SHELL_READY, b"edit plan\r".to_vec()));
     steps.push(("Create", b"y\r".to_vec()));
-    steps.push(("Markdown", b"\r".to_vec()));
+    // A text note: a Markdown one opens live (mode 1003, no gutter).
+    steps.push(("Markdown", b"t\r".to_vec()));
     // Row 2 is the text's first row; columns 1 and 2 are the gutter's
     // `1 `, so `a` is at column 3. A click there, then X: `Xab`. A drag
     // from column 4 (`a`) to 5 (`b`) selects `a`; Y replaces it: `XYb`.
@@ -1578,7 +1579,7 @@ fn live_editor_follows_links() {
     create_note(&home, "plan", "# Plan\r\r## Checks\r\rlast");
     create_note(&home, "today", "see [[plan#Checks");
     let mut steps = pass_step(PASS);
-    steps.push((SHELL_READY, b"edit --live today\r".to_vec()));
+    steps.push((SHELL_READY, b"edit today\r".to_vec()));
     // `  xsee plan#Checks` on row 2: the link from column 8 (1-based).
     // The editor's key line: "live" is in the command's echo too.
     steps.push(("Ctrl+S save", b"x".to_vec()));
@@ -1586,7 +1587,7 @@ fn live_editor_follows_links() {
     // One word: the frame writer draws words one by one.
     steps.push(("Unsaved", b"\x11\x11".to_vec()));
     // Saved as it was: `  see plan#Checks`, the link from column 7.
-    steps.push((SHELL_READY, b"edit --live today\r".to_vec()));
+    steps.push((SHELL_READY, b"edit today\r".to_vec()));
     steps.push(("Ctrl+S save", b"\x1b[<0;8;2M\x1b[<0;8;2m".to_vec()));
     steps.push(("last", b"\x11".to_vec()));
     steps.push((SHELL_READY, b"quit\r".to_vec()));

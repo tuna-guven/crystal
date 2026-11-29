@@ -45,10 +45,10 @@ Commands:
   search TEXT   notes whose name or text holds TEXT (ignoring case)
   view NAME     the note, full screen: Tab folds a heading, n/N and Enter
                 follow [[links]], Backspace back, b backlinks, q returns here
-  edit NAME     the note in the editor: Ctrl+S saves, Ctrl+E shows it
-                rendered, Ctrl+Q closes. A missing NAME (FOLDER/NAME in
-                a folder) is created after you type y, as Markdown or
-                text; it exists once Ctrl+S saves it. --live NAME: styled
+  edit NAME     the note in the editor, styled where you are not typing:
+                Ctrl+S saves, Ctrl+E shows it rendered, Ctrl+Q closes. A
+                missing NAME (FOLDER/NAME in a folder) is created after
+                you type y, as Markdown or text, once Ctrl+S saves it
   mv OLD NEW    rename or move a note; [[links]] to it follow
   rm NAME       delete a note for good, after you type y
   links         every [[link]] that leads nowhere

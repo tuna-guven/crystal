@@ -29,8 +29,9 @@ note rendered, the cursor's line where it was, Ctrl+Q saves and closes), creatin
 type (Markdown or text), shown dimmed after every name. In the editor the
 mouse places the cursor, selects (drag, double and triple click) and
 scrolls; after `[[` it suggests notes to link, filtered as you type.
-`edit --live` (an experiment) shows the Markdown styled on every line
-but the cursor's, as in Obsidian's live preview.
+`edit` shows a Markdown note's Markdown styled on every line but the
+cursor's, as in Obsidian's live preview (live mode); a text note shows
+as written.
 
 ## Steps CB1 to CB16 (callouts as boxes, not quotes)
 

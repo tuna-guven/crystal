@@ -1,8 +1,8 @@
-//! Live mode's runs (`edit --live`, steps LE1 to LE7, LR1, LI1, LI2):
-//! which bytes of the editor's text are shown, hidden or replaced, and in
-//! which style; which elements the cursor reveals; and each line's layout
-//! (`layout`: the viewer's indent, list markers, quote bars and heading
-//! icons, standing in for the line's leading markup).
+//! Live mode's runs (`edit` of a Markdown note, steps LE1 to LE7, LR1,
+//! LI1, LI2): which bytes of the editor's text are shown, hidden or
+//! replaced, and in which style; which elements the cursor reveals; and
+//! each line's layout (`layout`: the viewer's indent, list markers, quote
+//! bars and heading icons, standing in for the line's leading markup).
 //!
 //! The text is parsed with pulldown-cmark, as the viewer parses it
 //! (`md::events`), keeping each event's source range. Text the

@@ -445,8 +445,9 @@ comments included, and 790 of tests). After a `#` or `^` in the link
 the list shows that note's headings or blocks instead, and choosing a
 block without an id gives it one ([0075](#0075)); while any list is
 open, the key line names what it lists and its keys.
-`edit --live NAME`, an experiment asked for to match Obsidian's live
-preview (no security benefit; about 2 600 lines of code, comments
+Live mode, how `edit NAME` opens every Markdown note (no command
+opens one as written since 2026-11-29: one way to edit), asked for to
+match Obsidian's live preview (no security benefit; about 2 600 lines of code, comments
 included, and 1 750 of tests, folding, link clicks, boxed tables and
 typing in them included), draws a Markdown note with its markup
 hidden and its text styled as in the viewer, without line numbers.
@@ -537,8 +538,8 @@ the Markdown as written. Every grapheme drawn is the note's own,
 through the same checks as below, or a fixed string (an icon, `•`,
 `│`, spaces, a rule); text the parser decodes is never drawn. The whole
 note is parsed on every frame (about 62 ms for 1 MiB in a release
-build), so a note over 1 MiB is drawn as written. `--live` never
-creates a note, and a text note opens as usual.
+build), so a note over 1 MiB is drawn as written, as a text note
+always is.
 A Helix-style modal editor was
 written in part and removed: far more code on hostile text. Ctrl+Z is a
 key, so keyboard suspend is gone (an outside `SIGTSTP` still works,
@@ -1089,7 +1090,7 @@ at once, a change to the save path).
 *2026-11-19.* While the viewer or the editor's Ctrl+E preview shows,
 Crystal asks the terminal for mouse reports with every movement (mode
 1003, with 1006, SGR coordinates; the editor keeps 1002, [0073](#0073),
-except in live mode, `edit --live`, which takes 1003 too for the same
+except in live mode, a Markdown note's editor, which takes 1003 too for the same
 heading markers, [0045](#0045)).
 A left click on an internal link follows it, to its note, heading or
 `^block`, as n/N and Enter do, and Backspace goes back; a broken link
