@@ -47,6 +47,18 @@ pub struct Notes {
     headings: Vec<Vec<Zeroizing<String>>>,
     /// Block ids per note.
     blocks: Vec<Vec<Zeroizing<String>>>,
+    /// Every note's `aliases` (LK6), in note order: offered by the `[[`
+    /// suggestions, never a link target (as in Obsidian).
+    aliases: Vec<Alias>,
+}
+
+/// One of a note's `aliases` (LK6): the note, the alias as written, and
+/// the note's name to show dimmed after it in the suggestions. No Debug:
+/// note text.
+pub struct Alias {
+    pub note: usize,
+    pub alias: Zeroizing<String>,
+    pub after: Zeroizing<String>,
 }
 
 /// How a link was written (LK2, decision 0082).
@@ -142,6 +154,7 @@ impl Notes {
             links: Vec::new(),
             headings: Vec::new(),
             blocks: Vec::new(),
+            aliases: Vec::new(),
             contents,
         };
         notes.reindex();
@@ -159,6 +172,7 @@ impl Notes {
         self.links = Vec::with_capacity(count);
         self.headings = Vec::with_capacity(count);
         self.blocks = Vec::with_capacity(count);
+        self.aliases = Vec::new();
         let notes = self;
         for index in 0..count {
             let note = &notes.contents.notes[index];
@@ -176,12 +190,24 @@ impl Notes {
                 links,
                 headings,
                 blocks,
+                aliases,
             } = match kind_of(note.title.as_str()) {
                 Kind::Markdown => scan(note.body.as_str()),
                 Kind::Plain => Scan::default(),
             };
             notes.headings.push(headings);
             notes.blocks.push(blocks);
+            for alias in aliases {
+                let name = full_name(&notes.contents.notes[index]);
+                let mut after = Zeroizing::new(String::with_capacity(name.len() + 2));
+                after.push_str("  ");
+                after.push_str(&name);
+                notes.aliases.push(Alias {
+                    note: index,
+                    alias,
+                    after,
+                });
+            }
             for tag in tags {
                 let entry = notes
                     .tags
@@ -660,6 +686,11 @@ impl Notes {
             .map_or(Found::None, Found::One)
     }
 
+    /// Every note's aliases, in note order (LK6).
+    pub fn aliases(&self) -> &[Alias] {
+        &self.aliases
+    }
+
     /// The headings of a note, in order, as links match them: for the
     /// editor's link suggestions (decision 0075).
     pub fn headings(&self, index: usize) -> &[Zeroizing<String>] {
@@ -732,6 +763,7 @@ struct Scan {
     links: Vec<Link>,
     headings: Vec<Zeroizing<String>>,
     blocks: Vec<Zeroizing<String>>,
+    aliases: Vec<Zeroizing<String>>,
 }
 
 /// Obsidian tags, wikilink targets, headings and block ids in Markdown;
@@ -739,6 +771,7 @@ struct Scan {
 fn scan(body: &str) -> Scan {
     let mut tags = Vec::new();
     let mut links = Vec::new();
+    let mut aliases = Vec::new();
     let mut headings = Vec::new();
     let mut heading: Option<Zeroizing<String>> = None;
     let mut in_code = false;
@@ -767,6 +800,20 @@ fn scan(body: &str) -> Scan {
                     target: Zeroizing::new(t.to_owned()),
                     form: Form::Wiki,
                 }));
+                // `aliases` (Obsidian's key, any case), a list or one
+                // value; an empty one is none (LK6).
+                for prop in props::props(inner) {
+                    if let props::Prop::Field { key, values } = prop
+                        && inner[key].eq_ignore_ascii_case("aliases")
+                    {
+                        let found = values.into_iter().map(|v| inner[v].trim());
+                        aliases.extend(
+                            found
+                                .filter(|v| !v.is_empty())
+                                .map(|v| Zeroizing::new(v.to_owned())),
+                        );
+                    }
+                }
             }
             // The heading's source is at least as long as its text
             // (entities only shrink), so the buffer never reallocates.
@@ -841,6 +888,7 @@ fn scan(body: &str) -> Scan {
         links,
         headings,
         blocks,
+        aliases,
     }
 }
 

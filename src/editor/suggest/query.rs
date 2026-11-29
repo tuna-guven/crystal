@@ -120,24 +120,34 @@ pub fn target(text: &str, cursor: usize) -> Option<Query> {
 }
 
 /// The notes whose full name holds every word of `query`, ignoring case,
-/// as indexes: those whose title starts with the whole query first, then
+/// and the aliases that do (LK6), as indexes: a note's below
+/// `notes.len()`, alias `k` (`Notes::aliases`) as `notes.len() + k`.
+/// Those whose title (or alias) starts with the whole query first, then
 /// by name (`cmp_ci`, as `ls` sorts), at most `MAX_MATCHES` of them. A
-/// blank query matches every note.
+/// blank query matches every note and alias.
 pub fn matches(query: &str, notes: &Notes) -> Vec<usize> {
     let whole = query.trim();
-    let mut found: Vec<usize> = (0..notes.len())
+    let aliases = notes.aliases();
+    // What an entry is matched, started and sorted by.
+    let name = |i: usize| match i.checked_sub(notes.len()) {
+        None => notes.name(i),
+        Some(k) => aliases[k].alias.as_str(),
+    };
+    let title = |i: usize| match i.checked_sub(notes.len()) {
+        None => notes.note(i).title.as_str(),
+        Some(k) => aliases[k].alias.as_str(),
+    };
+    let mut found: Vec<usize> = (0..notes.len() + aliases.len())
         .filter(|&i| {
-            let name = notes.name(i);
+            let name = name(i);
             query.split_whitespace().all(|word| contains_ci(name, word))
         })
         .collect();
     // `true` sorts after `false`: put "starts with" first by comparing
     // the negation.
     let order = |&a: &usize, &b: &usize| {
-        let late = |i: usize| !starts_ci(notes.note(i).title.as_str(), whole);
-        late(a)
-            .cmp(&late(b))
-            .then_with(|| cmp_ci(notes.name(a), notes.name(b)))
+        let late = |i: usize| !starts_ci(title(i), whole);
+        late(a).cmp(&late(b)).then_with(|| cmp_ci(name(a), name(b)))
     };
     // Only the best `MAX_MATCHES` are kept, found without sorting the rest:
     // in a vault of 100 000 notes, sorting every match cost 170 ms a key.

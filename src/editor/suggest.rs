@@ -222,6 +222,12 @@ impl Editor {
         let list = self.suggestions.as_ref()?;
         let &entry = list.entries.get(row)?;
         match list.source {
+            // An alias (LK6): marked as Obsidian marks it, its note's name
+            // dimmed after it.
+            Source::Notes if entry >= notes.len() => {
+                let alias = notes.aliases().get(entry - notes.len())?;
+                Some(("↪ ", alias.alias.as_str(), alias.after.as_str()))
+            }
             Source::Notes => {
                 let name = (entry < notes.len()).then(|| notes.name(entry))?;
                 let (folder, title) = match name.rfind('/') {
@@ -431,6 +437,8 @@ impl Editor {
         };
         // A block's id, copied out of the text it may be in (zeroizing).
         let id: Zeroizing<String>;
+        // A link chosen by alias, `title|alias` (LK6).
+        let aliased: Zeroizing<String>;
         // The list was made from these notes and this text; the checks
         // keep a stale index from panicking.
         let Some(&entry) = list.entries.get(list.highlight) else {
@@ -438,6 +446,20 @@ impl Editor {
         };
         let (range, link) = match (list.source, q.fragment) {
             (Source::Notes, None) if entry < notes.len() => (q.name, link_text(notes, entry)),
+            // As Obsidian writes it: the note, the alias its shown text.
+            (Source::Notes, None) => {
+                let Some(alias) = notes.aliases().get(entry - notes.len()) else {
+                    return;
+                };
+                let to = link_text(notes, alias.note);
+                let mut link =
+                    Zeroizing::new(String::with_capacity(to.len() + 1 + alias.alias.len()));
+                link.push_str(to);
+                link.push('|');
+                link.push_str(&alias.alias);
+                aliased = link;
+                (q.name, aliased.as_str())
+            }
             (Source::Headings(note), Some((Part::Heading, typed))) => {
                 let heading = match note {
                     Some(note) if note < notes.len() => notes.headings(note).get(entry),
@@ -522,11 +544,52 @@ mod tests {
         }
     }
 
-    /// The names the open list shows, in order; empty when closed.
+    /// The names the open list shows, in order (an alias as `↪ alias`);
+    /// empty when closed.
     fn listed(ed: &Editor, n: &Notes) -> Vec<String> {
         ed.suggestions().map_or_else(Vec::new, |list| {
-            list.entries.iter().map(|&i| n.name(i).to_owned()).collect()
+            let name = |i: usize| match i.checked_sub(n.len()) {
+                None => n.name(i).to_owned(),
+                Some(k) => format!("↪ {}", n.aliases()[k].alias.as_str()),
+            };
+            list.entries.iter().map(|&i| name(i)).collect()
         })
+    }
+
+    /// Aliases (LK6): listed with the notes, matched and sorted as titles,
+    /// drawn `↪ alias` with the note's name dimmed after it; choosing one
+    /// writes `[[title|alias]]` (the full name when the title is shared),
+    /// as Obsidian does. A blank alias is none.
+    #[test]
+    fn aliases_are_suggested_and_written_as_shown_text() {
+        let n = notes(vec![
+            note(
+                1,
+                "animals",
+                "Dog",
+                "---\naliases:\n  - Doggo\n  - Woofer\n  - \"\"\n---\n",
+            ),
+            note(2, "", "Woofer park", ""),
+            note(3, "work", "plan", "---\nAliases: Roadmap\n---\n"),
+            note(4, "", "plan", ""),
+        ]);
+        let (mut ed, mut clip) = at_end("");
+        send(&mut ed, &mut clip, &n, chars("[[woof"));
+        assert_eq!(listed(&ed, &n), ["↪ Woofer", "Woofer park"]);
+        assert_eq!(
+            ed.suggestion_label(0, &n),
+            Some(("↪ ", "Woofer", "  animals/Dog"))
+        );
+        send(&mut ed, &mut clip, &n, [Key::Enter]);
+        assert_eq!(ed.text(), "[[Dog|Woofer]]");
+        // A shared title: the full name.
+        let (mut ed, mut clip) = at_end("");
+        send(&mut ed, &mut clip, &n, chars("[[road"));
+        assert_eq!(listed(&ed, &n), ["↪ Roadmap"]);
+        send(&mut ed, &mut clip, &n, [Key::Tab]);
+        assert_eq!(ed.text(), "[[work/plan|Roadmap]]");
+        // An alias is no link target.
+        assert_eq!(n.find("Doggo"), Found::None);
     }
 
     pub(super) fn chars(text: &str) -> Vec<Key> {
