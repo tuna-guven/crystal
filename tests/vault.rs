@@ -11,29 +11,17 @@ mod common;
 use common::*;
 use std::path::{Path, PathBuf};
 
-/// A HOME with one vault, `diary`, made by `crystal init` with `PASS`.
+/// A HOME with one vault, `diary`, made by `crystal init`; `code(&home)`
+/// is its passphrase.
 fn home_with_vault(test: &str) -> (PathBuf, PathBuf) {
     let home = private_home(test);
-    init(&home, "diary", PASS);
+    init_vault(&home, "diary");
     let vault = vault_path(&home, "diary");
     (home, vault)
 }
 
 fn vault_path(home: &Path, name: &str) -> PathBuf {
     home.join(".local/share/crystal").join(name)
-}
-
-/// Runs `crystal init NAME` in `home` with passphrase `pass`; returns the
-/// output.
-fn init(home: &Path, name: &str, pass: &str) -> String {
-    let mut steps = init_steps();
-    if pass != PASS {
-        steps[0].1 = format!("{pass}\r").into_bytes();
-        steps[1].1 = format!("{pass}\r").into_bytes();
-    }
-    let (ok, output) = dialog(&format!("'{BIN}' init {name}"), home, &steps);
-    assert!(ok, "init {name}: {output}");
-    output
 }
 
 fn pass_step(pass: &str) -> Vec<(&'static str, Vec<u8>)> {
@@ -50,10 +38,14 @@ fn unlock_ok(home: &Path, name: &str, pass: &str) -> String {
     visible(&output)
 }
 
-/// Tries to unlock `diary` with `PASS`; it must be refused with a message
+/// Tries to unlock `diary` with its passphrase; it must be refused with a message
 /// containing `expected`, and never show HOME's path or the passphrase.
 fn assert_refused(home: &Path, expected: &str) {
-    let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), home, &pass_step(PASS));
+    let (ok, output) = dialog(
+        &format!("'{BIN}' unlock diary"),
+        home,
+        &pass_step(&code(home)),
+    );
     assert!(!ok, "unlocked: {output}");
     assert!(output.contains(expected), "want {expected:?}: {output}");
     assert!(!output.contains("notes unlocked"), "{output}");
@@ -71,9 +63,10 @@ fn assert_refused_before_prompt(home: &Path, expected: &str) {
 
 /// No refusal names a path, the passphrase or the vault name.
 fn assert_no_leak(home: &Path, output: &str) {
+    let pass = code(home);
     let home = home.to_str().unwrap();
     assert!(!output.contains(home), "path shown: {output}");
-    assert!(!output.contains(PASS), "passphrase shown: {output}");
+    assert!(!output.contains(&pass), "passphrase shown: {output}");
     assert!(!output.contains("diary"), "name shown: {output}");
 }
 
@@ -115,11 +108,11 @@ fn state_files(home: &Path) -> Vec<String> {
 #[test]
 fn init_then_unlock() {
     let (home, _) = home_with_vault("unlock_ok");
-    let output = unlock_ok(&home, "diary", PASS);
+    let output = unlock_ok(&home, "diary", &code(&home));
     assert!(output.contains("0 notes unlocked"), "{output}");
-    assert!(!output.contains(PASS), "{output}");
+    assert!(!output.contains(&code(&home)), "{output}");
     // A second unlock works the same.
-    unlock_ok(&home, "diary", PASS);
+    unlock_ok(&home, "diary", &code(&home));
 }
 
 #[test]
@@ -168,7 +161,7 @@ fn older_vault_needs_restore() {
     std::fs::write(&counter, b"2\n").unwrap();
     let question = "Type restore to accept: ";
 
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((question, b"yes\r".to_vec()));
     let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
     assert!(
@@ -186,7 +179,7 @@ fn older_vault_needs_restore() {
     assert_no_leak(&home, &output);
     assert_eq!(std::fs::read(&counter).unwrap(), b"2\n");
 
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((question, b"restore\r".to_vec()));
     steps.push((SHELL_READY, b"quit\r".to_vec()));
     let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
@@ -195,7 +188,7 @@ fn older_vault_needs_restore() {
         "{output}"
     );
     assert_eq!(std::fs::read(&counter).unwrap(), b"1\n");
-    let output = unlock_ok(&home, "diary", PASS);
+    let output = unlock_ok(&home, "diary", &code(&home));
     assert!(!output.contains("older than"), "{output}");
 }
 
@@ -215,7 +208,7 @@ fn restore_question_times_out() {
     let timed_out = "no answer in time: Crystal quit, wiping the vault from memory; \
                      nothing was changed";
 
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((question, b"r".to_vec()));
     for key in [b"e", b"s", b"t", b"o"] {
         steps.push(("", PAUSE_ONE_SECOND.to_vec()));
@@ -232,7 +225,7 @@ fn restore_question_times_out() {
     assert_eq!(std::fs::read(&counter).unwrap(), b"2\n");
 
     // Nothing was accepted: the question comes again.
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((question, b"no\r".to_vec()));
     let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
     assert!(
@@ -242,14 +235,16 @@ fn restore_question_times_out() {
     assert_eq!(std::fs::read(&counter).unwrap(), b"2\n");
 }
 
-/// Another of your vaults moved in under this name: it decrypts with the
-/// same passphrase, but it is not the vault pinned to the name.
+/// Another of your vaults moved in under this name: typed with its own
+/// passphrase, it decrypts, but it is not the vault pinned to the name.
 #[test]
 fn refuses_swapped_vault() {
     let (home, vault) = home_with_vault("vault_swapped");
-    init(&home, "other", PASS);
+    let other = init_vault(&home, "other");
     std::fs::rename(&vault, vault_path(&home, "original")).unwrap();
     std::fs::rename(vault_path(&home, "other"), &vault).unwrap();
+    // `assert_refused` types `diary.code`.
+    std::fs::write(home.join("diary.code"), other).unwrap();
     assert_refused(
         &home,
         "not the vault this name was pinned to on this device",
@@ -331,7 +326,7 @@ fn refuses_work_factor_beyond_locked_memory() {
     let (ok, output) = dialog(
         &format!("prlimit --memlock=2147483648:2147483648 '{BIN}' unlock diary"),
         &home,
-        &pass_step(PASS),
+        &pass_step(&code(&home)),
     );
     assert!(!ok, "unlocked: {output}");
     assert!(
@@ -373,12 +368,14 @@ fn refuses_truncated_identity() {
     assert_refused(&home, "identity.age: the encrypted file is damaged");
 }
 
-/// identity.age from another vault under the same passphrase: it opens,
-/// but vault.age is not encrypted to that key.
+/// identity.age from another vault, typed with that vault's passphrase:
+/// it opens, but vault.age is not encrypted to that key.
 #[test]
 fn refuses_identity_of_another_vault() {
     let (home, vault) = home_with_vault("identity_swapped");
-    init(&home, "other", PASS);
+    let other = init_vault(&home, "other");
+    // `assert_refused` types `diary.code`.
+    std::fs::write(home.join("diary.code"), other).unwrap();
     std::fs::copy(
         vault_path(&home, "other").join("identity.age"),
         vault.join("identity.age"),
@@ -502,11 +499,11 @@ fn first_unlock_on_a_device_says_so_once() {
     std::fs::remove_file(&counter).unwrap();
     std::fs::remove_file(&pin).unwrap();
     let first = "First unlock of this vault on this device";
-    let output = unlock_ok(&home, "diary", PASS);
+    let output = unlock_ok(&home, "diary", &code(&home));
     assert!(output.contains(first), "{output}");
     assert_eq!(std::fs::read(&counter).unwrap(), b"1\n");
     assert_eq!(std::fs::read(&pin).unwrap(), pinned);
-    let output = unlock_ok(&home, "diary", PASS);
+    let output = unlock_ok(&home, "diary", &code(&home));
     assert!(!output.contains(first), "{output}");
 }
 
@@ -528,7 +525,7 @@ fn a_vault_copied_to_another_device_opens_there() {
         let file = file.unwrap();
         std::fs::copy(file.path(), copy.join(file.file_name())).unwrap();
     }
-    let output = unlock_ok(&home, "diary", PASS);
+    let output = unlock_ok(&home, "diary", &code(&first));
     assert!(output.contains("First unlock of this vault"), "{output}");
     assert_eq!(
         std::fs::read(state_dir(&home).join("diary.pin")).unwrap(),
@@ -538,75 +535,34 @@ fn a_vault_copied_to_another_device_opens_there() {
 
 // ---- crystal init ----
 
-/// The passphrase is typed twice; a mismatch creates nothing and shows
-/// neither entry.
+/// decision 0083: init shows a generated passphrase and asks nothing
+/// else: no choice, no repeat, no recovery code (roadmap K0), and no
+/// `identity.backup.age`. The code unlocks, also typed in lower case
+/// without hyphens.
 #[test]
-fn init_refuses_mismatched_new_passphrase() {
-    let home = private_home("init_mismatch");
-    let steps = vec![
-        (NEW_PROMPT, format!("{PASS}\r").into_bytes()),
-        (REPEAT, b"correct-horse-batterz\r".to_vec()),
-    ];
-    let (ok, output) = dialog(&format!("'{BIN}' init diary"), &home, &steps);
-    assert!(
-        !ok && output.contains("the passphrases do not match"),
-        "{output}"
-    );
-    assert!(
-        !output.contains(PASS) && !output.contains("batterz"),
-        "{output}"
-    );
-    assert!(!vault_path(&home, "diary").exists());
-}
-
-/// init asks for the passphrase twice and nothing else: there is no
-/// recovery code (roadmap K0), and no `identity.backup.age` is written.
-/// The new vault unlocks.
-#[test]
-fn init_asks_only_for_the_passphrase() {
-    let home = private_home("init_passphrase_only");
-    let output = init(&home, "diary", PASS);
-    assert!(
-        output.contains(
-            "Crystal recommends a passphrase of 8 or more random words, generated with \
-             KeePassDX or KeePassXC."
-        ),
-        "{output}"
-    );
-    assert!(!output.contains("ecovery"), "{output}");
-    assert!(
-        !vault_path(&home, "diary")
-            .join("identity.backup.age")
-            .exists()
-    );
-    unlock_ok(&home, "diary", PASS);
-}
-
-/// decision 0028: init refuses a new passphrase under 20 characters,
-/// before the repeat, and creates nothing.
-#[test]
-fn new_passphrase_needs_twenty_characters() {
-    let short = (NEW_PROMPT, b"nineteen-characters\r".to_vec());
-    let home = private_home("init_short_pass");
-    let (ok, output) = dialog(
-        &format!("'{BIN}' init diary"),
-        &home,
-        std::slice::from_ref(&short),
-    );
-    assert!(!ok && output.contains("at least 20 characters"), "{output}");
-    assert!(!output.contains(REPEAT), "{output}");
-    assert!(!vault_path(&home, "diary").exists());
+fn init_shows_a_generated_passphrase() {
+    let home = private_home("init_code");
+    let pass = init_vault(&home, "diary");
+    let dir = vault_path(&home, "diary");
+    assert!(!dir.join("identity.backup.age").exists());
+    let output = unlock_ok(&home, "diary", &pass);
+    assert!(!output.contains(&pass), "{output}");
+    let typed = pass.replace('-', "").to_lowercase();
+    unlock_ok(&home, "diary", &typed);
 }
 
 /// Each vault has its own passphrase.
 #[test]
 fn vaults_have_their_own_passphrases() {
     let (home, _) = home_with_vault("own_passphrases");
-    let other = "a-second-vault-passphrase";
-    init(&home, "work", other);
-    unlock_ok(&home, "work", other);
-    unlock_ok(&home, "diary", PASS);
-    let (ok, output) = dialog(&format!("'{BIN}' unlock work"), &home, &pass_step(PASS));
+    let other = init_vault(&home, "work");
+    assert_ne!(other, code(&home));
+    unlock_ok(&home, "work", &other);
+    let (ok, output) = dialog(
+        &format!("'{BIN}' unlock work"),
+        &home,
+        &pass_step(&code(&home)),
+    );
     assert!(
         !ok && output.contains("does not open with this passphrase"),
         "{output}"
@@ -615,33 +571,31 @@ fn vaults_have_their_own_passphrases() {
 
 // ---- crystal passwd ----
 
-const NEW_PASS: &str = "a-new-passphrase-for-diary";
 const PASSWD_DONE: &str = "The passphrase and the vault key were changed.";
 
-/// `crystal passwd diary`: the current passphrase `old`, then `new` twice.
-fn passwd(home: &Path, old: &str, new: &str) -> (bool, String) {
-    let steps = vec![
+/// The steps of `crystal passwd diary`: the current passphrase `old`,
+/// then Enter at the new one.
+fn passwd_steps(old: &str) -> Vec<(&'static str, Vec<u8>)> {
+    vec![
         (PROMPT, format!("{old}\r").into_bytes()),
-        (NEW_PROMPT, format!("{new}\r").into_bytes()),
-        (REPEAT, format!("{new}\r").into_bytes()),
-    ];
-    dialog(&format!("'{BIN}' passwd diary"), home, &steps)
+        (NEW_CODE, b"\r".to_vec()),
+    ]
 }
 
-/// The main story (decision 0065): the new passphrase unlocks the vault,
-/// the old one does not, and the notes are still there. Neither
-/// passphrase is shown. identity.age and vault.age both change.
+/// The main story (decision 0065): the new passphrase, generated and
+/// shown (decision 0083), unlocks the vault, the old one does not, and
+/// the old one is never shown. identity.age and vault.age both change.
 #[test]
 fn passwd_changes_the_passphrase() {
     let (home, vault) = home_with_vault("passwd");
+    let old = code(&home);
     let identity = std::fs::read(vault.join("identity.age")).unwrap();
     let vault_age = std::fs::read(vault.join("vault.age")).unwrap();
-    let (ok, output) = passwd(&home, PASS, NEW_PASS);
+    let (ok, output) = dialog(&format!("'{BIN}' passwd diary"), &home, &passwd_steps(&old));
     assert!(ok && output.contains(PASSWD_DONE), "{output}");
-    assert!(
-        !output.contains(PASS) && !output.contains(NEW_PASS),
-        "{output}"
-    );
+    assert!(!output.contains(&old), "{output}");
+    let new = shown_code(&output);
+    assert_ne!(new, old);
     assert_ne!(std::fs::read(vault.join("identity.age")).unwrap(), identity);
     assert_ne!(std::fs::read(vault.join("vault.age")).unwrap(), vault_age);
     // Two writes of vault.age: generation 1 + 2.
@@ -649,8 +603,8 @@ fn passwd_changes_the_passphrase() {
         std::fs::read(vault_counter(&home, "diary")).unwrap(),
         b"3\n"
     );
-    unlock_ok(&home, "diary", NEW_PASS);
-    let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &pass_step(PASS));
+    unlock_ok(&home, "diary", &new);
+    let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &pass_step(&old));
     assert!(
         !ok && output.contains("does not open with this passphrase"),
         "{output}"
@@ -661,8 +615,8 @@ fn passwd_changes_the_passphrase() {
     );
 }
 
-/// A wrong current passphrase, a short new one, or a cancel at any prompt
-/// changes nothing.
+/// A wrong current passphrase, or a cancel at either screen, changes
+/// nothing.
 #[test]
 fn passwd_refusals_change_nothing() {
     let (home, vault) = home_with_vault("passwd_refused");
@@ -675,34 +629,25 @@ fn passwd_refusals_change_nothing() {
         assert_eq!(std::fs::read(vault.join("vault.age")).unwrap(), before.1);
     };
 
-    let (ok, output) = passwd(&home, "not-the-passphrase", NEW_PASS);
+    let steps = passwd_steps("not-the-passphrase");
+    let (ok, output) = dialog(&format!("'{BIN}' passwd diary"), &home, &steps);
     assert!(
         !ok && output.contains("does not open with this passphrase"),
         "{output}"
     );
     unchanged();
 
-    let steps = vec![
-        (PROMPT, format!("{PASS}\r").into_bytes()),
-        (NEW_PROMPT, b"nineteen-characters\r".to_vec()),
-    ];
-    let (ok, output) = dialog(&format!("'{BIN}' passwd diary"), &home, &steps);
-    assert!(!ok && output.contains("at least 20 characters"), "{output}");
-    unchanged();
-
-    let all = [
-        (PROMPT, format!("{PASS}\r").into_bytes()),
-        (NEW_PROMPT, format!("{NEW_PASS}\r").into_bytes()),
-        (REPEAT, format!("{NEW_PASS}\r").into_bytes()),
-    ];
+    let all = passwd_steps(&code(&home));
     for cut in 0..all.len() {
-        let mut steps = all[..cut].to_vec();
-        steps.push((all[cut].0, b"abc\x03".to_vec()));
-        let (ok, output) = dialog(&format!("'{BIN}' passwd diary"), &home, &steps);
-        assert!(!ok && output.contains("cancelled"), "step {cut}: {output}");
-        unchanged();
+        for cancel in [&b"abc\x03"[..], b"\x1b"] {
+            let mut steps = all[..cut].to_vec();
+            steps.push((all[cut].0, cancel.to_vec()));
+            let (ok, output) = dialog(&format!("'{BIN}' passwd diary"), &home, &steps);
+            assert!(!ok && output.contains("cancelled"), "step {cut}: {output}");
+            unchanged();
+        }
     }
-    unlock_ok(&home, "diary", PASS);
+    unlock_ok(&home, "diary", &code(&home));
 }
 
 /// An older vault than this device has seen: passwd asks for `restore`
@@ -713,11 +658,7 @@ fn passwd_asks_before_accepting_an_older_vault() {
     let counter = vault_counter(&home, "diary");
     std::fs::write(&counter, b"5\n").unwrap();
     let identity = std::fs::read(vault.join("identity.age")).unwrap();
-    let mut steps = vec![
-        (PROMPT, format!("{PASS}\r").into_bytes()),
-        (NEW_PROMPT, format!("{NEW_PASS}\r").into_bytes()),
-        (REPEAT, format!("{NEW_PASS}\r").into_bytes()),
-    ];
+    let mut steps = passwd_steps(&code(&home));
     steps.push(("Type restore to accept: ", b"no\r".to_vec()));
     let (ok, _) = dialog(&format!("'{BIN}' passwd diary"), &home, &steps);
     assert!(!ok);
@@ -729,7 +670,7 @@ fn passwd_asks_before_accepting_an_older_vault() {
     let (ok, output) = dialog(&format!("'{BIN}' passwd diary"), &home, &steps);
     assert!(ok && output.contains(PASSWD_DONE), "{output}");
     assert_eq!(std::fs::read(&counter).unwrap(), b"3\n");
-    unlock_ok(&home, "diary", NEW_PASS);
+    unlock_ok(&home, "diary", &shown_code(&output));
 }
 
 // ---- crystal rm ----
@@ -739,14 +680,14 @@ fn passwd_asks_before_accepting_an_older_vault() {
 #[test]
 fn rm_keeps_the_other_vaults() {
     let (home, vault) = home_with_vault("rm_others");
-    init(&home, "other", PASS);
+    let other = init_vault(&home, "other");
     let steps = vec![(RM_CONFIRM, b"diary\r".to_vec())];
     let (ok, output) = dialog(&format!("'{BIN}' rm diary"), &home, &steps);
     assert!(ok && output.contains("The vault was deleted."), "{output}");
     assert!(!vault.exists());
     assert!(state_files(&home).contains(&"other.pin".to_owned()));
     assert!(!state_files(&home).contains(&"diary.pin".to_owned()));
-    unlock_ok(&home, "other", PASS);
+    unlock_ok(&home, "other", &other);
     let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &[]);
     assert!(
         !ok && output.contains("there is no vault with that name"),
@@ -762,7 +703,7 @@ fn rm_cancelled_deletes_nothing() {
     let (ok, output) = dialog(&format!("'{BIN}' rm diary"), &home, &steps);
     assert!(!ok && output.contains("cancelled"), "{output}");
     assert_eq!(std::fs::read_dir(&vault).unwrap().count(), 3);
-    unlock_ok(&home, "diary", PASS);
+    unlock_ok(&home, "diary", &code(&home));
 }
 
 // ---- the Crystal shell ----
@@ -783,7 +724,7 @@ fn after_leaving(output: &str) -> &str {
 #[test]
 fn shell_help_unknown_and_quit() {
     let (home, _) = home_with_vault("shell_basic");
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"help\r".to_vec()));
     steps.push(("Commands:", b"frobnicate now\r".to_vec()));
     steps.push(("unknown command: frobnicate", b"quit\r".to_vec()));
@@ -807,7 +748,7 @@ fn shell_help_unknown_and_quit() {
 #[test]
 fn lock_asks_again_and_starts_a_new_shell() {
     let (home, _) = home_with_vault("lock");
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit plan\r".to_vec()));
     steps.push(("Create", b"y\r".to_vec()));
     // Enter alone: Markdown (decision 0038).
@@ -816,7 +757,7 @@ fn lock_asks_again_and_starts_a_new_shell() {
     steps.push(("Saved.", b"\x11".to_vec()));
     steps.push((SHELL_READY, b"help\r".to_vec()));
     steps.push(("Commands:", b"lock\r".to_vec()));
-    steps.push((PROMPT, format!("{PASS}\r").into_bytes()));
+    steps.push((PROMPT, format!("{}\r", code(&home)).into_bytes()));
     steps.push(("unlocked.", b"quit\r".to_vec()));
     let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
     assert!(ok, "{output}");
@@ -837,12 +778,12 @@ fn lock_asks_again_and_starts_a_new_shell() {
 #[test]
 fn lock_screen_asks_again_after_a_wrong_passphrase() {
     let (home, _) = home_with_vault("lock_wrong");
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"lock\r".to_vec()));
     steps.push(("(oo)", b"wrong passphrase here\r".to_vec()));
     steps.push((
         "Wrong passphrase; try again.",
-        format!("{PASS}\r").into_bytes(),
+        format!("{}\r", code(&home)).into_bytes(),
     ));
     steps.push(("unlocked.", b"quit\r".to_vec()));
     let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
@@ -865,9 +806,9 @@ const LOCKED: &str = "I locked your vault";
 #[test]
 fn lock_screen_turns_off_paste_mode_and_shows_the_cursor() {
     let (home, _) = home_with_vault("lock_paste");
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"lock\r".to_vec()));
-    steps.push((LOCKED, format!("{PASS}\r").into_bytes()));
+    steps.push((LOCKED, format!("{}\r", code(&home)).into_bytes()));
     steps.push(("unlocked.", b"quit\r".to_vec()));
     let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
     assert!(ok, "{output}");
@@ -885,9 +826,9 @@ fn lock_screen_turns_off_paste_mode_and_shows_the_cursor() {
 #[test]
 fn arrows_at_the_lock_screen_are_ignored() {
     let (home, _) = home_with_vault("lock_arrows");
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"lock\r".to_vec()));
-    let keys = format!("\x1b[A\x1b[A\x1b[B\x1bOB{PASS}\x1b[C\r");
+    let keys = format!("\x1b[A\x1b[A\x1b[B\x1bOB{}\x1b[C\r", code(&home));
     steps.push((LOCKED, keys.into_bytes()));
     steps.push(("unlocked.", b"quit\r".to_vec()));
     let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
@@ -902,7 +843,8 @@ fn arrows_at_the_lock_screen_are_ignored() {
 #[test]
 fn resize_keeps_the_prompt_and_the_keys() {
     let (home, _) = home_with_vault("prompt_resize");
-    let (first, rest) = PASS.split_at(PASS.len() / 2);
+    let pass = code(&home);
+    let (first, rest) = pass.split_at(pass.len() / 2);
     let under_the_cow = format!("||\r\n\r\n{PROMPT}");
     let steps = [
         (under_the_cow.as_str(), first.as_bytes().to_vec()),
@@ -925,7 +867,7 @@ fn resize_keeps_the_prompt_and_the_keys() {
 #[test]
 fn esc_at_the_lock_screen_quits() {
     let (home, _) = home_with_vault("lock_esc");
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"lock\r".to_vec()));
     steps.push(("Passphrase: ", b"\x1b".to_vec()));
     let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
@@ -941,11 +883,11 @@ fn esc_at_the_lock_screen_quits() {
 #[cfg_attr(not(debug_assertions), ignore = "uses a debug-only test hook")]
 fn auto_lock_after_idle_and_unlock_again() {
     let (home, _) = home_with_vault("auto_lock");
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, Vec::new()));
     steps.push((
         "5 minutes idle; notes and history were wiped",
-        format!("{PASS}\r").into_bytes(),
+        format!("{}\r", code(&home)).into_bytes(),
     ));
     steps.push(("unlocked.", b"quit\r".to_vec()));
     let cmd = format!("'{BIN}' unlock --lock-after-for-test 2 diary");
@@ -963,7 +905,7 @@ fn auto_lock_after_idle_and_unlock_again() {
 #[cfg_attr(not(debug_assertions), ignore = "uses a debug-only test hook")]
 fn keys_restart_the_idle_time() {
     let (home, _) = home_with_vault("auto_lock_keys");
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"h".to_vec()));
     for key in [b"e", b"l", b"p", b"\r"] {
         steps.push(("", PAUSE_ONE_SECOND.to_vec()));
@@ -990,7 +932,7 @@ fn keys_restart_the_idle_time() {
 #[cfg_attr(not(debug_assertions), ignore = "uses a debug-only test hook")]
 fn auto_lock_saves_unsaved_edits_first() {
     let (home, _) = home_with_vault("auto_lock_save");
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit plan\r".to_vec()));
     steps.push(("Create", b"y\r".to_vec()));
     // A text note, opened again below by its shown name (decision 0038).
@@ -998,7 +940,7 @@ fn auto_lock_saves_unsaved_edits_first() {
     steps.push(("Ctrl+S save", b"draft-line".to_vec()));
     steps.push((
         "your unsaved edits were saved first",
-        format!("{PASS}\r").into_bytes(),
+        format!("{}\r", code(&home)).into_bytes(),
     ));
     steps.push(("unlocked.", b"view plan\r".to_vec()));
     steps.push(("previous", b"q".to_vec()));
@@ -1019,7 +961,7 @@ fn auto_lock_saves_unsaved_edits_first() {
 #[cfg_attr(not(debug_assertions), ignore = "uses a debug-only test hook")]
 fn auto_lock_says_when_edits_are_lost() {
     let (home, _) = home_with_vault("auto_lock_lost");
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit welcome\r".to_vec()));
     steps.push(("Ctrl+S save", b"x".to_vec()));
     steps.push(("Your edits could NOT be saved", b"\x1b".to_vec()));
@@ -1047,7 +989,7 @@ fn suspend_locks_first_then_stops() {
          [ \"$(sha256sum < $v)\" != \"$before\" ] && echo saved=yes || echo saved=no; \
          kill -CONT $p ) & wait $p"
     );
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit plan\r".to_vec()));
     steps.push(("Create", b"y\r".to_vec()));
     steps.push(("Markdown", b"\r".to_vec()));
@@ -1055,7 +997,7 @@ fn suspend_locks_first_then_stops() {
     steps.push(("Ctrl+S save", b"draft-line".to_vec()));
     steps.push((
         "Locked when Crystal was suspended; your unsaved edits were saved first.",
-        format!("{PASS}\r").into_bytes(),
+        format!("{}\r", code(&home)).into_bytes(),
     ));
     steps.push(("unlocked.", b"quit\r".to_vec()));
     let (ok, output) = dialog(&cmd, &home, &steps);
@@ -1080,7 +1022,7 @@ fn suspend_locks_first_then_stops() {
 #[test]
 fn shell_ctrl_d_quits() {
     let (home, _) = home_with_vault("shell_ctrl_d");
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"\x04".to_vec()));
     let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
     assert!(ok, "{output}");
@@ -1091,7 +1033,7 @@ fn shell_ctrl_d_quits() {
 #[test]
 fn shell_paste_is_never_a_command() {
     let (home, _) = home_with_vault("shell_paste");
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((
         SHELL_READY,
         b"\x1b[200~quit\r\n\x1b]52;c;aGk=\x07\x1b[201~".to_vec(),
@@ -1111,7 +1053,7 @@ fn shell_paste_is_never_a_command() {
 #[test]
 fn shell_commands_on_an_empty_vault() {
     let (home, _) = home_with_vault("shell_commands");
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     // Only cells that change are redrawn, so each step waits for a word
     // the previous answer did not have in the same place.
     steps.push((SHELL_READY, b"ls\r".to_vec()));
@@ -1132,7 +1074,7 @@ fn shell_commands_on_an_empty_vault() {
 /// passphrase.
 fn demo(test: &str, steps: &[(&str, &[u8])]) -> String {
     let (home, _) = home_with_vault(test);
-    let mut all = pass_step(PASS);
+    let mut all = pass_step(&code(&home));
     all.extend(steps.iter().map(|(wait, keys)| (*wait, keys.to_vec())));
     let (ok, output) = dialog(
         &format!("'{BIN}' unlock --demo-notes-for-test diary"),
@@ -1262,7 +1204,7 @@ fn vault_files(vault: &Path) -> Vec<String> {
 #[test]
 fn new_note_is_saved_and_opens_again() {
     let (home, vault) = home_with_vault("editor_new");
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit work/plan\r".to_vec()));
     steps.push(("Create", b"y\r".to_vec()));
     steps.push(("Markdown", b"\r".to_vec()));
@@ -1290,7 +1232,7 @@ fn new_note_is_saved_and_opens_again() {
     // the pager's status line, the end of its frame, and look for the
     // canary's hex digits, which the shell's frame never shows, without
     // the last one.
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push(("unlocked.", b"view work/plan\r".to_vec()));
     steps.push(("previous", b"q".to_vec()));
     steps.push((SHELL_READY, b"quit\r".to_vec()));
@@ -1305,7 +1247,7 @@ fn new_note_is_saved_and_opens_again() {
 #[test]
 fn edit_saves_when_leaving_and_previews() {
     let (home, _) = home_with_vault("editor_edit");
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit plan\r".to_vec()));
     steps.push(("Create", b"y\r".to_vec()));
     steps.push(("Markdown", b"\r".to_vec()));
@@ -1321,7 +1263,7 @@ fn edit_saves_when_leaving_and_previews() {
     assert!(ok, "{output}");
 
     // Saved: the new line and the "!" typed after it.
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push(("unlocked.", b"view plan\r".to_vec()));
     steps.push(("draft-line!", b"q".to_vec()));
     steps.push((SHELL_READY, b"quit\r".to_vec()));
@@ -1335,7 +1277,7 @@ fn edit_saves_when_leaving_and_previews() {
 #[test]
 fn live_edit_styles_and_saves_the_markdown() {
     let (home, _) = home_with_vault("editor_live");
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit plan\r".to_vec()));
     steps.push(("Create", b"y\r".to_vec()));
     steps.push(("Markdown", b"\r".to_vec()));
@@ -1346,7 +1288,7 @@ fn live_edit_styles_and_saves_the_markdown() {
 
     // Live: the cursor stays on the first line, so the second is styled
     // and never drawn as written. A typed `x` and a save.
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit plan\r".to_vec()));
     steps.push(("live", b"x\x13".to_vec()));
     steps.push(("Saved.", b"\x11".to_vec()));
@@ -1358,7 +1300,7 @@ fn live_edit_styles_and_saves_the_markdown() {
     assert!(!shown.contains("**qzx**"), "{shown:?}");
 
     // As written: the markup kept, the `x` saved.
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     // Words are drawn one by one: the waits are on single words.
     steps.push((SHELL_READY, b"search Plan\r".to_vec()));
     steps.push(("x#", b"search qzx\r".to_vec()));
@@ -1376,7 +1318,7 @@ fn live_edit_styles_and_saves_the_markdown() {
 #[test]
 fn preview_edits_the_note_a_link_led_to() {
     let (home, _) = home_with_vault("editor_preview_link");
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit omega\r".to_vec()));
     steps.push(("Create", b"y\r".to_vec()));
     steps.push(("Markdown", b"\r".to_vec()));
@@ -1386,7 +1328,7 @@ fn preview_edits_the_note_a_link_led_to() {
     assert!(ok, "{output}");
 
     // A fresh shell, so "Create" is alpha's question.
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit alpha\r".to_vec()));
     steps.push(("Create", b"y\r".to_vec()));
     steps.push(("Markdown", b"\r".to_vec()));
@@ -1417,7 +1359,7 @@ fn preview_edits_the_note_a_link_led_to() {
 #[test]
 fn viewer_keys_are_the_same_however_a_note_was_reached() {
     let (home, _) = home_with_vault("viewer_history");
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit omega\r".to_vec()));
     steps.push(("Create", b"y\r".to_vec()));
     steps.push(("Markdown", b"\r".to_vec()));
@@ -1426,7 +1368,7 @@ fn viewer_keys_are_the_same_however_a_note_was_reached() {
     let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
     assert!(ok, "{output}");
 
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit alpha\r".to_vec()));
     steps.push(("Create", b"y\r".to_vec()));
     steps.push(("Markdown", b"\r".to_vec()));
@@ -1463,7 +1405,7 @@ fn mouse_clicks_and_drags_in_the_editor_only() {
     const ON: &str = "\x1b[?1002h";
     const OFF: &str = "\x1b[?1002l";
     let (home, _) = home_with_vault("editor_mouse");
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit plan\r".to_vec()));
     steps.push(("Create", b"y\r".to_vec()));
     // A text note: a Markdown one opens live (mode 1003, no gutter).
@@ -1486,7 +1428,7 @@ fn mouse_clicks_and_drags_in_the_editor_only() {
     steps.push(("preview", b"\x05".to_vec()));
     steps.push(("Ctrl+S save", b"\x11".to_vec()));
     steps.push((SHELL_READY, b"lock\r".to_vec()));
-    steps.push((LOCKED, format!("{PASS}\r").into_bytes()));
+    steps.push((LOCKED, format!("{}\r", code(&home)).into_bytes()));
     steps.push(("unlocked.", b"view plan\r".to_vec()));
     steps.push(("kept", b"q".to_vec()));
     steps.push((SHELL_READY, b"quit\r".to_vec()));
@@ -1522,7 +1464,7 @@ fn link_suggestions_complete_links_by_key_and_click() {
     // with the earlier question, which a later wait for "Create" would
     // match too early.
     for name in ["garden", "plan"] {
-        let mut steps = pass_step(PASS);
+        let mut steps = pass_step(&code(&home));
         steps.push((SHELL_READY, format!("edit {name}\r").into_bytes()));
         steps.push(("Create", b"y\r".to_vec()));
         steps.push(("Markdown", b"\r".to_vec()));
@@ -1531,7 +1473,7 @@ fn link_suggestions_complete_links_by_key_and_click() {
         let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
         assert!(ok, "{output}");
     }
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit today\r".to_vec()));
     steps.push(("Create", b"y\r".to_vec()));
     steps.push(("Markdown", b"\r".to_vec()));
@@ -1559,7 +1501,7 @@ fn link_suggestions_complete_links_by_key_and_click() {
 
 /// Creates the Markdown note `name` holding `body`, one session.
 fn create_note(home: &Path, name: &str, body: &str) {
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(home));
     steps.push((SHELL_READY, format!("edit {name}\r").into_bytes()));
     steps.push(("Create", b"y\r".to_vec()));
     steps.push(("Markdown", b"\r".to_vec()));
@@ -1578,7 +1520,7 @@ fn live_editor_follows_links() {
     let (home, _) = home_with_vault("live_links");
     create_note(&home, "plan", "# Plan\r\r## Checks\r\rlast");
     create_note(&home, "today", "see [[plan#Checks");
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit today\r".to_vec()));
     // `  xsee plan#Checks` on row 2: the link from column 8 (1-based).
     // The editor's key line: "live" is in the command's echo too.
@@ -1610,7 +1552,7 @@ fn viewer_clicks_follow_links_and_fold() {
     create_note(&home, "plan", "# Plan\r\r## Checks\r\rlast");
     // Ctrl+S closes the link suggestions over `[[plan#Checks]]` and saves.
     create_note(&home, "today", "see [[plan#Checks");
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"view today\r".to_vec()));
     // `  see plan#Checks` on row 2: the link from column 7 (1-based).
     steps.push(("q shell", b"\x1b[<0;8;2M\x1b[<0;8;2m".to_vec()));
@@ -1639,7 +1581,7 @@ fn viewer_clicks_follow_links_and_fold() {
 fn moving_the_mouse_does_not_hold_off_auto_lock() {
     let (home, _) = home_with_vault("auto_lock_motion");
     create_note(&home, "x", "text");
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"view x\r".to_vec()));
     steps.push(("q shell", Vec::new()));
     for _ in 0..5 {
@@ -1672,7 +1614,7 @@ fn moving_the_mouse_does_not_hold_off_auto_lock() {
 fn a_click_links_a_heading() {
     let (home, _) = home_with_vault("editor_heading_click");
     create_note(&home, "plan", "# Plan\r\r## Checks");
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit today\r".to_vec()));
     steps.push(("Create", b"y\r".to_vec()));
     steps.push(("Markdown", b"\r".to_vec()));
@@ -1688,7 +1630,7 @@ fn a_click_links_a_heading() {
     // The second row, not the first: `Checks` written before `]]`.
     let after = visible(&output[output.find("Heading").unwrap()..]);
     assert!(after.contains("Checks]]"), "{after:?}");
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"links\r".to_vec()));
     steps.push(("No broken links.", b"quit\r".to_vec()));
     let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
@@ -1707,7 +1649,7 @@ fn a_block_in_another_note_gets_its_id_saved_first() {
     create_note(&home, "plan", "First para");
     // `[[plan#^`: the list shows `First para`. Synced, then Enter.
     let typed = |sync: bool| {
-        let mut steps = pass_step(PASS);
+        let mut steps = pass_step(&code(&home));
         steps.push((SHELL_READY, b"edit today\r".to_vec()));
         steps.push(("Create", b"y\r".to_vec()));
         steps.push(("Markdown", b"\r".to_vec()));
@@ -1738,7 +1680,7 @@ fn a_block_in_another_note_gets_its_id_saved_first() {
     assert!(ok, "{output}");
     // Unlocked again: `today`'s `[[plan#^id]]` finds that id in `plan`,
     // so both saves are on disk (an id missing there is a broken link).
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"links\r".to_vec()));
     steps.push(("No broken links.", b"quit\r".to_vec()));
     let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
@@ -1755,7 +1697,7 @@ fn a_block_in_another_note_gets_its_id_saved_first() {
 fn demo_notes_get_no_new_block_id() {
     let (home, vault) = home_with_vault("editor_demo_block");
     let before = std::fs::read(vault.join("vault.age")).unwrap();
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit guide\r".to_vec()));
     steps.push(("Ctrl+S save", b"[[welcome#^secret".to_vec()));
     steps.push(("secret-demo", b"\r".to_vec()));
@@ -1780,7 +1722,7 @@ fn demo_notes_get_no_new_block_id() {
 fn demo_notes_are_never_saved() {
     let (home, vault) = home_with_vault("editor_demo");
     let before = std::fs::read(vault.join("vault.age")).unwrap();
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit welcome\r".to_vec()));
     steps.push(("Ctrl+S save", b"x\x13".to_vec()));
     steps.push(("never saved", b"\x11\x11".to_vec()));
@@ -1856,7 +1798,9 @@ fn kill_during_saves(home: &Path, delay_ms: u64) {
         .take_while(char::is_ascii_digit)
         .collect();
     wait_for(PROMPT, &mut output);
-    stdin.write_all(format!("{PASS}\r").as_bytes()).unwrap();
+    stdin
+        .write_all(format!("{}\r", code(home)).as_bytes())
+        .unwrap();
     wait_for(SHELL_READY, &mut output);
     stdin.write_all(b"edit n\r").unwrap();
     wait_for("Ctrl+S save", &mut output);
@@ -1889,7 +1833,7 @@ fn kill_9_during_saves_never_corrupts_the_vault() {
     const MIN_ROUNDS: u64 = 12;
     const MAX_ROUNDS: u64 = 60;
     let (home, vault) = home_with_vault("kill_during_saves");
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit n\r".to_vec()));
     steps.push(("Create", b"y\r".to_vec()));
     steps.push(("Markdown", b"\r".to_vec()));
@@ -1923,7 +1867,7 @@ fn kill_9_during_saves_never_corrupts_the_vault() {
         // Opens at once: no damage, and no rollback (a counter ahead of
         // the file would stop at the `restore` question instead).
         let steps = vec![
-            (PROMPT, format!("{PASS}\r").into_bytes()),
+            (PROMPT, format!("{}\r", code(&home)).into_bytes()),
             (SHELL_READY, b"quit\r".to_vec()),
         ];
         let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
@@ -2032,7 +1976,7 @@ fn strace_shows_only_ciphertext_written() {
         "strace -f -qq -yy -xx -s 100000000 -e trace={WRITE_FAMILY} -o '{}' '{BIN}' unlock diary",
         trace.display()
     );
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, format!("edit {TITLE_CANARY}\r").into_bytes()));
     steps.push(("Create", b"y\r".to_vec()));
     steps.push(("Markdown", b"\r".to_vec()));
@@ -2175,7 +2119,7 @@ fn strace_shows_only_ciphertext_written() {
 #[test]
 fn mv_rewrites_links_and_rm_asks_first() {
     let (home, _) = home_with_vault("mv_rm");
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit plan\r".to_vec()));
     steps.push(("Create", b"y\r".to_vec()));
     steps.push(("Markdown", b"\r".to_vec()));
@@ -2201,7 +2145,7 @@ fn mv_rewrites_links_and_rm_asks_first() {
 
     // The link followed the note (n selects it, Enter follows it to
     // work/goals); then index is deleted for good.
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push(("unlocked.", b"view index\r".to_vec()));
     steps.push(("the plan", b"n\r".to_vec()));
     steps.push(("work/goals", b"q".to_vec()));
@@ -2211,7 +2155,7 @@ fn mv_rewrites_links_and_rm_asks_first() {
     let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
     assert!(ok, "{output}");
 
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push(("unlocked.", b"view index\r".to_vec()));
     steps.push(("No note with that name", b"view goals\r".to_vec()));
     steps.push(("Plan", b"q".to_vec()));
@@ -2227,7 +2171,7 @@ fn mv_rewrites_links_and_rm_asks_first() {
 #[test]
 fn rm_ignores_a_typed_ahead_answer() {
     let (home, _) = home_with_vault("rm_typed_ahead");
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit plan\r".to_vec()));
     steps.push(("Create", b"y\r".to_vec()));
     steps.push(("Markdown", b"\r".to_vec()));
@@ -2245,7 +2189,7 @@ fn rm_ignores_a_typed_ahead_answer() {
     assert!(!shown.contains("Deleted."), "{shown}");
 
     // An empty Enter answers too: a later `y` is just an unknown command.
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     // "trash:" lies right of the unlock lines, so the frame writer, which
     // skips cells that did not change, draws it whole.
     steps.push(("unlocked.", b"rm plan\r".to_vec()));
@@ -2259,7 +2203,7 @@ fn rm_ignores_a_typed_ahead_answer() {
     assert!(!shown.contains("Deleted."), "{shown}");
 
     // Still there after a fresh unlock.
-    let mut steps = pass_step(PASS);
+    let mut steps = pass_step(&code(&home));
     steps.push(("unlocked.", b"view plan\r".to_vec()));
     steps.push(("Plan", b"q".to_vec()));
     steps.push((SHELL_READY, b"quit\r".to_vec()));

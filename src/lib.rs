@@ -111,7 +111,6 @@ fn startup() -> Result<(), Box<dyn Error>> {
     if let Some(kind) = args.prompt_for_test {
         let pass = match kind {
             cli::PromptKind::Read => terminal.read_passphrase(&signals, PROMPT)?,
-            cli::PromptKind::Confirm => terminal.read_new_passphrase(&signals, PROMPT, REPEAT)?,
         };
         // Leave the alternate screen first, so the line stays visible.
         drop(terminal);
@@ -381,10 +380,24 @@ fn run_unlocked(
 }
 
 const PROMPT: &str = "Passphrase: ";
-const NEW_PROMPT: &str = "Crystal recommends a passphrase of 8 or more random words, generated \
-                          with KeePassDX or KeePassXC.\r\n\r\nNew passphrase for this \
-                          vault: ";
-const REPEAT: &str = "Repeat passphrase: ";
+/// The screen around a new passphrase (decision 0083).
+const NEW_CODE_BEFORE: &str = "The passphrase for this vault, made by Crystal:\r\n\r\n    ";
+const NEW_CODE_AFTER: &str = "\r\n\r\nStore it in your password manager now: it is the only \
+                              way into the vault,\r\nand it is not shown again. Case, spaces and \
+                              hyphens do not matter when typed.\r\n\r\nEnter continues; Esc \
+                              cancels and changes nothing.";
+
+/// A new passphrase (decision 0083): generated, then shown until Enter.
+/// Esc cancels before anything is written.
+fn new_passphrase(
+    terminal: &mut term::TerminalGuard,
+    signals: &term::Signals,
+) -> Result<crypto::Passphrase, Box<dyn Error>> {
+    let code = crypto::Passphrase::generate()
+        .map_err(|errno| format!("cannot generate a passphrase ({errno})"))?;
+    terminal.show_new_passphrase(signals, NEW_CODE_BEFORE, &code, NEW_CODE_AFTER)?;
+    Ok(code)
+}
 
 /// HOME, which the data and state directory checks require to be set and
 /// absolute.
@@ -394,8 +407,8 @@ fn home_dir() -> Result<std::ffi::OsString, Box<dyn Error>> {
 
 /// `crystal init NAME`: create a vault in ~/.local/share/crystal, then exit
 /// (docs/design/storage.md, "Key design"). The name is checked first; then
-/// a new passphrase is asked for twice; only then is anything created, and
-/// a failure removes it again.
+/// the new passphrase is generated and shown; only then is anything
+/// created, and a failure removes it again.
 fn init_vault(tty: term::Tty, name: &vault::VaultName) -> Result<(), Box<dyn Error>> {
     let home = home_dir()?;
     let data_dir = vault::DataDir::create(Some(&home))?;
@@ -404,14 +417,14 @@ fn init_vault(tty: term::Tty, name: &vault::VaultName) -> Result<(), Box<dyn Err
 
     let signals = term::Signals::register()?;
     let mut terminal = term::TerminalGuard::enter(tty)?;
-    let pass = terminal.read_new_passphrase(&signals, NEW_PROMPT, REPEAT)?;
+    let pass = new_passphrase(&mut terminal, &signals)?;
     drop(terminal);
     init::create(plan, name, &pass, &data_dir, &state_dir)?;
     Ok(())
 }
 
 /// `crystal passwd NAME` (decision 0065): a new passphrase and a new vault
-/// key. The current passphrase and the new one (twice) are asked first,
+/// key. The current passphrase is asked and the new one shown first,
 /// inside the sandbox, so no decrypted vault waits on a prompt; then the
 /// vault is unlocked as at `crystal unlock` (pin, counter, and the
 /// `restore` question for an older vault) and moved to the new key in
@@ -431,7 +444,7 @@ fn passwd_vault(tty: term::Tty, name: &vault::VaultName) -> Result<(), Box<dyn E
     // vault.age are parsed, and rewritten, beneath the vault directory.
     harden::enter_sandbox(vault_dir.fd().as_fd(), state_dir.fd().as_fd())?;
     let current = terminal.read_passphrase(&signals, PROMPT)?;
-    let new = terminal.read_new_passphrase(&signals, NEW_PROMPT, REPEAT)?;
+    let new = new_passphrase(&mut terminal, &signals)?;
     let unlocked = unlock::unlock(&vault_dir, name, current, &state_dir)?;
     if let Some(older) = unlocked.older {
         // The decrypted vault waits behind the question: with no key for

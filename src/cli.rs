@@ -82,8 +82,6 @@ pub struct RunArgs {
 pub enum PromptKind {
     /// `read`: one entry, as at unlock.
     Read,
-    /// `confirm`: two entries that must match, as for `crystal init`.
-    Confirm,
 }
 
 /// What `--sandbox-check-for-test CHECK` tries inside the sandbox. One
@@ -275,7 +273,6 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, CliErr
             Arg::Long("prompt-for-test") => {
                 let kind = match parser.value().ok().as_deref().and_then(OsStr::to_str) {
                     Some("read") => PromptKind::Read,
-                    Some("confirm") => PromptKind::Confirm,
                     _ => return Err(CliError::UnknownArgument),
                 };
                 prompt_for_test = Some(kind);

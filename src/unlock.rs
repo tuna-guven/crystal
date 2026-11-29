@@ -148,11 +148,10 @@ pub fn unlock(
         }
         Ok((bytes, stamp))
     };
-    let identity =
-        VaultIdentity::open_with_passphrase(&read(IDENTITY_FILE, MAX_IDENTITY_FILE)?.0, &pass)
-            .map_err(UnlockError::Identity)?;
-    // The passphrase has done its job: wipe it before the vault is read.
-    drop(pass);
+    // The passphrase has done its job once open_identity returns: it is
+    // wiped there, before the vault is read.
+    let identity = open_identity(&read(IDENTITY_FILE, MAX_IDENTITY_FILE)?.0, pass)
+        .map_err(UnlockError::Identity)?;
     let (ciphertext, stamp) = read(VAULT_FILE, crypto::MAX_CIPHERTEXT)?;
     let contents =
         format::open(&ciphertext, &identity, vault_dir.version()).map_err(UnlockError::Vault)?;
@@ -182,6 +181,21 @@ pub fn unlock(
 
 /// Whether the vault directory holds a Syncthing conflict copy of
 /// `vault.age`. Lists the directory through a fresh fd for `.`.
+/// Opens `identity.age` with `pass` and wipes it (decision 0083). A code
+/// typed another way (lower case, other separators, O for 0) is tried as
+/// shown first; on a wrong passphrase the input as typed is tried too, so a
+/// passphrase chosen by hand before generated codes still opens its vault.
+/// The second scrypt runs only then.
+fn open_identity(file: &[u8], pass: Passphrase) -> Result<VaultIdentity, CryptoError> {
+    if let Some(code) = pass.normalized() {
+        match VaultIdentity::open_with_passphrase(file, &code) {
+            Err(CryptoError::WrongPassphrase) => {}
+            opened => return opened,
+        }
+    }
+    VaultIdentity::open_with_passphrase(file, &pass)
+}
+
 fn has_sync_conflict(vault_dir: &VaultDir) -> Result<bool, UnlockError> {
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
     let listing =
@@ -245,8 +259,13 @@ mod tests {
 
         /// `crystal init NAME`: the vault in ~/.local/share/crystal/NAME.
         fn init(&self, n: &str) -> PathBuf {
+            self.init_with(n, &pass("pw"))
+        }
+
+        /// `crystal init NAME`, sealed with `pw`.
+        fn init_with(&self, n: &str, pw: &Passphrase) -> PathBuf {
             let plan = init::plan(&self.data, &name(n)).unwrap();
-            init::create(plan, &name(n), &pass("pw"), &self.data, &self.state).unwrap();
+            init::create(plan, &name(n), pw, &self.data, &self.state).unwrap();
             self.home.join(".local/share/crystal").join(n)
         }
 
@@ -310,6 +329,38 @@ mod tests {
         assert_eq!(
             world.refused("work"),
             UnlockError::Path(OpenVaultError::NoSuchVault)
+        );
+    }
+
+    // decision 0083: a generated code opens as shown and typed another
+    // way; a wrong code is still refused.
+    #[test]
+    fn a_code_opens_however_it_is_typed() {
+        let world = World::new("code");
+        world.init_with("diary", &pass("7KQM-3XHV-R9TD-2BWN-QF8A"));
+        for typed in [
+            "7KQM-3XHV-R9TD-2BWN-QF8A",
+            "7kqm3xhvr9td2bwnqf8a",
+            " 7kqm 3xhv r9td 2bwn qf8a",
+        ] {
+            assert!(world.unlock("diary", typed).is_ok(), "{typed}");
+        }
+        assert_eq!(
+            world.unlock("diary", "7KQM-3XHV-R9TD-2BWN-QF8B").err(),
+            Some(UnlockError::Identity(CryptoError::WrongPassphrase))
+        );
+    }
+
+    // A passphrase chosen by hand that happens to read as a code opens as
+    // typed, after the code fails.
+    #[test]
+    fn a_hand_chosen_passphrase_that_reads_as_a_code_opens() {
+        let world = World::new("old");
+        world.init_with("diary", &pass("abcd efgh jkmn pqrs tvwx"));
+        assert!(world.unlock("diary", "abcd efgh jkmn pqrs tvwx").is_ok());
+        assert_eq!(
+            world.unlock("diary", "ABCD-EFGH-JKMN-PQRS-TVWX").err(),
+            Some(UnlockError::Identity(CryptoError::WrongPassphrase))
         );
     }
 

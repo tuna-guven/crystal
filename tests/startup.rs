@@ -354,15 +354,13 @@ fn refuses_missing_or_relative_home() {
 }
 
 /// End to end: `crystal init` creates the documented layout, the vault
-/// unlocks, and `crystal rm` deletes it after its name is typed again.
-/// The passphrase never appears in the output.
+/// unlocks with the passphrase it showed (decision 0083), and `crystal
+/// rm` deletes it after its name is typed again.
 #[test]
 fn init_then_rm_end_to_end() {
     let home = private_home("init_e2e");
 
-    let (ok, output) = dialog(&format!("'{BIN}' init diary"), &home, &init_steps());
-    assert!(ok, "{output}");
-    assert!(!output.contains(PASS), "passphrase shown: {output:?}");
+    let pass = init_vault(&home, "diary");
 
     // Acceptance: the layout matches docs/design/storage.md.
     let data = home.join(".local/share/crystal");
@@ -407,7 +405,7 @@ fn init_then_rm_end_to_end() {
     // to the identity made at init, and quitting writes nothing.
     let vault_age = std::fs::read(vault.join("vault.age")).unwrap();
     let steps = vec![
-        (PROMPT, format!("{PASS}\r").into_bytes()),
+        (PROMPT, format!("{pass}\r").into_bytes()),
         ("crystal:diary> ", b"quit\r".to_vec()),
     ];
     let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
@@ -439,15 +437,13 @@ fn init_then_rm_end_to_end() {
     assert_eq!(mode(&data), 0o700, "the data directory stays");
 }
 
-/// Every interruption before creation leaves nothing behind: cancelling at
-/// the passphrase or the repeat creates no vault.
+/// Cancelling at the new passphrase (Ctrl+C after other keys, or Esc)
+/// creates no vault.
 #[test]
 fn init_cancelled_leaves_no_vault() {
-    let all = init_steps();
-    for cut in 0..all.len() {
+    for (cut, cancel) in [&b"abc\x03"[..], b"\x1b"].into_iter().enumerate() {
         let home = private_home(&format!("init_cancel_{cut}"));
-        let mut steps = all[..cut].to_vec();
-        steps.push((all[cut].0, b"abc\x03".to_vec()));
+        let steps = [(NEW_CODE, cancel.to_vec())];
         let (ok, output) = dialog(&format!("'{BIN}' init diary"), &home, &steps);
         assert!(!ok && output.contains("cancelled"), "step {cut}: {output}");
         assert!(
@@ -865,54 +861,6 @@ fn prompt_discards_keys_typed_before_it() {
     let (ok, output) = pty_dialog(&cmd, &home, &steps);
     assert!(ok, "{output:?}");
     assert!(output.contains("len=2"), "{output:?}");
-}
-
-/// `crystal init`'s variant: two matching entries are accepted, different ones
-/// refused.
-#[test]
-#[cfg_attr(not(debug_assertions), ignore = "uses a debug-only test hook")]
-fn prompt_confirm_requires_matching_entries() {
-    let pass = b"twenty-characters-ok\r";
-    let same: [(&str, &[u8]); 2] = [(PROMPT, pass), (REPEAT, pass)];
-    let (ok, output) = prompt_run("prompt_confirm", "confirm", &same);
-    assert!(ok && output.contains("len=20"), "{output:?}");
-
-    let differ: [(&str, &[u8]); 2] = [(PROMPT, pass), (REPEAT, b"twenty-characters-oK\r")];
-    let (ok, output) = prompt_run("prompt_mismatch", "confirm", &differ);
-    assert!(!ok, "{output:?}");
-    assert!(
-        output.contains("crystal: the passphrases do not match"),
-        "{output:?}"
-    );
-}
-
-/// decision 0028: a new passphrase needs 20 characters, counted as
-/// characters, not bytes. A short one is refused before the repeat prompt.
-#[test]
-#[cfg_attr(not(debug_assertions), ignore = "uses a debug-only test hook")]
-fn prompt_new_passphrase_minimum() {
-    let short: [(&str, &[u8]); 1] = [(PROMPT, b"nineteen-characters\r")];
-    let (ok, output) = prompt_run("prompt_short", "confirm", &short);
-    assert!(!ok, "{output:?}");
-    assert!(
-        output.contains("a new passphrase needs at least 20 characters"),
-        "{output:?}"
-    );
-    assert!(!output.contains(REPEAT), "asked to repeat: {output:?}");
-    assert!(!output.contains("nineteen"), "{output:?}");
-
-    // 19 two-byte characters (38 bytes) are still too few.
-    let wide = format!("{}\r", "ü".repeat(19));
-    let (ok, output) = prompt_run("prompt_short_wide", "confirm", &[(PROMPT, wide.as_bytes())]);
-    assert!(
-        !ok && output.contains("at least 20 characters"),
-        "{output:?}"
-    );
-
-    let wide = format!("{}\r", "ü".repeat(20));
-    let steps: [(&str, &[u8]); 2] = [(PROMPT, wide.as_bytes()), (REPEAT, wide.as_bytes())];
-    let (ok, output) = prompt_run("prompt_wide_ok", "confirm", &steps);
-    assert!(ok && output.contains("len=40"), "{output:?}");
 }
 
 /// Ctrl+C and Esc cancel; the error names no typed byte.

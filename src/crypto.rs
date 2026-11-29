@@ -35,11 +35,18 @@ pub fn fill_random(buf: &mut [u8]) -> Result<(), Errno> {
     Ok(())
 }
 
-/// The fewest characters a new passphrase may have
-/// (decision 0028). With scrypt at log N 20,
-/// this is what keeps offline guessing of a copied `identity.age` out of
-/// reach.
-pub const MIN_NEW_PASSPHRASE_CHARS: usize = 20;
+/// Crockford's base32 alphabet: digits and capitals without I, L, O and
+/// U, so nothing reads as another symbol (decision 0083).
+const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/// Symbols in a generated passphrase: 20 of 5 bits, 100 bits in all.
+pub const CODE_SYMBOLS: usize = 20;
+
+/// Symbols between two hyphens.
+const CODE_GROUP: usize = 4;
+
+/// A code's length as shown: the symbols and a hyphen between groups.
+const CODE_LEN: usize = CODE_SYMBOLS + CODE_SYMBOLS / CODE_GROUP - 1;
 
 /// The largest plaintext Crystal encrypts: 32 MiB, far beyond any text
 /// vault, and well inside the 2 GiB locked-memory minimum
@@ -224,29 +231,65 @@ impl Passphrase {
         &self.0
     }
 
-    /// Whether this passphrase is long enough for a new one: at least
-    /// `MIN_NEW_PASSPHRASE_CHARS` characters (Unicode scalar values, not
-    /// bytes, so a passphrase in a non-Latin script needs as many
-    /// characters as one in ASCII). Only new passphrases are checked.
-    pub fn is_long_enough(&self) -> bool {
-        std::str::from_utf8(&self.0)
-            .is_ok_and(|text| text.chars().count() >= MIN_NEW_PASSPHRASE_CHARS)
+    /// A new passphrase (decision 0083): `CODE_SYMBOLS` Crockford base32
+    /// symbols from the kernel's generator, 5 bits each (100 bits), shown
+    /// and sealed in groups of four, `7KQM-3XHV-R9TD-2BWN-QF8A`. Each
+    /// random byte gives one symbol through its low 5 bits: 32 is a power
+    /// of two, so every symbol is equally likely. Both buffers are wiped.
+    pub fn generate() -> Result<Self, Errno> {
+        let mut random = Zeroizing::new([0u8; CODE_SYMBOLS]);
+        fill_random(&mut random[..])?;
+        let mut code = Zeroizing::new(Vec::with_capacity(CODE_LEN));
+        for (i, byte) in random.iter().enumerate() {
+            if i > 0 && i % CODE_GROUP == 0 {
+                code.push(b'-');
+            }
+            code.push(CROCKFORD[usize::from(byte & 31)]);
+        }
+        Ok(Self(code))
     }
 
-    /// Whether both passphrases are the same, for `crystal init`'s "type it
-    /// again". The time taken depends only on the lengths, never on where
-    /// the first difference is: every byte pair is XORed and OR-folded, and
-    /// black_box keeps the compiler from adding an early exit.
-    pub fn matches(&self, other: &Passphrase) -> bool {
-        if self.0.len() != other.0.len() {
-            return false;
+    /// The code as shown, when this input is a code typed another way
+    /// (decision 0083): lower case, spaces or hyphens anywhere, O for 0,
+    /// I or L for 1. None when the input is no code, or is already as
+    /// shown, so unlock tries it as typed. The output has its full
+    /// capacity up front: no reallocation leaves a copy behind.
+    pub fn normalized(&self) -> Option<Self> {
+        let mut code = Zeroizing::new(Vec::with_capacity(CODE_LEN));
+        let mut symbols = 0;
+        for &byte in self.0.iter() {
+            let symbol = match byte.to_ascii_uppercase() {
+                b' ' | b'-' => continue,
+                b'O' => b'0',
+                b'I' | b'L' => b'1',
+                other if CROCKFORD.contains(&other) => other,
+                _ => return None,
+            };
+            if symbols == CODE_SYMBOLS {
+                return None;
+            }
+            if symbols > 0 && symbols % CODE_GROUP == 0 {
+                code.push(b'-');
+            }
+            code.push(symbol);
+            symbols += 1;
         }
-        let diff = self
-            .0
-            .iter()
-            .zip(other.0.iter())
-            .fold(0u8, |acc, (a, b)| acc | std::hint::black_box(a ^ b));
-        std::hint::black_box(diff) == 0
+        (symbols == CODE_SYMBOLS && *code != *self.0).then_some(Self(code))
+    }
+
+    /// The bytes to show, only for a code in its shown form (symbols and
+    /// hyphens in their places): a typed passphrase can never reach the
+    /// screen through this, and nothing shown can be a terminal control.
+    pub fn shown_code(&self) -> Option<&[u8]> {
+        let shown = self.0.len() == CODE_LEN
+            && self.0.iter().enumerate().all(|(i, b)| {
+                if i % (CODE_GROUP + 1) == CODE_GROUP {
+                    *b == b'-'
+                } else {
+                    CROCKFORD.contains(b)
+                }
+            });
+        shown.then_some(&self.0[..])
     }
 
     /// Debug and test builds only: the length in bytes, for the prompt
@@ -463,6 +506,97 @@ mod tests {
         Passphrase::new(Zeroizing::new(s.as_bytes().to_vec())).unwrap()
     }
 
+    fn text(p: &Passphrase) -> &str {
+        std::str::from_utf8(p.as_bytes()).unwrap()
+    }
+
+    // decision 0083: 20 symbols from the alphabet in groups of four.
+    #[test]
+    fn generated_code_has_the_shown_form() {
+        let code = Passphrase::generate().unwrap();
+        let shown = text(&code);
+        assert_eq!(shown.len(), CODE_LEN);
+        let groups: Vec<&str> = shown.split('-').collect();
+        assert_eq!(groups.len(), CODE_SYMBOLS / CODE_GROUP);
+        for group in groups {
+            assert_eq!(group.len(), CODE_GROUP);
+            assert!(group.bytes().all(|b| CROCKFORD.contains(&b)), "{shown}");
+        }
+        // 2^-100 chance of a false failure.
+        assert_ne!(code.as_bytes(), Passphrase::generate().unwrap().as_bytes());
+    }
+
+    // Over many codes every symbol turns up: the low 5 bits reach all 32.
+    #[test]
+    fn generated_codes_use_the_whole_alphabet() {
+        let mut seen = [false; 32];
+        for _ in 0..200 {
+            for b in Passphrase::generate().unwrap().as_bytes() {
+                if let Some(i) = CROCKFORD.iter().position(|c| c == b) {
+                    seen[i] = true;
+                }
+            }
+        }
+        assert!(seen.iter().all(|&s| s), "{seen:?}");
+    }
+
+    // Only a code as shown can be shown.
+    #[test]
+    fn only_a_code_as_shown_is_shown() {
+        let code = Passphrase::generate().unwrap();
+        assert_eq!(code.shown_code(), Some(code.as_bytes()));
+        for typed in [
+            "7kqm-3xhv-r9td-2bwn-qf8a",
+            "7KQM3XHVR9TD2BWNQF8A1234",
+            "7KQM-3XHV-R9TD-2BWN-QF8",
+            "7KQM-3XHV-R9TD-2BWN-QF8\x1b",
+            "correct horse battery staple",
+        ] {
+            assert_eq!(pass(typed).shown_code(), None, "{typed}");
+        }
+    }
+
+    #[test]
+    fn normalized_reads_a_code_typed_another_way() {
+        let shown = "7KQM-3XHV-R9TD-2BWN-QF8A";
+        let typed = |s: &str| pass(s).normalized().map(|p| text(&p).to_owned());
+        assert_eq!(typed(shown), None, "already as shown");
+        assert_eq!(typed("7kqm-3xhv-r9td-2bwn-qf8a").as_deref(), Some(shown));
+        assert_eq!(typed("7KQM3XHVR9TD2BWNQF8A").as_deref(), Some(shown));
+        assert_eq!(typed("7kqm 3xhv r9td 2bwn qf8a ").as_deref(), Some(shown));
+        assert_eq!(typed("7K-QM3XH-VR9TD2BWNQF8A").as_deref(), Some(shown));
+        // O reads as 0, I and L as 1.
+        assert_eq!(
+            typed("OIL0-0000-0000-0000-0000").as_deref(),
+            Some("0110-0000-0000-0000-0000")
+        );
+        // No code: too few or too many symbols, U, or anything else.
+        assert_eq!(typed("7KQM-3XHV-R9TD-2BWN-QF8"), None);
+        assert_eq!(typed("7KQM-3XHV-R9TD-2BWN-QF8AB"), None);
+        assert_eq!(typed("UKQM-3XHV-R9TD-2BWN-QF8A"), None);
+        assert_eq!(typed("7KQM_3XHV-R9TD-2BWN-QF8A"), None);
+        assert_eq!(typed("correct horse battery staple"), None);
+        assert_eq!(typed("ÄKQM-3XHV-R9TD-2BWN-QF8A"), None);
+    }
+
+    proptest! {
+        // A generated code, typed in lower case without hyphens, reads
+        // back as itself; as shown, it needs no normalizing.
+        #[test]
+        fn generated_codes_normalize_to_themselves(lower in any::<bool>(), spaced in any::<bool>()) {
+            let code = Passphrase::generate().unwrap();
+            prop_assert!(code.normalized().is_none());
+            let mut typed = text(&code).replace('-', if spaced { " " } else { "" });
+            if lower {
+                typed = typed.to_lowercase();
+            }
+            let Some(back) = pass(&typed).normalized() else {
+                return Err(TestCaseError::fail(format!("no code: {typed}")));
+            };
+            prop_assert_eq!(back.as_bytes(), code.as_bytes());
+        }
+    }
+
     fn sealed_to(identity: &VaultIdentity, secret: &[u8]) -> Vec<u8> {
         encrypt_to_recipients(secret, &[identity.recipient()])
             .unwrap()
@@ -530,27 +664,6 @@ mod tests {
         assert_eq!(policy_for(Some(8192 * MIB)), policy(20, 22));
         assert_eq!(policy_for(Some(64 << 30)), policy(20, 22));
         assert_eq!(policy_for(None), policy(20, 22), "unlimited");
-    }
-
-    // decision 0028: characters, not bytes; 19 is refused, 20 accepted.
-    #[test]
-    fn new_passphrase_minimum_counts_characters() {
-        let at = |s: &str| pass(s).is_long_enough();
-        assert!(!at(&"a".repeat(MIN_NEW_PASSPHRASE_CHARS - 1)));
-        assert!(at(&"a".repeat(MIN_NEW_PASSPHRASE_CHARS)));
-        // 19 two-byte characters are 38 bytes, still too few characters.
-        assert!(!at(&"ü".repeat(MIN_NEW_PASSPHRASE_CHARS - 1)));
-        assert!(at(&"ü".repeat(MIN_NEW_PASSPHRASE_CHARS)));
-        assert!(at(&"日本語の".repeat(5)));
-        assert!(at("correct horse battery staple"));
-    }
-
-    #[test]
-    fn passphrase_matches() {
-        assert!(pass("abc").matches(&pass("abc")));
-        assert!(!pass("abc").matches(&pass("abd")));
-        assert!(!pass("abc").matches(&pass("abcd")));
-        assert!(!pass("xbc").matches(&pass("abc")));
     }
 
     #[test]

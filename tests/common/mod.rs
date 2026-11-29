@@ -122,9 +122,9 @@ pub fn pty_dialog(cmd: &str, home: &Path, steps: &[(&str, &[u8])]) -> (bool, Str
 
 pub const PROMPT: &str = "Passphrase: ";
 
-pub const REPEAT: &str = "Repeat passphrase: ";
-
-pub const NEW_PROMPT: &str = "New passphrase";
+/// The end of the screen that shows a new passphrase, at `crystal init`
+/// and `passwd` (decision 0083).
+pub const NEW_CODE: &str = "Esc cancels and changes nothing.";
 
 /// The confirmation prompt of `crystal rm` (src/rm.rs, CONFIRM_PROMPT).
 pub const RM_CONFIRM: &str = "Type the vault's name to confirm: ";
@@ -138,8 +138,6 @@ pub const PAUSE_ONE_SECOND: &[u8] = b"\0pause one second\0";
 /// bytes, a new file): Crystal's next save must be refused.
 pub const SYNC_DIARY: &[u8] = b"\0sync diary\0";
 
-pub const PASS: &str = "correct-horse-battery";
-
 /// A HOME whose own mode passes the vault walk (mode 0700).
 pub fn private_home(test: &str) -> PathBuf {
     let home = fresh_home(test);
@@ -147,12 +145,41 @@ pub fn private_home(test: &str) -> PathBuf {
     home
 }
 
-/// The answers for `crystal init`: the passphrase twice.
+/// The answers for `crystal init`: Enter at the new passphrase.
 pub fn init_steps() -> Vec<(&'static str, Vec<u8>)> {
-    vec![
-        (NEW_PROMPT, format!("{PASS}\r").into_bytes()),
-        (REPEAT, format!("{PASS}\r").into_bytes()),
-    ]
+    vec![(NEW_CODE, b"\r".to_vec())]
+}
+
+/// The new passphrase in `output`: the first 20 Crockford base32 symbols
+/// in groups of four (decision 0083).
+pub fn shown_code(output: &str) -> String {
+    const SYMBOLS: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    let is_code = |w: &[u8]| {
+        w.iter().enumerate().all(|(i, b)| {
+            if i % 5 == 4 {
+                *b == b'-'
+            } else {
+                SYMBOLS.contains(b)
+            }
+        })
+    };
+    let found = output.as_bytes().windows(24).find(|w| is_code(w));
+    text(found.unwrap_or_else(|| panic!("no passphrase shown: {output:?}")))
+}
+
+/// Runs `crystal init NAME` in `home` and returns the passphrase it
+/// showed, also kept in HOME as `NAME.code` for `code`.
+pub fn init_vault(home: &Path, name: &str) -> String {
+    let (ok, output) = dialog(&format!("'{BIN}' init {name}"), home, &init_steps());
+    assert!(ok, "init {name}: {output}");
+    let code = shown_code(&output);
+    std::fs::write(home.join(format!("{name}.code")), &code).unwrap();
+    code
+}
+
+/// The passphrase `init_vault` showed for HOME's vault `diary`.
+pub fn code(home: &Path) -> String {
+    std::fs::read_to_string(home.join("diary.code")).unwrap()
 }
 
 pub fn dialog(cmd: &str, home: &Path, steps: &[(&str, Vec<u8>)]) -> (bool, String) {

@@ -18,7 +18,7 @@ use rustix::termios::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::crypto::{MIN_NEW_PASSPHRASE_CHARS, Passphrase};
+use crate::crypto::Passphrase;
 
 /// Enter the alternate screen, clear it, cursor to top left.
 const ENTER_SCREEN: &[u8] = b"\x1b[?1049h\x1b[2J\x1b[H";
@@ -516,10 +516,9 @@ pub enum PromptError {
     /// Not valid UTF-8 (age tools take a text passphrase, and a Crystal
     /// passphrase file must open with them too).
     NotText,
-    /// The two entries of `read_new_passphrase` differ.
-    Mismatch,
-    /// A new passphrase shorter than `MIN_NEW_PASSPHRASE_CHARS`.
-    TooShort,
+    /// `show_new_passphrase` was given something other than a generated
+    /// code; nothing was shown.
+    NotACode,
     /// The terminal went away (hangup or end of input).
     Closed,
     /// No key within the prompt's limit (the `restore` question).
@@ -536,12 +535,7 @@ impl fmt::Display for PromptError {
             Self::Cancelled => write!(f, "passphrase entry cancelled"),
             Self::TooLong => write!(f, "passphrase longer than {MAX_PASSPHRASE} bytes"),
             Self::NotText => write!(f, "passphrase is not valid UTF-8 text"),
-            Self::Mismatch => write!(f, "the passphrases do not match"),
-            Self::TooShort => write!(
-                f,
-                "a new passphrase needs at least {MIN_NEW_PASSPHRASE_CHARS} characters \
-                 (Crystal recommends 8 or more random words)"
-            ),
+            Self::NotACode => write!(f, "the new passphrase cannot be shown"),
             Self::Closed => write!(f, "the terminal closed during passphrase entry"),
             Self::TimedOut => write!(
                 f,
@@ -636,6 +630,16 @@ fn feed_read(
     }
 }
 
+/// At the new passphrase's screen: Enter goes on, Ctrl+C or Esc cancels,
+/// every other key is ignored.
+fn enter_or_cancel(byte: u8) -> Feed {
+    match byte {
+        b'\r' | b'\n' => Feed::Enter,
+        CTRL_C | ESC => Feed::Cancel,
+        _ => Feed::More,
+    }
+}
+
 /// The typed passphrase, in a buffer of fixed capacity that is wiped on
 /// drop. Deleted bytes are zeroed at once, not just cut off, so the spare
 /// capacity never holds old input either.
@@ -713,25 +717,44 @@ impl TerminalGuard {
         result
     }
 
-    /// For `crystal init`: asks twice and accepts only matching entries, compared
-    /// in constant time.
-    pub fn read_new_passphrase(
+    /// For `crystal init` and `passwd` (decision 0083): shows the new
+    /// passphrase, a generated code, between `before` and `after` on the
+    /// alternate screen (never in the scrollback) and waits. Enter returns;
+    /// Ctrl+C, Esc or an exit signal cancels; other keys and a resize
+    /// change nothing. The screen is cleared either way, so the code stays
+    /// on it only while asked. Only a code in its shown form is written:
+    /// anything else is `NotACode`, before the screen changes.
+    pub fn show_new_passphrase(
         &mut self,
         signals: &Signals,
-        prompt: &'static str,
-        repeat: &'static str,
-    ) -> Result<Passphrase, PromptError> {
-        let first = self.read_passphrase(signals, prompt)?;
-        // Checked before the repeat, so a short one is not typed twice.
-        if !first.is_long_enough() {
-            return Err(PromptError::TooShort);
-        }
-        let second = self.read_passphrase(signals, repeat)?;
-        if first.matches(&second) {
-            Ok(first)
-        } else {
-            Err(PromptError::Mismatch)
-        }
+        before: &str,
+        code: &Passphrase,
+        after: &str,
+    ) -> Result<(), PromptError> {
+        let shown = code.shown_code().ok_or(PromptError::NotACode)?;
+        self.discard_input()?;
+        self.show(before.as_bytes())?;
+        self.tty
+            .write_all(shown)
+            .and_then(|()| self.tty.write_all(after.as_bytes()))
+            .map_err(|e| PromptError::Write(e.kind()))?;
+        let mut chunk = Zeroizing::new([0u8; 64]);
+        let mut escapes = Escapes::default();
+        let result = loop {
+            let n = match self.next_keys(signals, &mut chunk[..], None) {
+                Ok(Some(n)) => n,
+                Ok(None) => continue,
+                Err(e) => break Err(e),
+            };
+            let full = n == chunk.len();
+            match feed_read(&mut escapes, &chunk[..n], full, enter_or_cancel) {
+                Feed::Enter => break Ok(()),
+                Feed::Cancel => break Err(PromptError::Cancelled),
+                Feed::More | Feed::TooLong => {}
+            }
+        };
+        self.show(b"")?;
+        result
     }
 
     /// Before a prompt: mouse reports off, then the input waiting is

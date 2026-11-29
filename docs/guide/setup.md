@@ -145,12 +145,16 @@ crystal init diary
 ```
 
 `crystal init` first checks that `~/.local/share/crystal/diary` does not
-exist yet. Then it asks for **a new passphrase**, twice. It protects this
-vault's `identity.age`; each vault has its own (using the same one for
-several is your choice). Crystal recommends a passphrase of 8 or more
-random words, generated with KeePassDX or KeePassXC. It must have at least
-20 characters ([decision 0028](../decisions.md#0028)): `identity.age`
-travels with the vault, so anyone with a copy of it can guess offline.
+exist yet. Then it shows **the vault's passphrase**, made by Crystal
+([decision 0083](../decisions.md#0083)): 20 symbols in groups of four,
+such as `7KQM-3XHV-R9TD-2BWN-QF8A`. It protects this vault's
+`identity.age`, which travels with the vault, so anyone with a copy can
+guess offline; 100 random bits put that out of reach. Each vault gets its
+own. It is shown once, until you press Enter; Esc creates nothing.
+
+When you type it, case, spaces and hyphens do not matter, and O reads
+as 0, I and L as 1. To open `identity.age` with age or rage, type it
+exactly as shown.
 
 **Keep the passphrase in your password manager.** It is the only way into
 the vault: there is no recovery code and no reset
@@ -167,8 +171,8 @@ fails, what was created is removed again.
 crystal passwd diary
 ```
 
-`crystal passwd` asks for the current passphrase, then the new one twice
-(at least 20 characters), and changes both the passphrase and the key
+`crystal passwd` asks for the current passphrase, then shows the new
+one, made by Crystal as at `init` (Esc changes nothing), and changes both the passphrase and the key
 that encrypts the notes ([decision 0065](../decisions.md#0065)). Use it
 whenever the passphrase may have been seen or logged: copies of the old
 `identity.age`, in a backup or on another device, then open nothing you
