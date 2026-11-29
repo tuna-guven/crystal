@@ -3,7 +3,8 @@
 //! link targets may be clickable (`link`), and the blocks a link can
 //! point into (`blocks`), a note's properties (`props`), its footnotes'
 //! numbers (`footnotes`), its highlights (`highlight`) and comments
-//! (`comment`), its bare links (`bare`). Every reader of a
+//! (`comment`), its bare links (`bare`), math's Unicode (`tex`). Every
+//! reader of a
 //! note parses it through `events`.
 
 use std::ops::Range;
@@ -32,6 +33,7 @@ pub mod link;
 pub mod props;
 pub mod render;
 pub mod safe;
+pub mod tex;
 
 /// A note's frontmatter, Obsidian's properties: a `---` line first in the
 /// note, up to the next `---` line (trailing blanks allowed on both).

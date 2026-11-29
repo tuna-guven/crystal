@@ -45,6 +45,7 @@ use super::highlight::{Mark, marks};
 use super::link::clickable;
 use super::props::{Part, link, rows, widest};
 use super::safe::{SafeText, sanitize};
+use super::tex::{Out, pieces};
 use super::{events, heading_text, math_fence, push_wiped};
 use crate::model::lines;
 use crate::ui::grid::{Color, Grid, Mods, Style, display_width};
@@ -1209,33 +1210,63 @@ impl<'s> Builder<'s> {
                     self.add(run, style);
                 }
             },
-            // Math (MD19): its TeX as written, in the code style as
-            // inline code is drawn; a `$$` alone on its line (`math_fence`)
-            // adds no row.
+            // Math (MD19): its TeX in the code style as inline code is
+            // drawn, common commands as Unicode (MD20); a `$$` alone on its
+            // line (`math_fence`) adds no row.
             Event::InlineMath(ref t) | Event::DisplayMath(ref t) => {
-                let display = matches!(event, Event::DisplayMath(_));
+                let marks = if matches!(event, Event::DisplayMath(_)) {
+                    2
+                } else {
+                    1
+                };
                 let source = self.source.as_str();
-                let fence = |at: usize| display && math_fence(source, at);
-                let (open, close) = (self.range.start, self.range.end.saturating_sub(2));
-                let tex: &str = t;
-                let breaks = ["\r\n", "\n"];
-                let tex = match fence(open) {
-                    true => breaks
-                        .into_iter()
-                        .find_map(|b| tex.strip_prefix(b))
-                        .unwrap_or(tex),
-                    false => tex,
-                };
-                let tex = match fence(close) {
-                    true => breaks
-                        .into_iter()
-                        .find_map(|b| tex.strip_suffix(b))
-                        .unwrap_or(tex),
-                    false => tex,
-                };
-                let run = self.text(&CowStr::Borrowed(tex));
                 let style = CODE.mods(self.style().mods);
-                self.add(run, style);
+                let range = self.range.clone();
+                let delimited = source.get(range.clone()).is_some_and(|w| {
+                    w.len() >= 2 * marks
+                        && w.bytes()
+                            .take(marks)
+                            .chain(w.bytes().rev().take(marks))
+                            .all(|b| b == b'$')
+                });
+                if !delimited {
+                    let run = self.text(t);
+                    self.add(run, style);
+                    return;
+                }
+                // Common TeX as Unicode (MD20), from the note's own text.
+                let fence = |at: usize| marks == 2 && math_fence(source, at);
+                let (mut open, mut close) = (range.start + marks, range.end - marks);
+                // A fence's line break goes, and the next line's (or the
+                // closing line's) blanks and `>`s with it.
+                let lead = |c: char| matches!(c, ' ' | '\t' | '>');
+                if fence(range.start) {
+                    let after = &source[open..close];
+                    if let Some(rest) = ["\r\n", "\n"]
+                        .into_iter()
+                        .find_map(|b| after.strip_prefix(b))
+                    {
+                        open = close - rest.trim_start_matches(lead).len();
+                    }
+                }
+                if fence(close) {
+                    let before = source[open..close].trim_end_matches(lead);
+                    if let Some(rest) = ["\r\n", "\n"]
+                        .into_iter()
+                        .find_map(|b| before.strip_suffix(b))
+                    {
+                        close = open + rest.len();
+                    }
+                }
+                for piece in pieces(source, open..close) {
+                    match piece.out {
+                        Out::Text => self.add(Text::Source(piece.range), style),
+                        Out::Hidden => {}
+                        Out::Symbol(s) => {
+                            self.add_at(Text::Fixed(s), style, Some(piece.range.start))
+                        }
+                    }
+                }
             }
             // A line break in the note stays one on screen, as in
             // Obsidian's reading view, so every line of the note starts a
@@ -2526,7 +2557,7 @@ b
         let source = "a $x_1 + *b*$ c $ d\n\n$$\n\\sum_i x_i\n$$\n\nend $$y$$ *e*";
         assert_eq!(
             md(source, 60),
-            ["a x_1 + *b* c $ d", "", "\\sum_i x_i", "", "end y e"]
+            ["a x₁ + *b* c $ d", "", "∑ᵢ xᵢ", "", "end y e"]
         );
         let page = render(source, Kind::Markdown, 60, true);
         let mut grid = Grid::new(60, 5);

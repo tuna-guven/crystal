@@ -14,3 +14,5 @@ $$
 # $h [2J$
 
 `$code [31m$` and $ lone [31m
+
+Unicode $\alpha_{[2J} \to x^2 \beta]0;t$ next to escapes.

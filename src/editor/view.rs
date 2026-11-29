@@ -3242,9 +3242,9 @@ mod tests {
             "end",
             "oscar",
             // Math (MD19): its marks hidden, a `$$` line no row.
-            "q_1 *r*",
+            "q₁ *r*",
             "then",
-            "zeta_2",
+            "zeta₂",
             "phi",
             // A paragraph over two rows of 70 columns: no word cut.
             "november",

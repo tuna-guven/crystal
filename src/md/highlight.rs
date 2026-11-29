@@ -50,6 +50,11 @@ pub fn marks(text: &str) -> Vec<Mark> {
         notes.get(i).is_some_and(|f| of(f) == r.start)
     };
     for (event, range) in events(text) {
+        // An event running over a line (code, math, HTML) ends the line's
+        // open marks, as a line break does: no pair crosses a line.
+        if !matches!(event, Event::Start(_) | Event::End(_)) && text[range.clone()].contains('\n') {
+            open.clear();
+        }
         match &event {
             Event::Text(_) if at(&range, |f| f.open) => inline.push(false),
             Event::Text(_) if at(&range, |f| f.close) => {
@@ -203,6 +208,7 @@ mod tests {
             "*a ==b* c==",
             "==a *b== c*",
             "==a\nb==",
+            "==a `b\nc` d==",
             "==a ^[b== c]",
             "^[a ==b] c==",
             "==a\n\nb==",

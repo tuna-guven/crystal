@@ -37,6 +37,7 @@ use crate::md::highlight::marks;
 use crate::md::link::clickable;
 use crate::md::props::{Part, link, rows, widest};
 use crate::md::render::{CODE, HIGHLIGHT_BG, LINK, QUOTE_BAR, eq_ci, heading_mark};
+use crate::md::tex::{Out, pieces};
 use crate::md::{Frontmatter, events, frontmatter, heading_text, math_fence};
 use crate::notes::Fragment;
 use crate::ui::grid::{Mods, Style, display_width};
@@ -57,7 +58,8 @@ pub enum Show {
     Pad(u16),
     /// A footnote's number in superscript (MD7), as the viewer draws it.
     Sup(u32),
-    /// A fixed string: an inline footnote's `(` and `)` (MD7).
+    /// A fixed string: an inline footnote's `(` and `)` (MD7), a TeX
+    /// command's symbol (MD20).
     Fixed(&'static str),
 }
 
@@ -523,8 +525,13 @@ pub fn parse(text: &str, indent_sections: bool) -> Parsed {
                 };
                 let (open, close) = (range.start + marks, range.end - marks);
                 out.hide(range.start..open);
-                if open < close {
-                    out.push(open..close, Show::Text, code(frame.style));
+                // Common TeX as Unicode (MD20), as the viewer draws it.
+                for piece in pieces(text, open..close.max(open)) {
+                    match piece.out {
+                        Out::Text => out.push(piece.range, Show::Text, code(frame.style)),
+                        Out::Hidden => out.hide(piece.range),
+                        Out::Symbol(s) => out.push(piece.range, Show::Fixed(s), code(frame.style)),
+                    }
                 }
                 out.hide(close..range.end);
                 if marks == 2 {
@@ -1016,8 +1023,8 @@ mod tests {
     #[test]
     fn math_hides_its_marks() {
         let text = "a $x_1$ $$y$$\n\n$$\nz\n$$";
-        assert_eq!(shown(text), "a x_1 y\n\n\nz\n");
-        assert_eq!(style_of(text, "x_1"), CODE);
+        assert_eq!(shown(text), "a x₁ y\n\n\nz\n");
+        assert_eq!(style_of(text, "x"), CODE);
         let parsed = parse(text, true);
         assert!(parsed.elements.contains(&(2..7)) && parsed.code.contains(&(15..22)));
         assert_eq!(parsed.fenced, [(15..22, vec![15..17, 20..22])]);
