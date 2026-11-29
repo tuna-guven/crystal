@@ -255,6 +255,10 @@ pub struct Page {
     /// for a line holding no note text, with `CONTINUES` set on a line
     /// that wraps on from the one above.
     numbers: Vec<u32>,
+    /// Each line's fill after its text: the tint of the callout it is in
+    /// (the innermost), to the right edge, as Obsidian draws a callout's
+    /// box (CB3).
+    fills: Vec<Option<Color>>,
 }
 
 /// Marks a line number as continued from the line above. A note holds at
@@ -435,6 +439,14 @@ impl Page {
             }
             used += columns;
         }
+        // A callout's tint to the right edge, after the text: the columns
+        // returned stay the text's, so a fold's ` …` still follows it.
+        if let Some(tint) = self.fills.get(index).copied().flatten() {
+            let fill = Style::PLAIN.bg(tint);
+            for i in used..width {
+                grid.put_str(x.saturating_add(i), y, " ", fill, 1);
+            }
+        }
         used
     }
 
@@ -497,6 +509,7 @@ pub fn render_shown(
         blocks,
         mut sections,
         numbers,
+        fills,
         ..
     } = builder;
     footnote_jumps(&mut links);
@@ -523,6 +536,7 @@ pub fn render_shown(
         blocks,
         sections,
         numbers,
+        fills,
     }
 }
 
@@ -558,10 +572,21 @@ fn footnote_jumps(links: &mut [PageLink]) {
     }
 }
 
+/// `style` on a callout's `tint` (CB3), unless it has a background of
+/// its own (code, a highlight), which stands out on the tint.
+fn on(style: Style, tint: Option<Color>) -> Style {
+    match tint {
+        Some(tint) if style.bg == Color::Default => style.bg(tint),
+        _ => style,
+    }
+}
+
 /// A container a line can be inside.
 enum Container {
-    /// A quote, its bar's style (a callout's color, MD8).
+    /// A quote, its bar's style.
     Quote(Style),
+    /// A callout (MD8): no bar, its rows on its tint (CB3).
+    Callout(Color),
     /// A list: the next item's number, or `None` for bullets.
     List(Option<u64>),
     /// A list item: its marker, shown on the item's first line only.
@@ -640,6 +665,8 @@ struct Builder<'s> {
     /// Numbers the sanitized note's lines, which keep the note's line
     /// breaks.
     lines: lines::Counter,
+    /// Each row's fill (`Page::fills`).
+    fills: Vec<Option<Color>>,
 }
 
 /// A callout's title being read (MD8): where it is written, its style,
@@ -648,6 +675,8 @@ struct Builder<'s> {
 struct Title {
     title: Range<usize>,
     style: Style,
+    /// The type's icon, before the title (CB3).
+    icon: &'static str,
     label: Text,
     drawn: bool,
     styled: bool,
@@ -747,6 +776,7 @@ impl<'s> Builder<'s> {
             numbers: Vec::new(),
             last_number: 0,
             lines: lines::Counter::default(),
+            fills: Vec::new(),
         }
     }
 
@@ -1029,6 +1059,7 @@ impl<'s> Builder<'s> {
             t.drawn |= matches!(event, Event::Text(_) | Event::Code(_));
         }
         if push {
+            self.title_icon();
             self.push_style(|_| style);
         }
         // Text running from the marker into the title: its title part.
@@ -1044,8 +1075,21 @@ impl<'s> Builder<'s> {
         false
     }
 
-    /// The callout title being read ends: its label if it had no text.
+    /// A callout's icon and a blank, before its title (CB3).
+    fn title_icon(&mut self) {
+        if let Some(t) = &self.title {
+            let (icon, style) = (t.icon, t.style);
+            self.decorate(Text::Fixed(icon), style);
+            self.decorate(Text::Fixed(" "), PLAIN);
+        }
+    }
+
+    /// The callout title being read ends: its label if it had no text,
+    /// after the icon if nothing of the title drew it.
     fn end_title(&mut self) {
+        if !self.title.as_ref().is_none_or(|t| t.styled) {
+            self.title_icon();
+        }
         if let Some(title) = self.title.take() {
             if !title.drawn {
                 self.add_at(title.label, title.style, Some(title.title.start));
@@ -1338,13 +1382,15 @@ impl<'s> Builder<'s> {
                 });
                 self.push_style(|_| style);
             }
-            // A callout (MD8): its bar in its color, its first line its
-            // title (`callout_title`).
+            // A callout (MD8): its rows on its tint, no bar (CB3), its
+            // first line its title (`callout_title`).
             Tag::BlockQuote(_) => {
                 self.start_block();
                 let found = callout(self.source.as_str(), self.at);
-                let bar = found.as_ref().map_or(QUOTE_BAR, |c| c.look.bar());
-                self.containers.push(Container::Quote(bar));
+                self.containers.push(match &found {
+                    Some(c) => Container::Callout(c.look.tint()),
+                    None => Container::Quote(QUOTE_BAR),
+                });
                 // A foldable callout is a section, from its title's row.
                 let fold = found.as_ref().and_then(|c| c.fold);
                 self.callouts.push(fold.map(|open| {
@@ -1376,6 +1422,7 @@ impl<'s> Builder<'s> {
                     self.title = Some(Title {
                         title: c.title,
                         style: c.look.title(),
+                        icon: c.look.icon,
                         label,
                         drawn: false,
                         styled: false,
@@ -1804,13 +1851,57 @@ impl<'s> Builder<'s> {
         self.flush();
         if self.blank && !self.line_starts.is_empty() {
             self.new_row(None);
+            self.blank_prefix();
         }
         self.blank = false;
     }
 
+    /// A blank row in a callout (CB3): no bar or marker, only the tints
+    /// of the callouts it is in, each from its own column, so the
+    /// callout's box has no gap. Markers are left unshown.
+    fn blank_prefix(&mut self) {
+        if self.prefix_width() >= self.width {
+            return;
+        }
+        let mut tint: Option<Color> = None;
+        let mut runs = Vec::new();
+        let mut blank = |width: u16, tint: Option<Color>| {
+            if width > 0 {
+                runs.push(Run {
+                    text: Text::Fixed(&SPACES[..usize::from(width)]),
+                    style: on(PLAIN, tint),
+                    link: None,
+                    url: None,
+                    at: None,
+                });
+            }
+        };
+        blank(self.section_indent, None);
+        for container in self.containers.iter().take(MAX_INDENT_LEVELS) {
+            match container {
+                Container::Quote(_) => blank(2, tint),
+                Container::Callout(t) => {
+                    tint = Some(*t);
+                    blank(2, tint);
+                }
+                Container::List(_) => {}
+                Container::Item { width, .. } => blank(*width, tint),
+            }
+        }
+        if tint.is_some() {
+            self.runs.extend(runs);
+            if let Some(fill) = self.fills.last_mut() {
+                *fill = tint;
+            }
+        }
+    }
+
     /// The prefix of the next line (quote bars, list markers or their
-    /// indent), and its width. Marks item markers as shown.
-    fn prefix(&mut self) -> (Vec<Run>, u16) {
+    /// indent), its width and the innermost callout's tint, which every
+    /// part after that callout's column is on (CB3). Marks item markers
+    /// as shown.
+    fn prefix(&mut self) -> (Vec<Run>, u16, Option<Color>) {
+        let mut tint: Option<Color> = None;
         let mut runs = Vec::new();
         let mut width = self.section_indent;
         if width > 0 {
@@ -1827,7 +1918,18 @@ impl<'s> Builder<'s> {
                 Container::Quote(bar) => {
                     runs.push(Run {
                         text: Text::Fixed("│ "),
-                        style: *bar,
+                        style: on(*bar, tint),
+                        link: None,
+                        url: None,
+                        at: None,
+                    });
+                    width += 2;
+                }
+                Container::Callout(t) => {
+                    tint = Some(*t);
+                    runs.push(Run {
+                        text: Text::Fixed("  "),
+                        style: on(PLAIN, tint),
                         link: None,
                         url: None,
                         at: None,
@@ -1843,20 +1945,22 @@ impl<'s> Builder<'s> {
                     if *shown {
                         runs.push(Run {
                             text: Text::Fixed(&SPACES[..usize::from(*w)]),
-                            style: PLAIN,
+                            style: on(PLAIN, tint),
                             link: None,
                             url: None,
                             at: None,
                         });
                     } else {
-                        runs.push(marker.clone());
+                        let mut marker = marker.clone();
+                        marker.style = on(marker.style, tint);
+                        runs.push(marker);
                         *shown = true;
                     }
                     width += *w;
                 }
             }
         }
-        (runs, width)
+        (runs, width, tint)
     }
 
     /// Wraps the block's content into lines.
@@ -1893,7 +1997,7 @@ impl<'s> Builder<'s> {
     fn emit_rows(&mut self, lines: Vec<Vec<Run>>) {
         let indent = self.prefix_width() < self.width;
         for line in lines {
-            let (prefix, _) = self.prefix();
+            let (prefix, _, tint) = self.prefix();
             let number = self.line_starts.len();
             for run in &line {
                 if let Some(link) = run.link.and_then(|l| self.page_links.get_mut(l as usize)) {
@@ -1904,8 +2008,18 @@ impl<'s> Builder<'s> {
             self.new_row(at);
             if indent {
                 self.runs.extend(prefix);
+                // In a callout: its text on the tint, and the tint on to
+                // the right edge (`Page::fills`).
+                if let Some(fill) = self.fills.last_mut() {
+                    *fill = tint;
+                }
+                self.runs.extend(line.into_iter().map(|run| Run {
+                    style: on(run.style, tint),
+                    ..run
+                }));
+            } else {
+                self.runs.extend(line);
             }
-            self.runs.extend(line);
         }
     }
 
@@ -2107,6 +2221,7 @@ impl<'s> Builder<'s> {
         };
         self.line_starts.push(self.runs.len());
         self.numbers.push(number);
+        self.fills.push(None);
     }
 
     /// The prefix width, without marking markers as shown.
@@ -2117,7 +2232,7 @@ impl<'s> Builder<'s> {
                 .iter()
                 .take(MAX_INDENT_LEVELS)
                 .map(|c| match c {
-                    Container::Quote(_) => 2,
+                    Container::Quote(_) | Container::Callout(_) => 2,
                     Container::List(_) => 0,
                     Container::Item { width, .. } => *width,
                 })
@@ -2536,7 +2651,7 @@ b
     #[test]
     fn highlights_drop_their_marks() {
         let source = "a ==b *c*== d `==e==` ==f\n\n> [!tip] ==T==\n";
-        assert_eq!(md(source, 60), ["a b c d ==e== ==f", "", "│ T"]);
+        assert_eq!(md(source, 60), ["a b c d ==e== ==f", "", "  ✦ T"]);
         let page = render(source, Kind::Markdown, 60, true);
         let mut grid = Grid::new(60, 3);
         let area = grid.area();
@@ -2548,7 +2663,7 @@ b
         );
         assert!(grid.cell(4, 0).unwrap().style().mods.contains(Mods::ITALIC));
         assert_eq!((bg(5, 0), bg(8, 0)), (Color::Default, CODE_BG));
-        assert_eq!(bg(2, 2), HIGHLIGHT_BG, "in a callout's title");
+        assert_eq!(bg(4, 2), HIGHLIGHT_BG, "in a callout's title");
     }
 
     /// Comments (MD15): hidden inline and across lines and blocks, a
@@ -2604,7 +2719,7 @@ b
         // A `%%` in a secret's body changes nothing shown.
         let with = md("> [!secret] t %%\n> a %% b\n\nafter %%\n\nend", 60);
         assert_eq!(with, md("> [!secret] t %%\n> a b\n\nafter %%\n\nend", 60));
-        assert_eq!(with[1..], ["│ •••••••• (click to show)", "", "end"]);
+        assert_eq!(with[1..], ["  •••••••• (click to show)", "", "end"]);
     }
 
     /// Math (MD19): TeX as written in the code style, its `_` and `*` no
@@ -2651,58 +2766,114 @@ b
         assert_eq!(grid.cell(4, 0).unwrap().style(), LINK);
     }
 
-    /// Callouts (MD8): the first line the title, bold in the type's
-    /// color, or the type's label if there is none (an unknown type its
-    /// own name, as written); the bar in the same color; a fold sign
-    /// left out; nested through nested quotes. Every type, as the terminal
-    /// draws it on a dark and on a light background.
+    /// Callouts (MD8, CB3): no bar, the type's icon and the title bold
+    /// in its color, or its label; every row of the callout on its tint
+    /// to the right edge, blank rows too, code keeping its own gray; a
+    /// quote in a callout keeps its bar on the tint, a plain quote its
+    /// bar alone.
     #[test]
-    fn callouts_have_a_title_and_a_colored_bar() {
+    fn callouts_are_tinted_boxes_with_an_icon() {
         use crate::md::callout;
         let source = "> [!tip] Use *this*\n> body\n\n> [!WARNING]-\n> careful\n\n\
-                      > [!my_type] \n\n> > [!quote] inner\n> > said\n\n> plain [!note]\n";
+                      > [!my_type] \n\n> > [!quote] inner\n> > said\n\n> plain [!note]\n\n\
+                      > [!info] a\n>\n> `c`\n> > q\n";
         assert_eq!(
             md(source, 40),
             [
-                "│ Use this",
-                "│ body",
+                "  ✦ Use this",
+                "  body",
                 "",
-                "│ Warning",
-                "│ careful",
+                "  ⚠ Warning",
+                "  careful",
                 "",
-                "│ my_type",
+                "  ✎ my_type",
                 "",
-                "│ │ inner",
-                "│ │ said",
+                "│   ❝ inner",
+                "│   said",
                 "",
                 "│ plain [!note]",
+                "",
+                "  ℹ a",
+                "",
+                "  c",
+                "",
+                "  │ q",
             ]
         );
         let page = render(source, Kind::Markdown, 40, true);
-        let mut grid = Grid::new(40, 12);
+        let mut grid = Grid::new(40, 18);
         let area = grid.area();
         page.draw(&mut grid, area, 0);
         let style = |x, y| grid.cell(x, y).unwrap().style();
         let tip = callout::look("tip");
-        assert_eq!((style(0, 0), style(2, 0)), (tip.bar(), tip.title()));
-        assert!(style(6, 0).mods.contains(Mods::ITALIC | Mods::BOLD), "this");
-        assert_eq!((style(0, 1), style(2, 1)), (tip.bar(), PLAIN));
-        assert_eq!(style(2, 6), callout::look("note").title());
-        assert_eq!(style(0, 8), QUOTE_BAR, "the outer quote");
-        assert_eq!(style(2, 8), callout::look("quote").bar());
-        assert_eq!(style(0, 11), QUOTE_BAR, "no callout");
+        let on_tip = |s: Style| s.bg(tip.tint());
+        assert_eq!(style(0, 0), on_tip(PLAIN), "no bar");
+        assert_eq!(
+            (style(2, 0), style(4, 0)),
+            (on_tip(tip.title()), on_tip(tip.title()))
+        );
+        assert!(style(8, 0).mods.contains(Mods::ITALIC | Mods::BOLD), "this");
+        assert_eq!(
+            (style(2, 1), style(39, 1)),
+            (on_tip(PLAIN), on_tip(PLAIN)),
+            "to the edge"
+        );
+        assert_eq!(style(0, 2), PLAIN, "the blank row after it");
+        assert_eq!(
+            style(2, 6),
+            callout::look("note")
+                .title()
+                .bg(callout::look("note").tint())
+        );
+        let quote = callout::look("quote").tint();
+        assert_eq!(
+            (style(0, 8), style(2, 8)),
+            (QUOTE_BAR, PLAIN.bg(quote)),
+            "the outer quote"
+        );
+        assert_eq!(style(39, 8), PLAIN.bg(quote));
+        assert_eq!(
+            (style(0, 11), style(39, 11)),
+            (QUOTE_BAR, PLAIN),
+            "no callout"
+        );
+        let info = callout::look("info").tint();
+        assert_eq!(
+            (style(0, 14), style(39, 14)),
+            (PLAIN.bg(info), PLAIN.bg(info)),
+            "blank"
+        );
+        assert_eq!(style(2, 15).bg, CODE_BG, "code keeps its gray");
+        assert_eq!(style(3, 15).bg, info);
+        assert_eq!(style(2, 17), QUOTE_BAR.bg(info), "a quote in it");
         // `secret` hides its body (`secrets_are_one_fixed_line_until_shown`).
         for (name, label, _) in callout::TYPES.into_iter().filter(|t| t.0 != "secret") {
             let source = format!("> [!{name}]\n> x");
-            assert_eq!(md(&source, 40), [format!("│ {label}"), "│ x".into()]);
+            let look = callout::look(name);
+            assert_eq!(
+                md(&source, 40),
+                [format!("  {} {label}", look.icon), "  x".into()]
+            );
             let page = render(&source, Kind::Markdown, 40, true);
             let mut grid = Grid::new(40, 2);
             let area = grid.area();
             page.draw(&mut grid, area, 0);
-            let look = callout::look(name);
-            assert_eq!(grid.cell(0, 0).unwrap().style(), look.bar(), "{name}");
-            assert_eq!(grid.cell(2, 0).unwrap().style(), look.title(), "{name}");
+            assert_eq!(
+                grid.cell(0, 0).unwrap().style(),
+                PLAIN.bg(look.tint()),
+                "{name}"
+            );
+            assert_eq!(
+                grid.cell(4, 0).unwrap().style(),
+                look.title().bg(look.tint()),
+                "{name}"
+            );
         }
+        // The columns drawn stay the text's, so a fold's ` …` follows it.
+        let page = render("> [!tip]- T\n> b", Kind::Markdown, 40, true);
+        let mut grid = Grid::new(40, 1);
+        let used = page.draw_line(&mut grid, (0, 0), 40, 0, None, &mut Vec::new());
+        assert_eq!(used, 5);
     }
 
     /// A foldable callout is a section (MD9): from its title's row to
@@ -2742,13 +2913,13 @@ b
             [
                 "before",
                 "",
-                "│ PIN",
-                &format!("│ {SECRET_LINE}"),
+                "  ⚿ PIN",
+                &format!("  {SECRET_LINE}"),
                 "",
                 "after",
                 "",
-                "│ Secret",
-                &format!("│ {SECRET_LINE}"),
+                "  ⚿ Secret",
+                &format!("  {SECRET_LINE}"),
             ]
         );
         let page = render(&source, Kind::Markdown, 40, true);
@@ -2772,11 +2943,12 @@ b
         ] {
             assert!(!screen.contains(word), "{word}");
         }
-        assert_eq!(grid.cell(2, 3).unwrap().style(), DIM);
+        let tint = crate::md::callout::look("secret").tint();
+        assert_eq!(grid.cell(2, 3).unwrap().style(), DIM.bg(tint));
         // The first shown: drawn whole, the second still hidden.
         let rows = md_shown(&source, &[0]);
         assert!(rows.iter().any(|r| r.contains("zulu")), "{rows:?}");
-        assert_eq!(rows.last().unwrap(), &format!("│ {SECRET_LINE}"));
+        assert_eq!(rows.last().unwrap(), &format!("  {SECRET_LINE}"));
         // Whatever the parser makes of the first line, nothing past it is
         // drawn: a Setext underline making it a heading, inline code or a
         // link running on into the body.
@@ -2789,14 +2961,14 @@ b
             assert!(!rows.concat().contains("zulu"), "{source:?}: {rows:?}");
             assert_eq!(
                 rows.last().unwrap(),
-                &format!("│ {SECRET_LINE}"),
+                &format!("  {SECRET_LINE}"),
                 "{source:?}"
             );
             let page = render(source, Kind::Markdown, 40, true);
             assert_eq!(page.link_count(), 1, "{source:?}: only the secret's line");
         }
         // Without a body, no line: there is nothing to hide.
-        assert_eq!(md("> [!secret] only a title", 40), ["│ only a title"]);
+        assert_eq!(md("> [!secret] only a title", 40), ["  ⚿ only a title"]);
     }
 
     /// Footnotes (MD5): a reference is its number in superscript, by
