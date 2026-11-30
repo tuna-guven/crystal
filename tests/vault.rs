@@ -770,9 +770,8 @@ fn lock_asks_again_and_starts_a_new_shell() {
     let (home, _) = home_with_vault("lock");
     let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit plan\r".to_vec()));
-    steps.push(("Create", b"y\r".to_vec()));
-    // Enter alone: Markdown (decision 0038).
-    steps.push(("Markdown", b"\r".to_vec()));
+    // Enter: Yes is selected first, and the note is Markdown.
+    steps.push(("confirm", b"\r".to_vec()));
     steps.push(("Ctrl+S save", b"# Plan\x13".to_vec()));
     steps.push(("Saved.", b"\x11".to_vec()));
     steps.push((SHELL_READY, b"help\r".to_vec()));
@@ -954,9 +953,7 @@ fn auto_lock_saves_unsaved_edits_first() {
     let (home, _) = home_with_vault("auto_lock_save");
     let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit plan\r".to_vec()));
-    steps.push(("Create", b"y\r".to_vec()));
-    // A text note, opened again below by its shown name (decision 0038).
-    steps.push(("Markdown", b"t\r".to_vec()));
+    steps.push(("confirm", b"\r".to_vec()));
     steps.push(("Ctrl+S save", b"draft-line".to_vec()));
     steps.push((
         "your unsaved edits were saved first",
@@ -1011,8 +1008,7 @@ fn suspend_locks_first_then_stops() {
     );
     let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit plan\r".to_vec()));
-    steps.push(("Create", b"y\r".to_vec()));
-    steps.push(("Markdown", b"\r".to_vec()));
+    steps.push(("confirm", b"\r".to_vec()));
     // Unsaved text in the editor when SIGTSTP comes.
     steps.push(("Ctrl+S save", b"draft-line".to_vec()));
     steps.push((
@@ -1226,8 +1222,7 @@ fn new_note_is_saved_and_opens_again() {
     let (home, vault) = home_with_vault("editor_new");
     let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit work/plan\r".to_vec()));
-    steps.push(("Create", b"y\r".to_vec()));
-    steps.push(("Markdown", b"\r".to_vec()));
+    steps.push(("confirm", b"\r".to_vec()));
     steps.push(("Ctrl+S save", format!("hello {CANARY}\x13").into_bytes()));
     steps.push(("Saved.", b"\x11".to_vec()));
     steps.push((SHELL_READY, b"quit\r".to_vec()));
@@ -1269,8 +1264,7 @@ fn edit_saves_when_leaving_and_previews() {
     let (home, _) = home_with_vault("editor_edit");
     let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit plan\r".to_vec()));
-    steps.push(("Create", b"y\r".to_vec()));
-    steps.push(("Markdown", b"\r".to_vec()));
+    steps.push(("confirm", b"\r".to_vec()));
     steps.push(("Ctrl+S save", b"# Plan\x13\x11".to_vec()));
     steps.push((SHELL_READY, b"edit plan\r".to_vec()));
     // End of the text, a new line; Ctrl+E saves it, then the preview.
@@ -1299,8 +1293,7 @@ fn live_edit_styles_and_saves_the_markdown() {
     let (home, _) = home_with_vault("editor_live");
     let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit plan\r".to_vec()));
-    steps.push(("Create", b"y\r".to_vec()));
-    steps.push(("Markdown", b"\r".to_vec()));
+    steps.push(("confirm", b"\r".to_vec()));
     steps.push(("Ctrl+S save", b"# Plan\r**qzx** end\x13\x11".to_vec()));
     steps.push((SHELL_READY, b"quit\r".to_vec()));
     let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
@@ -1340,18 +1333,16 @@ fn preview_edits_the_note_a_link_led_to() {
     let (home, _) = home_with_vault("editor_preview_link");
     let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit omega\r".to_vec()));
-    steps.push(("Create", b"y\r".to_vec()));
-    steps.push(("Markdown", b"\r".to_vec()));
+    steps.push(("confirm", b"\r".to_vec()));
     steps.push(("Ctrl+S save", b"zz\x13\x11".to_vec()));
     steps.push((SHELL_READY, b"quit\r".to_vec()));
     let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
     assert!(ok, "{output}");
 
-    // A fresh shell, so "Create" is alpha's question.
+    // A fresh shell, so "confirm" is alpha's question.
     let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit alpha\r".to_vec()));
-    steps.push(("Create", b"y\r".to_vec()));
-    steps.push(("Markdown", b"\r".to_vec()));
+    steps.push(("confirm", b"\r".to_vec()));
     steps.push(("Ctrl+S save", b"see [[omega]]\x13".to_vec()));
     // Saved: preview, follow the link, Ctrl+E edits omega.
     steps.push(("Saved.", b"\x05".to_vec()));
@@ -1381,8 +1372,7 @@ fn viewer_keys_are_the_same_however_a_note_was_reached() {
     let (home, _) = home_with_vault("viewer_history");
     let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit omega\r".to_vec()));
-    steps.push(("Create", b"y\r".to_vec()));
-    steps.push(("Markdown", b"\r".to_vec()));
+    steps.push(("confirm", b"\r".to_vec()));
     steps.push(("Ctrl+S save", b"zz\x13\x11".to_vec()));
     steps.push((SHELL_READY, b"quit\r".to_vec()));
     let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
@@ -1390,8 +1380,7 @@ fn viewer_keys_are_the_same_however_a_note_was_reached() {
 
     let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit alpha\r".to_vec()));
-    steps.push(("Create", b"y\r".to_vec()));
-    steps.push(("Markdown", b"\r".to_vec()));
+    steps.push(("confirm", b"\r".to_vec()));
     steps.push(("Ctrl+S save", b"see [[omega]]\x13".to_vec()));
     // alpha's preview, the link to omega, Ctrl+E edits omega (live).
     steps.push(("Saved.", b"\x05".to_vec()));
@@ -1419,17 +1408,21 @@ fn viewer_keys_are_the_same_however_a_note_was_reached() {
 /// drag selects, a double click a word, a triple click a line, and typing
 /// replaces the selection. Reports are turned on
 /// only while the editor shows: off in the Ctrl+E preview, off before the
-/// lock screen, and never on again in the viewer or shell after it.
+/// lock screen, and never on again in the viewer or shell after it. On
+/// the demo text note `todo`: `edit` creates only Markdown notes, which
+/// open live (mode 1003, no gutter); demo notes are never saved, so the
+/// preview shows the edited text.
 #[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "uses the debug-only --demo-notes-for-test"
+)]
 fn mouse_clicks_and_drags_in_the_editor_only() {
     const ON: &str = "\x1b[?1002h";
     const OFF: &str = "\x1b[?1002l";
     let (home, _) = home_with_vault("editor_mouse");
     let mut steps = pass_step(&code(&home));
-    steps.push((SHELL_READY, b"edit plan\r".to_vec()));
-    steps.push(("Create", b"y\r".to_vec()));
-    // A text note: a Markdown one opens live (mode 1003, no gutter).
-    steps.push(("Markdown", b"t\r".to_vec()));
+    steps.push((SHELL_READY, b"edit todo\r".to_vec()));
     // Row 2 is the text's first row; columns 1 and 2 are the gutter's
     // `1 `, so `a` is at column 3. A click there, then X: `Xab`. A drag
     // from column 4 (`a`) to 5 (`b`) selects `a`; Y replaces it: `XYb`.
@@ -1444,15 +1437,19 @@ fn mouse_clicks_and_drags_in_the_editor_only() {
     keys.extend_from_slice(&b"\x1b[<0;3;3M\x1b[<0;3;3m".repeat(3));
     keys.extend_from_slice(b"kept\x13");
     steps.push(("Ctrl+S save", keys));
-    steps.push(("Saved.", b"\x05".to_vec()));
+    // "Not saved: demo notes ... are never saved."
+    steps.push(("never", b"\x05".to_vec()));
     steps.push(("preview", b"\x05".to_vec()));
+    // Ctrl+Q cannot save a demo note; Ctrl+Q again closes.
     steps.push(("Ctrl+S save", b"\x11".to_vec()));
+    steps.push(("again", b"\x11".to_vec()));
     steps.push((SHELL_READY, b"lock\r".to_vec()));
     steps.push((LOCKED, format!("{}\r", code(&home)).into_bytes()));
-    steps.push(("unlocked.", b"view plan\r".to_vec()));
-    steps.push(("kept", b"q".to_vec()));
+    steps.push(("unlocked.", b"view todo\r".to_vec()));
+    steps.push(("previous", b"q".to_vec()));
     steps.push((SHELL_READY, b"quit\r".to_vec()));
-    let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
+    let cmd = format!("'{BIN}' unlock --demo-notes-for-test diary");
+    let (ok, output) = dialog(&cmd, &home, &steps);
     assert!(ok, "{output}");
     let preview = output.find("preview").unwrap();
     let locked = output.find(LOCKED).unwrap();
@@ -1464,14 +1461,77 @@ fn mouse_clicks_and_drags_in_the_editor_only() {
         "off for the preview"
     );
     assert!(output[preview..locked].contains(ON), "on again after it");
-    // Off before the lock screen; never on again after it.
+    // Off before the lock screen; never on again after it, the viewer
+    // included.
     assert!(output[..locked].rfind(OFF) > output[..locked].rfind(ON));
     assert!(!output[locked..].contains(ON), "on after the lock");
-    // The saved note, as the viewer shows it after unlocking again.
-    let viewed = visible(&output[locked..]);
-    let note = &viewed[viewed.find("XYb").unwrap()..viewed.find("kept").unwrap()];
-    assert!(note.starts_with("XYb new"), "{note:?}");
-    assert!(!note.contains("old") && !note.contains("gone"), "{note:?}");
+    // The edited text, on the screen as the preview showed it: its cells
+    // matched the editor's, so the frame writer sent none of them again.
+    let rows = replay(&output[..preview]);
+    assert!(rows.iter().any(|r| r.contains("XYb new")), "{rows:?}");
+    assert!(rows.iter().any(|r| r.contains("kept")), "{rows:?}");
+    assert!(
+        !rows.iter().any(|r| r.contains("old") || r.contains("gone")),
+        "{rows:?}"
+    );
+}
+
+/// The screen `output` leaves, row by row: cursor moves (`ESC [ row ; col
+/// H`) and printed characters onto a grid, `ESC [ 2 J` clears it, and
+/// every other sequence is skipped. Enough for Crystal's frame writer,
+/// which writes each changed cell after an absolute move.
+fn replay(output: &str) -> Vec<String> {
+    let mut rows: Vec<Vec<char>> = Vec::new();
+    let (mut row, mut col) = (0usize, 0usize);
+    let mut chars = output.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' => match chars.next() {
+                Some('[') => {
+                    let mut params = String::new();
+                    for c in chars.by_ref() {
+                        if c.is_ascii_alphabetic() || c == '~' {
+                            match c {
+                                'H' => {
+                                    let mut at = params.split(';').map(|n| n.parse().unwrap_or(1));
+                                    row = at.next().unwrap_or(1).max(1) - 1;
+                                    col = at.next().unwrap_or(1).max(1) - 1;
+                                }
+                                'J' if params == "2" => rows.clear(),
+                                _ => {}
+                            }
+                            break;
+                        }
+                        params.push(c);
+                    }
+                }
+                // OSC: up to BEL or ESC backslash.
+                Some(']') => {
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            '\r' => col = 0,
+            '\n' => row += 1,
+            c if c.is_control() => {}
+            c => {
+                if rows.len() <= row {
+                    rows.resize(row + 1, Vec::new());
+                }
+                let line = &mut rows[row];
+                if line.len() <= col {
+                    line.resize(col + 1, ' ');
+                }
+                line[col] = c;
+                col += 1;
+            }
+        }
+    }
+    rows.into_iter().map(|r| r.into_iter().collect()).collect()
 }
 
 /// Link suggestions in the editor (roadmap W1 to W6): `[[` and a few
@@ -1480,14 +1540,11 @@ fn mouse_clicks_and_drags_in_the_editor_only() {
 #[test]
 fn link_suggestions_complete_links_by_key_and_click() {
     let (home, _) = home_with_vault("editor_suggest");
-    // One session per note: after the editor the shell is drawn again
-    // with the earlier question, which a later wait for "Create" would
-    // match too early.
+    // One session per note, each its own fresh shell.
     for name in ["garden", "plan"] {
         let mut steps = pass_step(&code(&home));
         steps.push((SHELL_READY, format!("edit {name}\r").into_bytes()));
-        steps.push(("Create", b"y\r".to_vec()));
-        steps.push(("Markdown", b"\r".to_vec()));
+        steps.push(("confirm", b"\r".to_vec()));
         steps.push(("Ctrl+S save", format!("# {name}\x13\x11").into_bytes()));
         steps.push((SHELL_READY, b"quit\r".to_vec()));
         let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
@@ -1495,8 +1552,7 @@ fn link_suggestions_complete_links_by_key_and_click() {
     }
     let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit today\r".to_vec()));
-    steps.push(("Create", b"y\r".to_vec()));
-    steps.push(("Markdown", b"\r".to_vec()));
+    steps.push(("confirm", b"\r".to_vec()));
     // `[[ga` and Enter: `[[garden]]`. Then ` and [[`: the text is
     // `1 see [[garden]] and [[]]` on row 2, the cursor after `[[` at
     // column 23 (1-based); the list opens below it, `garden` on row 3,
@@ -1523,8 +1579,7 @@ fn link_suggestions_complete_links_by_key_and_click() {
 fn create_note(home: &Path, name: &str, body: &str) {
     let mut steps = pass_step(&code(home));
     steps.push((SHELL_READY, format!("edit {name}\r").into_bytes()));
-    steps.push(("Create", b"y\r".to_vec()));
-    steps.push(("Markdown", b"\r".to_vec()));
+    steps.push(("confirm", b"\r".to_vec()));
     steps.push(("Ctrl+S save", format!("{body}\x13\x11").into_bytes()));
     steps.push((SHELL_READY, b"quit\r".to_vec()));
     let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), home, &steps);
@@ -1636,8 +1691,7 @@ fn a_click_links_a_heading() {
     create_note(&home, "plan", "# Plan\r\r## Checks");
     let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit today\r".to_vec()));
-    steps.push(("Create", b"y\r".to_vec()));
-    steps.push(("Markdown", b"\r".to_vec()));
+    steps.push(("confirm", b"\r".to_vec()));
     // `1 see [[plan#]]`, the cursor after `#` at column 14 (1-based) on
     // row 2; the list below it, `# Plan` on row 3, `# Checks` on row 4.
     steps.push(("Ctrl+S save", b"see [[plan#".to_vec()));
@@ -1671,8 +1725,7 @@ fn a_block_in_another_note_gets_its_id_saved_first() {
     let typed = |sync: bool| {
         let mut steps = pass_step(&code(&home));
         steps.push((SHELL_READY, b"edit today\r".to_vec()));
-        steps.push(("Create", b"y\r".to_vec()));
-        steps.push(("Markdown", b"\r".to_vec()));
+        steps.push(("confirm", b"\r".to_vec()));
         steps.push(("Ctrl+S save", b"see [[plan#^".to_vec()));
         if sync {
             steps.push(("First", SYNC_DIARY.to_vec()));
@@ -1855,8 +1908,7 @@ fn kill_9_during_saves_never_corrupts_the_vault() {
     let (home, vault) = home_with_vault("kill_during_saves");
     let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit n\r".to_vec()));
-    steps.push(("Create", b"y\r".to_vec()));
-    steps.push(("Markdown", b"\r".to_vec()));
+    steps.push(("confirm", b"\r".to_vec()));
     steps.push(("Ctrl+S save", b"start\x13".to_vec()));
     steps.push(("Saved.", b"\x11".to_vec()));
     steps.push((SHELL_READY, b"quit\r".to_vec()));
@@ -1998,8 +2050,7 @@ fn strace_shows_only_ciphertext_written() {
     );
     let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, format!("edit {TITLE_CANARY}\r").into_bytes()));
-    steps.push(("Create", b"y\r".to_vec()));
-    steps.push(("Markdown", b"\r".to_vec()));
+    steps.push(("confirm", b"\r".to_vec()));
     steps.push(("Ctrl+S save", format!("{CANARY}\x13").into_bytes()));
     steps.push(("Saved.", b"\x11".to_vec()));
     steps.push((SHELL_READY, b"quit\r".to_vec()));
@@ -2135,30 +2186,29 @@ fn strace_shows_only_ciphertext_written() {
 // ---- mv and rm (decision 0033) ----
 
 /// `mv` renames a note and rewrites the links to it in the same save; `rm`
-/// deletes only after `y`. Both hold after a fresh unlock.
+/// deletes only after Yes is chosen (No is selected first). Both hold
+/// after a fresh unlock.
 #[test]
 fn mv_rewrites_links_and_rm_asks_first() {
     let (home, _) = home_with_vault("mv_rm");
     let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit plan\r".to_vec()));
-    steps.push(("Create", b"y\r".to_vec()));
-    steps.push(("Markdown", b"\r".to_vec()));
+    steps.push(("confirm", b"\r".to_vec()));
     steps.push(("Ctrl+S save", b"# Plan\x13".to_vec()));
-    // Closing the editor draws the shell again, the first questions too:
-    // wait past them ("later." ends the type question), so "Create"
-    // below is the second note's question.
+    // Closing the editor draws the shell again; "confirm" is only on the
+    // question's key line, so the wait below is the second note's question.
     steps.push(("Saved.", b"\x11".to_vec()));
-    steps.push(("later.", b"edit index\r".to_vec()));
-    steps.push(("Create", b"y\r".to_vec()));
-    steps.push(("Markdown", b"\r".to_vec()));
+    steps.push((SHELL_READY, b"edit index\r".to_vec()));
+    steps.push(("confirm", b"\r".to_vec()));
     steps.push(("Ctrl+S save", b"See [[plan|the plan]].\x13\x11".to_vec()));
     steps.push((SHELL_READY, b"mv plan work/goals\r".to_vec()));
     steps.push(("Moved.", b"rm index\r".to_vec()));
-    // Waits on the last word of a line: the frame writer skips cells
-    // that did not change, so a line may arrive in pieces. The answer is
-    // typed after the question showed (a typed-ahead one is dropped, see
-    // rm_ignores_a_typed_ahead_answer); the next unlock checks the result.
-    steps.push(("delete.", b"no\r".to_vec()));
+    // Waits on one word: the frame writer skips cells that did not
+    // change, so a line may arrive in pieces. The answer is typed after
+    // the question showed (a typed-ahead one is dropped, see
+    // rm_ignores_a_typed_ahead_answer): Enter keeps No. The next unlock
+    // checks the result.
+    steps.push(("confirm", b"\r".to_vec()));
     steps.push(("", b"quit\r".to_vec()));
     let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
     assert!(ok, "{output}");
@@ -2170,7 +2220,8 @@ fn mv_rewrites_links_and_rm_asks_first() {
     steps.push(("the plan", b"n\r".to_vec()));
     steps.push(("work/goals", b"q".to_vec()));
     steps.push((SHELL_READY, b"rm index\r".to_vec()));
-    steps.push(("delete.", b"y\r".to_vec()));
+    // 1 selects Yes, Enter confirms.
+    steps.push(("confirm", b"1\r".to_vec()));
     steps.push(("", b"quit\r".to_vec()));
     let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
     assert!(ok, "{output}");
@@ -2184,42 +2235,38 @@ fn mv_rewrites_links_and_rm_asks_first() {
     assert!(ok, "{output}");
 }
 
-/// "rm NAME⏎y⏎" arriving in one read (pasted or typed ahead) deletes
-/// nothing: the answer must be typed after the question showed. A command
-/// typed while rm waits still runs after "Not deleted.", and an empty
-/// Enter answers like `n`.
+/// "rm NAME⏎1⏎" arriving in one read (pasted or typed ahead) deletes
+/// nothing: the answer must be typed after the question showed. Esc
+/// cancels, and Enter alone keeps No.
 #[test]
 fn rm_ignores_a_typed_ahead_answer() {
     let (home, _) = home_with_vault("rm_typed_ahead");
     let mut steps = pass_step(&code(&home));
     steps.push((SHELL_READY, b"edit plan\r".to_vec()));
-    steps.push(("Create", b"y\r".to_vec()));
-    steps.push(("Markdown", b"\r".to_vec()));
+    steps.push(("confirm", b"\r".to_vec()));
     steps.push(("Ctrl+S save", b"# Plan\x13\x11".to_vec()));
-    // One write, so one read: the `y` is dropped with the rest of it.
-    steps.push((SHELL_READY, b"rm plan\ry\r".to_vec()));
-    // The pager opens at once, so the shell's "Not deleted." shows after q.
-    steps.push(("delete.", b"view plan\r".to_vec()));
+    // One write, so one read: the `1⏎` is dropped with the rest of it,
+    // and the question waits.
+    steps.push((SHELL_READY, b"rm plan\r1\r".to_vec()));
+    steps.push(("confirm", b"\x1b".to_vec()));
+    steps.push(("deleted.", b"view plan\r".to_vec()));
     steps.push(("Plan", b"q".to_vec()));
-    steps.push(("deleted.", b"quit\r".to_vec()));
+    steps.push((SHELL_READY, b"quit\r".to_vec()));
     let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
     assert!(ok, "{output}");
     let shown = visible(&output);
     assert!(shown.contains("Not deleted."), "{shown}");
     assert!(!shown.contains("Deleted."), "{shown}");
 
-    // An empty Enter answers too: a later `y` is just an unknown command.
+    // Enter alone keeps No, selected first; Down and Up move.
     let mut steps = pass_step(&code(&home));
-    // "trash:" lies right of the unlock lines, so the frame writer, which
-    // skips cells that did not change, draws it whole.
     steps.push(("unlocked.", b"rm plan\r".to_vec()));
-    steps.push(("trash:", b"\r".to_vec()));
-    steps.push(("Not", b"y\r".to_vec()));
-    steps.push(("unknown", b"quit\r".to_vec()));
+    steps.push(("confirm", b"\x1b[B\x1b[A\x1b[B\r".to_vec()));
+    steps.push(("deleted.", b"quit\r".to_vec()));
     let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
     assert!(ok, "{output}");
     let shown = visible(&output);
-    assert!(shown.contains("unknown command: y"), "{shown}");
+    assert!(shown.contains("Not deleted."), "{shown}");
     assert!(!shown.contains("Deleted."), "{shown}");
 
     // Still there after a fresh unlock.

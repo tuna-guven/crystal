@@ -78,112 +78,66 @@ impl Target {
     }
 }
 
-/// A question the shell asked; the next line answers it.
+/// A question the shell shows in place of its prompt (`Shell::ask`,
+/// step QP3); its answer comes back as `Chosen` or `Cancelled`.
 enum Question {
-    /// `rm`: "Delete … for good?" Only `y` deletes.
+    /// `rm`: "Delete … for good?" Only Yes deletes; No is selected first.
     Remove(usize),
-    /// `edit` of a missing note: "Create it?" Only `y` goes on.
+    /// `edit` of a missing note: "Create it?" Yes, selected first, opens
+    /// the editor on a new Markdown note (decision 0038).
     Create {
         folder: Zeroizing<String>,
         title: Zeroizing<String>,
     },
-    /// Then its type: `m` or a blank line for Markdown, `t` for text.
-    Kind {
-        folder: Zeroizing<String>,
-        title: Zeroizing<String>,
-    },
-}
-
-/// The line typed after a question.
-#[derive(Clone, Copy)]
-enum Answer<'a> {
-    /// Enter on a blank line.
-    Blank,
-    /// A line of one word.
-    Word(&'a str),
-    /// Any other line, `help` and `clear` too.
-    Other,
 }
 
 /// What an answer does.
 enum Reply {
     Delete(usize),
-    AskKind {
-        folder: Zeroizing<String>,
-        title: Zeroizing<String>,
-    },
     Create {
         folder: Zeroizing<String>,
         title: Zeroizing<String>,
-        kind: Kind,
     },
     /// Nothing is done, and this is said.
     Declined(&'static str),
 }
 
-const CREATE_QUESTION: &str = " does not exist. Create it? Type y and Enter.";
-const KIND_QUESTION: &str =
-    "Markdown or text? Type m or t and Enter (Enter alone: Markdown). It cannot change later.";
+/// The answers to every question, Yes first.
+const YES_NO: &[&str] = &["Yes", "No"];
+const YES: usize = 0;
+const NO: usize = 1;
+const CREATE_QUESTION: &str = " does not exist. Create it?";
 
-/// The answer to `question`. A blank line keeps its meaning only for the
-/// type, where it is the default; elsewhere it says no.
-fn reply(question: Question, answer: Answer<'_>) -> Reply {
-    match (question, answer) {
-        (Question::Remove(note), Answer::Word("y")) => Reply::Delete(note),
+/// The answer to `question`: `chosen` is the answer's number, `None` for
+/// Esc. Only Yes acts.
+fn reply(question: Question, chosen: Option<usize>) -> Reply {
+    match (question, chosen) {
+        (Question::Remove(note), Some(YES)) => Reply::Delete(note),
         (Question::Remove(_), _) => Reply::Declined("Not deleted."),
-        (Question::Create { folder, title }, Answer::Word("y")) => Reply::AskKind { folder, title },
-        (Question::Kind { folder, title }, Answer::Blank | Answer::Word("m")) => Reply::Create {
-            folder,
-            title,
-            kind: Kind::Markdown,
-        },
-        (Question::Kind { folder, title }, Answer::Word("t")) => Reply::Create {
-            folder,
-            title,
-            kind: Kind::Plain,
-        },
-        (Question::Create { .. } | Question::Kind { .. }, _) => Reply::Declined("Not created."),
+        (Question::Create { folder, title }, Some(YES)) => Reply::Create { folder, title },
+        (Question::Create { .. }, _) => Reply::Declined("Not created."),
     }
 }
 
-/// Carries out `reply`. True when it asked a new question: the answer must
-/// come from a later read, typed after the question was seen, so the
-/// caller drops the rest of the keys (a pasted "edit NAME⏎y⏎").
-fn act(
-    reply: Reply,
-    mode: &mut Mode,
-    question: &mut Option<Question>,
-    session: &mut Session,
-    shell: &mut Shell,
-    demo: bool,
-) -> bool {
+/// Carries out `reply`.
+fn act(reply: Reply, mode: &mut Mode, session: &mut Session, shell: &mut Shell, demo: bool) {
     match reply {
         Reply::Delete(note) => {
             save_from_shell(session, Change::Remove { note }, shell, demo, "Deleted.");
         }
-        Reply::AskKind { folder, title } => {
-            shell.print(KIND_QUESTION, Style::PLAIN);
-            *question = Some(Question::Kind { folder, title });
-            return true;
-        }
-        Reply::Create {
-            folder,
-            title,
-            kind,
-        } => {
-            if let Some(title) = commands::stored_title(&title, kind, shell) {
-                let name = full_name(&folder, &title);
-                let target = Target::New {
-                    folder,
-                    title,
-                    name,
-                };
-                *mode = edit(session.notes(), target, shell);
-            }
+        // New notes are Markdown: the title is stored as typed, and
+        // `edit` checked it against the vault's rules.
+        Reply::Create { folder, title } => {
+            let name = full_name(&folder, &title);
+            let target = Target::New {
+                folder,
+                title,
+                name,
+            };
+            *mode = edit(session.notes(), target, shell);
         }
         Reply::Declined(said) => shell.print(said, Style::PLAIN),
     }
-    false
 }
 
 /// The editor, its screen and, while Ctrl+E shows it, its preview.
@@ -277,8 +231,8 @@ fn run_loop(
     let mut mode = Mode::Shell;
     // In memory only: every unlock starts from the defaults (decision 0078).
     let mut settings = Settings::default();
-    // A question `rm` or `edit` asked, until the next line.
-    // `keys.drain(..)` drops the keys left when the loop breaks.
+    // A question `rm` or `edit` asked, until the shell's panel is
+    // answered. `keys.drain(..)` drops the keys left when the loop breaks.
     let mut question: Option<Question> = None;
     // The last key or paste; a resize does not count. Sleep counts, and a
     // changed system time cannot delay auto-lock (decision 0050).
@@ -354,22 +308,17 @@ fn run_loop(
                 for key in keys.drain(..) {
                     match &mut mode {
                         Mode::Shell => {
-                            let submitted = key == Key::Enter;
                             match shell.key(key) {
-                                // Enter on a blank line, help, clear or a
-                                // line that does not parse: the shell handled
-                                // it, but it still answers a question.
-                                action @ (shell::Action::Nothing | shell::Action::Empty) => {
-                                    if submitted && let Some(asked) = question.take() {
-                                        let answer = match action {
-                                            shell::Action::Empty => Answer::Blank,
-                                            _ => Answer::Other,
-                                        };
-                                        let reply = reply(asked, answer);
-                                        let (m, q) = (&mut mode, &mut question);
-                                        if act(reply, m, q, session, shell, demo) {
-                                            break;
-                                        }
+                                shell::Action::Nothing => {}
+                                // The panel `ask` showed was answered.
+                                shell::Action::Chosen(i) => {
+                                    if let Some(asked) = question.take() {
+                                        act(reply(asked, Some(i)), &mut mode, session, shell, demo);
+                                    }
+                                }
+                                shell::Action::Cancelled => {
+                                    if let Some(asked) = question.take() {
+                                        act(reply(asked, None), &mut mode, session, shell, demo);
                                     }
                                 }
                                 shell::Action::Quit => return Ok(Outcome::Quit),
@@ -377,24 +326,6 @@ fn run_loop(
                                     return Ok(Outcome::Lock(LockReason::Command));
                                 }
                                 shell::Action::Command(words) => {
-                                    // The line after a question answers it. A
-                                    // declined line other than `n` or `no` is a
-                                    // command and still runs.
-                                    if let Some(asked) = question.take() {
-                                        let answer = match &words[..] {
-                                            [word] => Answer::Word(word.as_str()),
-                                            _ => Answer::Other,
-                                        };
-                                        let reply = reply(asked, answer);
-                                        let declined = matches!(reply, Reply::Declined(_));
-                                        let (m, q) = (&mut mode, &mut question);
-                                        if act(reply, m, q, session, shell, demo) {
-                                            break;
-                                        }
-                                        if !declined || matches!(answer, Answer::Word("n" | "no")) {
-                                            continue;
-                                        }
-                                    }
                                     match commands::run(
                                         session.notes(),
                                         &words,
@@ -410,10 +341,8 @@ fn run_loop(
                                         }
                                         Some(Open::Create { folder, title }) => {
                                             let name = full_name(&folder, &title);
-                                            shell.print(
-                                                &joined(&[&name, CREATE_QUESTION]),
-                                                Style::PLAIN,
-                                            );
+                                            let asked = joined(&[&name, CREATE_QUESTION]);
+                                            shell.ask(&asked, YES_NO, YES);
                                             question = Some(Question::Create { folder, title });
                                             // As for rm: the answer comes later.
                                             break;
@@ -435,9 +364,9 @@ fn run_loop(
                                                 "Delete ",
                                                 session.notes().name(note),
                                                 " for good? There is no trash: only a backup brings \
-                                             it back. Type y and Enter to delete.",
+                                             it back.",
                                             ];
-                                            shell.print(&joined(&asked), Style::PLAIN);
+                                            shell.ask(&joined(&asked), YES_NO, NO);
                                             question = Some(Question::Remove(note));
                                             // The answer must come from a later
                                             // read, typed after the question was
@@ -1003,53 +932,31 @@ mod tests {
         }
     }
 
-    fn kind() -> Question {
-        Question::Kind {
-            folder: Zeroizing::new("work".to_owned()),
-            title: Zeroizing::new("plan".to_owned()),
-        }
-    }
-
-    /// Only `y` deletes or goes on to the type; at the type, a blank line
-    /// or `m` is Markdown and `t` text; everything else declines
-    /// (decisions 0038 and 0045).
+    /// Only Yes deletes or creates; No, Esc (`None`) and a number past the
+    /// answers decline (step QP3).
     #[test]
     fn answers_to_questions() {
-        use Answer::{Blank, Other, Word};
+        assert_eq!(YES_NO[YES], "Yes");
+        assert_eq!(YES_NO[NO], "No");
         assert!(matches!(
-            reply(Question::Remove(3), Word("y")),
+            reply(Question::Remove(3), Some(YES)),
             Reply::Delete(3)
         ));
-        for no in [Blank, Other, Word("n"), Word("Y"), Word("yes")] {
+        for no in [Some(NO), None, Some(7)] {
             assert!(matches!(
                 reply(Question::Remove(3), no),
                 Reply::Declined("Not deleted.")
             ));
-        }
-        match reply(create(), Word("y")) {
-            Reply::AskKind { folder, title } => {
-                assert_eq!((folder.as_str(), title.as_str()), ("work", "plan"));
-            }
-            _ => panic!("y did not ask for the type"),
-        }
-        for no in [Blank, Other, Word("n"), Word("m")] {
             assert!(matches!(
                 reply(create(), no),
                 Reply::Declined("Not created.")
             ));
         }
-        for (answer, want) in [
-            (Blank, Kind::Markdown),
-            (Word("m"), Kind::Markdown),
-            (Word("t"), Kind::Plain),
-        ] {
-            match reply(kind(), answer) {
-                Reply::Create { kind, .. } => assert_eq!(kind, want),
-                _ => panic!("no note created"),
+        match reply(create(), Some(YES)) {
+            Reply::Create { folder, title } => {
+                assert_eq!((folder.as_str(), title.as_str()), ("work", "plan"));
             }
-        }
-        for no in [Other, Word("n"), Word("y"), Word("text")] {
-            assert!(matches!(reply(kind(), no), Reply::Declined("Not created.")));
+            _ => panic!("Yes did not create"),
         }
     }
 }

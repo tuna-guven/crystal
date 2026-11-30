@@ -255,8 +255,12 @@ terminal's scrollback. The output (at most 10 000 entries) and the
 history (at most 200) live in zeroizing memory, wiped on quit and lock.
 Commands: `ls [FOLDER]`, `ls #TAG`, `tags`, `view`, `search`, `find`,
 `links` (broken links), `edit` (creating a missing note after asking),
-`mv` (rewriting links to the note), `rm` (asks for `y`; final), `set`
-(settings, in memory, [0078](#0078)), `help`, `clear`, `lock`, `quit`. A
+`mv` (rewriting links to the note), `rm` (asks first; final), `set`
+(settings, in memory, [0078](#0078)), `help`, `clear`, `lock`, `quit`.
+A question takes the prompt's place as a small panel of answers, chosen
+with the arrows or a digit and confirmed only by Enter; No is selected
+first for `rm`, and the keys read with the command are dropped, so a
+paste or a typed-ahead line never answers. A
 line splits on spaces, with double quotes and a backslash before a quote;
 no pipes, redirection, globbing, variables or substitution, and nothing
 ever runs outside Crystal. The input line is a fixed-size zeroizing
@@ -314,10 +318,11 @@ columns or longer than 16 bytes). U+FFFD is missing from some fonts, and
 dropping characters silently would make a Trojan Source note look
 harmless.
 
-## 0038 Plain text notes: chosen at creation, stored as a `.txt` title {#0038}
+## 0038 Plain text notes: stored as a `.txt` title, no longer created {#0038}
 
-*2026-11-08.* A note is Markdown or plain text, chosen when `edit` creates
-it (Markdown by default) and never changed after. In the vault a text
+*2026-11-08, 2026-11-30.* A note is Markdown or plain text, and never
+changes type. `edit` creates only Markdown notes; text notes made before
+still open and edit as plain text. In the vault a text
 note's title ends in `.txt` (any case): the title is the only marker, so
 the vault format is unchanged. The shell never shows the `.txt`; it
 shows the type dimmed after the name (`todo · text`), while the viewer's

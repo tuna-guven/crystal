@@ -36,7 +36,7 @@ pub enum Open {
     /// `edit NAME`: a Markdown note opens live (decision 0045).
     Edit(usize),
     /// `edit` of a note that does not exist yet: its name passed the
-    /// vault's rules. The caller asks "Create it?" and the type.
+    /// vault's rules. The caller asks "Create it?"; a new note is Markdown.
     Create {
         folder: Zeroizing<String>,
         title: Zeroizing<String>,
@@ -85,8 +85,8 @@ pub fn run(
 
 /// `edit NAME`: the note NAME names; when there is none, a name that
 /// follows the vault's rules (`FOLDER/TITLE` or `TITLE`) for a note to
-/// create, once the user answers (decision 0038). It is typed without
-/// `.txt`: the type is asked, not typed. A bare title that one note has
+/// create, once the user answers (decision 0038). New notes are Markdown,
+/// so a name ending in `.txt` is refused. A bare title that one note has
 /// opens that note, so a new top-level note cannot take a title that a
 /// note in a folder has alone (create it under another name, then `mv`).
 fn edit(notes: &Notes, args: &[&str], shell: &mut Shell) -> Option<Open> {
@@ -107,7 +107,7 @@ fn edit(notes: &Notes, args: &[&str], shell: &mut Shell) -> Option<Open> {
         }
         Found::None if shown(name).1 == Kind::Plain => {
             shell.print(
-                "No note with that name. Leave out .txt: Crystal asks for the type.",
+                "No note with that name. New notes are Markdown: leave out .txt.",
                 ERROR_STYLE,
             );
             None
@@ -117,22 +117,6 @@ fn edit(notes: &Notes, args: &[&str], shell: &mut Shell) -> Option<Open> {
             Some(Open::Create { folder, title })
         }
     }
-}
-
-/// The title a new note is stored under: `title` itself for Markdown, with
-/// `.txt` for text (decision 0038). `None`, said
-/// in the shell, when the `.txt` makes it too long.
-pub fn stored_title(title: &str, kind: Kind, shell: &mut Shell) -> Option<Zeroizing<String>> {
-    let mut stored = Zeroizing::new(String::with_capacity(title.len() + 4));
-    stored.push_str(title);
-    if kind == Kind::Plain {
-        stored.push_str(".txt");
-    }
-    if let Err(e) = check_segment(&stored) {
-        say(shell, &["Not a valid name: ", &e.to_string()], ERROR_STYLE);
-        return None;
-    }
-    Some(stored)
 }
 
 /// `mv OLD NEW`: the note OLD names, and a free name NEW (the same note in
@@ -885,7 +869,7 @@ mod tests {
         ));
         assert_eq!(
             output(&sample(), "edit plain.txt"),
-            ["No note with that name. Leave out .txt: Crystal asks for the type."]
+            ["No note with that name. New notes are Markdown: leave out .txt."]
         );
         assert!(output(&sample(), "edit a:b")[0].starts_with("Not a valid name: "));
         assert!(output(&sample(), "edit bad/")[0].starts_with("Not a valid name: "));
@@ -904,20 +888,6 @@ mod tests {
             output(&sample(), "new x"),
             ["unknown command: new (type help)"]
         );
-    }
-
-    /// The stored title: `.txt` only for text, and refused when the
-    /// `.txt` makes it longer than 255 bytes.
-    #[test]
-    fn stored_titles() {
-        let mut shell = Shell::new(&VaultName::new("diary".into()).unwrap());
-        let plain = stored_title("todo", Kind::Plain, &mut shell).unwrap();
-        assert_eq!(plain.as_str(), "todo.txt");
-        let md = stored_title("todo", Kind::Markdown, &mut shell).unwrap();
-        assert_eq!(md.as_str(), "todo");
-        let long = "x".repeat(252);
-        assert!(stored_title(&long, Kind::Markdown, &mut shell).is_some());
-        assert!(stored_title(&long, Kind::Plain, &mut shell).is_none());
     }
 
     proptest::proptest! {

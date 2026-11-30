@@ -10,6 +10,7 @@
 pub mod complete;
 pub mod keys;
 pub mod line;
+pub mod menu;
 pub mod parse;
 pub mod scrollback;
 
@@ -19,9 +20,11 @@ use unicode_segmentation::UnicodeSegmentation;
 use zeroize::Zeroizing;
 
 use crate::ui::grid::{Color, Grid, Mods, Style, display_width};
+use crate::ui::layout::Rect;
 use crate::vault::VaultName;
 use keys::Key;
 use line::Line;
+use menu::{Choice, Menu};
 use scrollback::Scrollback;
 
 /// The most commands remembered.
@@ -47,10 +50,10 @@ Commands:
                 follow [[links]], Backspace back, b backlinks, q returns here
   edit NAME     the note in the editor, styled where you are not typing:
                 Ctrl+S saves, Ctrl+E shows it rendered, Ctrl+Q closes. A
-                missing NAME (FOLDER/NAME in a folder) is created after
-                you type y, as Markdown or text, once Ctrl+S saves it
+                missing NAME (FOLDER/NAME in a folder) is created as a
+                Markdown note after you choose Yes, once Ctrl+S saves it
   mv OLD NEW    rename or move a note; [[links]] to it follow
-  rm NAME       delete a note for good, after you type y
+  rm NAME       delete a note for good, after you choose Yes
   links         every [[link]] that leads nowhere
   set           the settings; set readable_line_length N (105 to 305, or off)
   help, clear   this list; clear the screen (Ctrl+L)
@@ -63,9 +66,10 @@ recall commands; PgUp and PgDn scroll; Ctrl+C clears the line.";
 /// What the caller should do after a key.
 pub enum Action {
     Nothing,
-    /// Enter on a blank line: an answer of its own to a question (the
-    /// type question takes it as Markdown, decision 0038).
-    Empty,
+    /// Enter on answer number `i` (from 0) of the question `ask` showed.
+    Chosen(usize),
+    /// Esc or Ctrl+C on the question `ask` showed.
+    Cancelled,
     Quit,
     /// `lock`: the caller wipes the session and asks for the passphrase
     /// (decision 0048).
@@ -92,6 +96,8 @@ pub struct Shell {
     /// The last key was a Tab that could not complete further: the next
     /// one lists the options.
     tabbed: bool,
+    /// A question shown in place of the prompt (`ask`), until answered.
+    menu: Option<Menu>,
 }
 
 impl Shell {
@@ -106,7 +112,44 @@ impl Shell {
             page: 1,
             names: Vec::new(),
             tabbed: false,
+            menu: None,
         }
+    }
+
+    /// Shows `question` in place of the prompt, with `options` and
+    /// `selected` chosen first (`menu`). Keys go to it until Enter, Esc or
+    /// Ctrl+C, which `key` returns as `Chosen` or `Cancelled`; the line
+    /// being typed is kept.
+    pub fn ask(&mut self, question: &str, options: &'static [&'static str], selected: usize) {
+        self.menu = Some(Menu::new(question, options, selected));
+        self.scroll = 0;
+    }
+
+    /// A key while a question is open: PgUp and PgDn still scroll the
+    /// output; every other key goes to the question. The answer is echoed
+    /// dimmed after the question, as a typed command is.
+    fn answer(&mut self, key: &Key) -> Action {
+        match key {
+            Key::PageUp => self.scroll = self.scroll.saturating_add(self.page.max(1)),
+            Key::PageDown => self.scroll = self.scroll.saturating_sub(self.page.max(1)),
+            _ => {}
+        }
+        let Some(menu) = &mut self.menu else {
+            return Action::Nothing;
+        };
+        let (choice, said) = match menu.key(key) {
+            Choice::Stay => return Action::Nothing,
+            Choice::Chosen(i) => (Action::Chosen(i), menu.option(i)),
+            Choice::Cancelled => (Action::Cancelled, "Esc"),
+        };
+        let question = menu.question();
+        let mut echo = Zeroizing::new(String::with_capacity(question.len() + 1 + said.len()));
+        echo.push_str(question);
+        echo.push(' ');
+        echo.push_str(said);
+        self.menu = None;
+        self.print(&echo, ECHO_STYLE);
+        choice
     }
 
     /// The note names Tab completes after a command.
@@ -181,6 +224,9 @@ impl Shell {
             return Action::Nothing;
         }
         let key = key.without_shift();
+        if self.menu.is_some() {
+            return self.answer(&key);
+        }
         if key != Key::Tab {
             self.tabbed = false;
         }
@@ -274,7 +320,7 @@ impl Shell {
         echo.push_str(&typed);
         self.print(&echo, ECHO_STYLE);
         if typed.trim().is_empty() {
-            return Action::Empty;
+            return Action::Nothing;
         }
         if self.history.back().map(|h| h.as_str()) != Some(typed.as_str()) {
             if self.history.len() == MAX_HISTORY {
@@ -306,13 +352,25 @@ impl Shell {
         }
     }
 
-    /// The output from the top row, the prompt right below it.
+    /// The output from the top row, the prompt (or the question `ask`
+    /// showed) right below it.
     pub fn draw(&mut self, grid: &mut Grid) {
-        let (output, prompt_row) = grid.area().split_bottom(1);
+        let area = grid.area();
+        let rows = match &self.menu {
+            Some(menu) => menu.height(area.width, area.height),
+            None => 1,
+        };
+        let (output, prompt_row) = area.split_bottom(rows);
         self.page = usize::from(output.height).saturating_sub(1).max(1);
         let (scroll, drawn) = self.output.draw(grid, output, self.scroll);
         self.scroll = scroll;
         if prompt_row.is_empty() {
+            return;
+        }
+        if let Some(menu) = &self.menu {
+            // Right below the output, as the prompt is.
+            let at = Rect::new(prompt_row.x, output.y + drawn, prompt_row.width, rows);
+            menu.draw(grid, at);
             return;
         }
         // Right below the output, as in a terminal: the top row in a
@@ -402,15 +460,74 @@ mod tests {
         );
     }
 
-    /// A blank line is `Empty`, an answer of its own; `help`, `clear` and
-    /// a line that does not parse are `Nothing` (decision 0038).
+    /// A blank line, `help`, `clear` and a line that does not parse are
+    /// `Nothing`.
     #[test]
-    fn a_blank_line_is_empty() {
+    fn a_blank_line_is_nothing() {
         let mut s = shell();
-        assert!(matches!(s.key(Key::Enter), Action::Empty));
-        assert!(matches!(type_text(&mut s, "   \r"), Action::Empty));
+        assert!(matches!(s.key(Key::Enter), Action::Nothing));
+        assert!(matches!(type_text(&mut s, "   \r"), Action::Nothing));
         assert!(matches!(type_text(&mut s, "clear\r"), Action::Nothing));
         assert!(matches!(type_text(&mut s, "\"open\r"), Action::Nothing));
+    }
+
+    /// A question takes the prompt's place, right below the output; keys
+    /// go to it, the answer is echoed, and the prompt comes back.
+    #[test]
+    fn a_question_replaces_the_prompt() {
+        let mut s = shell();
+        type_text(&mut s, "edit plan\r");
+        s.ask("plan does not exist. Create it?", &["Yes", "No"], 0);
+        let rows = screen(&mut s, 60, 12);
+        assert_eq!(rows[0], "crystal:diary> edit plan");
+        assert!(rows[1].starts_with('─'), "{rows:?}");
+        assert_eq!(rows[2], " plan does not exist. Create it?");
+        assert_eq!(rows[4..6], [" ❯ 1. Yes", "   2. No"]);
+        assert!(!rows.iter().any(|r| r == "crystal:diary>"), "no prompt");
+        // Typing goes to the question, not the line; PgUp still scrolls.
+        assert!(matches!(type_text(&mut s, "ls"), Action::Nothing));
+        assert!(matches!(s.key(Key::PageUp), Action::Nothing));
+        assert!(matches!(s.key(Key::Down), Action::Nothing));
+        assert!(matches!(s.key(Key::Enter), Action::Chosen(1)));
+        assert!(s.line.is_empty());
+        let rows = screen(&mut s, 60, 12);
+        assert_eq!(
+            rows[..3],
+            [
+                "crystal:diary> edit plan",
+                "plan does not exist. Create it? No",
+                "crystal:diary>",
+            ]
+        );
+        // Esc cancels, and the line typed before is kept.
+        type_text(&mut s, "half");
+        s.ask("Delete plan?", &["Yes", "No"], 1);
+        assert!(matches!(s.key(Key::Ctrl('d')), Action::Nothing), "no quit");
+        assert!(matches!(s.key(Key::Esc), Action::Cancelled));
+        assert_eq!(s.line.as_str(), "half");
+        assert_eq!(
+            screen(&mut s, 60, 12)[2..4],
+            ["Delete plan? Esc", "crystal:diary> half"]
+        );
+    }
+
+    /// A paste while a question is open is dropped: it neither answers
+    /// nor reaches the line.
+    #[test]
+    fn a_paste_never_answers() {
+        let mut s = shell();
+        s.ask("Delete plan?", &["Yes", "No"], 1);
+        let mut decoder = keys::Decoder::new();
+        let mut keys = Vec::new();
+        decoder.feed(b"\x1b[200~1\r\x1b[201~", true, &mut keys);
+        for key in keys.drain(..) {
+            assert!(matches!(s.key(key), Action::Nothing));
+        }
+        assert!(s.line.is_empty());
+        assert!(
+            matches!(s.key(Key::Enter), Action::Chosen(1)),
+            "No still selected"
+        );
     }
 
     #[test]

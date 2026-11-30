@@ -556,7 +556,8 @@ fn remove_vault(tty: term::Tty, name: &vault::VaultName) -> Result<(), Box<dyn E
 
 /// Debug builds only: notes for the tests through the binary, in memory
 /// only (`--demo-notes-for-test`). One of them is hostile; `links` holds
-/// one clickable link and two refused ones (decision 0054).
+/// one clickable link and two refused ones (decision 0054); `todo` is a
+/// text note, which `edit` no longer creates (decision 0038).
 #[cfg(debug_assertions)]
 fn demo_notes_for_test(contents: &mut vault::codec::VaultContents) {
     let text = |s: &str| model::NoteText::from_zeroizing(zeroize::Zeroizing::new(s.to_owned()));
@@ -579,6 +580,7 @@ fn demo_notes_for_test(contents: &mut vault::codec::VaultContents) {
              [bad](https://example.org/&#27;]8;;https://evil.example&#7;) and \
              [local](file:///etc/passwd)",
         ),
+        ("", "todo.txt", ""),
     ];
     for (i, (folder, title, body)) in notes.into_iter().enumerate() {
         contents.notes.push(model::Note {

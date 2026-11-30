@@ -25,13 +25,50 @@ into the Crystal shell, which knows `ls`, `tags`, `find`, `search`,
 `quit`. Crystal locks by itself after 5 minutes without a key, and when
 suspended.
 `edit` opens the editor (Ctrl+S saves, Ctrl+E saves and shows the
-note rendered, the cursor's line where it was, Ctrl+Q saves and closes), creating a missing note after asking for its
-type (Markdown or text), shown dimmed after every name. In the editor the
+note rendered, the cursor's line where it was, Ctrl+Q saves and closes), creating a missing Markdown note after
+"Create it?" in a panel below the output (`rm` asks there too); a note's
+type is shown dimmed after every name. In the editor the
 mouse places the cursor, selects (drag, double and triple click) and
 scrolls; after `[[` it suggests notes to link, filtered as you type.
 `edit` shows a Markdown note's Markdown styled on every line but the
 cursor's, as in Obsidian's live preview (live mode); a text note shows
 as written.
+
+## Steps QP1 to QP9 (questions as a panel; Markdown only for new notes; QP1 to QP8 done)
+
+Asked 2026-11-30: `edit` of a missing note asked "Create it?", then
+"Markdown or text?", on an ordinary prompt line: nothing showed that the
+line now answers a question, and any other word ran as a command. Ask in
+a small panel at the bottom of the shell instead, as Claude Code does
+(`❯ 1. Yes  2. No`; ↑/↓ or j/k, a digit, Enter confirms, Esc or Ctrl+C
+cancels). `rm` asks the same way. New notes are always Markdown: the type
+question goes. Note types such as agenda or expense tracker may come
+later, through the same panel. Existing `.txt` notes still open and edit
+as plain text; the vault format is unchanged (decision 0038). User's
+choices: `rm` uses the panel with No selected first; "Create it?" has Yes
+selected first (a new note exists only once Ctrl+S saves it). No security
+benefit lost: no dependency, syscall or file change. Keys that came in
+the same read as the command are still dropped, and a paste never
+answers, so a pasted `rm NAME⏎` with Enter cannot confirm. The panel
+shows only the note's name, as the question line does now. One file per
+step; QP2 leaves `app.rs` not building until QP3. The pty tests that made
+a text note with `t` now use a Markdown note, or (the mouse test, which
+needs the plain editor) a debug-only demo note `todo.txt`, its text
+checked by replaying the screen, since demo notes are never saved.
+
+| Step | What | Why |
+| --- | --- | --- |
+| QP1 (done) | `src/shell/menu.rs` (new): `Menu` holds the question (zeroizing: it holds a name), fixed option labels and the selected one; `key` gives Stay, Chosen(i) or Cancelled (↑/↓, j/k, digits, Enter, Esc, Ctrl+C); `draw` fills the bottom rows (a rule, the question, the options with `❯`, a dim key line); unit tests. It compiles once QP2 registers it | The panel as a terminal-free state machine, like the pager |
+| QP2 (done) | `src/shell.rs`: `pub mod menu`; `Shell::ask` opens the panel in place of the prompt row (the scrollback above shrinks); while it is open, keys go to it, a paste is dropped and the typed line is kept; `Action::Chosen(i)` and `Action::Cancelled`; `Action::Empty` removed; `help` for `edit` and `rm` | The shell shows and answers the panel |
+| QP3 (done) | `src/app.rs`: `Question` asks through the panel, `Answer` and the type step go; "Create it?" opens the editor on a Markdown note (Yes first), `rm` deletes only on Yes (No first); a declined answer no longer runs as a command; the rest of the batch is still dropped after asking; `reply` tests | The questions use the panel |
+| QP3a (done) | `src/commands.rs`: `stored_title` goes (a Markdown title is stored as typed, and `edit` already checked it); `edit todo.txt` says new notes are Markdown | No dead code |
+| QP3b (done) | `tests/vault.rs`: the pty tests answer the panel (wait for `confirm`, its key line; Enter, `1`, arrows, Esc); `src/lib.rs`: the demo note `todo.txt` | The acceptance tests follow |
+| QP4 (done) | `docs/decisions.md`: 0038 updated in place (new notes are Markdown; `.txt` notes stay plain text); 0033 says the shell asks in a panel | The log states what is in force |
+| QP5 (done) | `docs/design/overview.md`: no type chosen at creation | The book matches |
+| QP6 (done) | `docs/design/storage.md`: plain text is what an existing `.txt` note is, not a choice | The book matches |
+| QP7 (done) | `docs/guide/setup.md`: `edit` and `rm` rows describe the panel | The guide matches |
+| QP8 (done) | This table and the status text above | |
+| QP9 | Security review of QP1 to QP3; every check in CLAUDE.md | Before the commit |
 
 ## Steps CB1 to CB16 (callouts as boxes, not quotes)
 
