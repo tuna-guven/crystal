@@ -259,8 +259,9 @@ Commands: `ls [FOLDER]`, `ls #TAG`, `tags`, `view`, `search`, `find`,
 (settings, in memory, [0078](#0078)), `help`, `clear`, `lock`, `quit`.
 A question takes the prompt's place as a small panel of answers, chosen
 with the arrows or a digit and confirmed only by Enter; No is selected
-first for `rm`, and the keys read with the command are dropped, so a
-paste or a typed-ahead line never answers. A
+first for `rm`. A paste never answers, and keys that arrive in the same
+read as the command are dropped, so a pasted or typed-ahead
+`rm NAME⏎1⏎` deletes nothing. A
 line splits on spaces, with double quotes and a backslash before a quote;
 no pipes, redirection, globbing, variables or substitution, and nothing
 ever runs outside Crystal. The input line is a fixed-size zeroizing

@@ -362,7 +362,9 @@ fn run_loop(
                                         Some(Open::Remove(note)) => {
                                             let asked = [
                                                 "Delete ",
-                                                session.notes().name(note),
+                                                // Without `.txt`, as the
+                                                // shell shows names (0038).
+                                                shown(session.notes().name(note)).0,
                                                 " for good? There is no trash: only a backup brings \
                                              it back.",
                                             ];

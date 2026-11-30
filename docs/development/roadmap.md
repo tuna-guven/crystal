@@ -34,7 +34,7 @@ scrolls; after `[[` it suggests notes to link, filtered as you type.
 cursor's, as in Obsidian's live preview (live mode); a text note shows
 as written.
 
-## Steps QP1 to QP9 (questions as a panel; Markdown only for new notes; QP1 to QP8 done)
+## Steps QP1 to QP9 (questions as a panel; Markdown only for new notes; done)
 
 Asked 2026-11-30: `edit` of a missing note asked "Create it?", then
 "Markdown or text?", on an ordinary prompt line: nothing showed that the
@@ -68,7 +68,7 @@ checked by replaying the screen, since demo notes are never saved.
 | QP6 (done) | `docs/design/storage.md`: plain text is what an existing `.txt` note is, not a choice | The book matches |
 | QP7 (done) | `docs/guide/setup.md`: `edit` and `rm` rows describe the panel | The guide matches |
 | QP8 (done) | This table and the status text above | |
-| QP9 | Security review of QP1 to QP3; every check in CLAUDE.md | Before the commit |
+| QP9 (done) | Security review of QP1 to QP3 (commit 7421534); every check in CLAUDE.md | No code findings; decision 0033 overstated what typed-ahead keys can do (only those in the command's own read are dropped), reworded |
 
 ## Steps CB1 to CB16 (callouts as boxes, not quotes)
 
