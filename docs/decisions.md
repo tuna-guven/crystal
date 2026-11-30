@@ -608,7 +608,7 @@ computer sleeps, only the OS's screen lock guards the notes.
 
 *2026-11-14.* Crystal's age code uses `chacha20poly1305` =0.11.0 (with
 its `zeroize` feature, so the AEAD key is still wiped), `scrypt` =0.12.0,
-`x25519-dalek` =3.0.0, `hkdf` =0.13.0, `hmac` =0.13.0, `sha2` =0.11.2,
+`x25519-dalek` =3.0.0, `hkdf` =0.13.0, `hmac` =0.13.0, `sha2` =0.11.3,
 `subtle` =2.6.1 and `zeroize` =1.9.2, exactly pinned, on the lines
 RustCrypto and dalek maintain. The move changed no behaviour: the
 C2SP/CCTV vectors and the stored age files pass unchanged, byte for byte.
@@ -616,7 +616,8 @@ New transitive crates (`hybrid-array`, `ctutils`, `cmov`) were approved.
 The next upgrade follows the same rule: exact pins, and the vectors and
 stored files decide. `curve25519-dalek` (under `x25519-dalek`) is at 5.1.0
 for RUSTSEC-2026-0620, an AVX-512 bug that never reached Crystal: X25519
-is unaffected, and Crystal never builds that backend.
+is unaffected, and Crystal never builds that backend. `sha2` moved from
+0.11.2, yanked without a stated reason, to 0.11.3; the vectors still pass.
 
 ## 0052 The viewer folds sections {#0052}
 

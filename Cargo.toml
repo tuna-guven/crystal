@@ -41,7 +41,7 @@ x25519-dalek = { version = "=3.0.0", default-features = false, features = ["stat
 hkdf = { version = "=0.13.0", default-features = false }
 # HMAC-SHA-256 header MAC, checked in constant time (verify_slice).
 hmac = { version = "=0.13.0", default-features = false }
-sha2 = { version = "=0.11.2", default-features = false }
+sha2 = { version = "=0.11.3", default-features = false }
 # Constant-time all-zero check on the X25519 shared secret, as age does.
 subtle = { version = "=2.6.1", default-features = false }
 # Zeroizing buffers and #[derive(ZeroizeOnDrop)] for plaintext.
