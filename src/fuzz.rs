@@ -6,7 +6,7 @@
 
 use crate::age_v1::{self, Identity, Recipients, x25519};
 use crate::md::blocks::{add_id, blocks as note_blocks};
-use crate::md::render::{Kind, render as render_note};
+use crate::md::render::{Kind, render_shown};
 use crate::md::safe::sanitize as sanitize_text;
 use crate::shell::keys::{Decoder, Key};
 use crate::ui::grid::is_forbidden;
@@ -14,7 +14,8 @@ use crate::vault::{codec, padme};
 
 /// The renderer on hostile note text (A3): the first byte picks the
 /// width (0 to 255 columns), the second Markdown or plain text (bit 0)
-/// with or without indented sections (bit 1), the rest
+/// with or without indented sections (bit 1), and whether the first
+/// `[!secret]` callout is drawn whole (bit 2, MD11), the rest
 /// is the note, as UTF-8 with invalid bytes replaced (notes are UTF-8).
 pub fn render(data: &[u8]) {
     let [width, kind_byte, text @ ..] = data else {
@@ -26,7 +27,8 @@ pub fn render(data: &[u8]) {
         Kind::Plain
     };
     let text = String::from_utf8_lossy(text);
-    let _ = render_note(&text, kind, u16::from(*width), kind_byte & 2 == 0);
+    let shown: &[usize] = if kind_byte & 4 == 0 { &[] } else { &[0] };
+    let _ = render_shown(&text, kind, u16::from(*width), kind_byte & 2 == 0, shown);
 }
 
 /// The key decoder on hostile terminal input: keys, pastes and mouse

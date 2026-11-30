@@ -888,7 +888,7 @@ must give the same SHA-256, and the binary must hold no home path;
 checked 2026-11-16, and mutation-checked (without the registry remap the
 hashes differ). The flags live in the script, not in `.cargo/config.toml`,
 which cannot name `$HOME`; Cargo's `trim-paths` would do the same but is
-not stable on 1.99. Builds by other people on other machines need the
+not stable on 1.100. Builds by other people on other machines need the
 same toolchain version and the same `Cargo.lock`; the link uses the
 toolchain's own LLD, not the host's linker ([0071](#0071)).
 
