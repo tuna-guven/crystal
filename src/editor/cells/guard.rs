@@ -147,8 +147,9 @@ fn whole_rows(text: &str, table: &Span, range: &Range<usize>) -> bool {
 }
 
 /// Whether `table` keeps its shape with `range` (inside it) replaced by
-/// `insert`: the same lines, each with as many unescaped pipes, and one
-/// table of as many rows when parsed.
+/// `insert`: the same lines, each with as many unescaped pipes, and as
+/// many rows when parsed alone. A table indented four spaces or more (in
+/// a nested list) is no table alone, before or after: its pipes guard it.
 fn keeps_shape(text: &str, table: &Span, range: &Range<usize>, insert: &str) -> bool {
     let before = &text[table.start..table.end];
     let (from, to) = (range.start - table.start, range.end - table.start);
@@ -159,10 +160,11 @@ fn keeps_shape(text: &str, table: &Span, range: &Range<usize>, insert: &str) -> 
     after.push_str(insert);
     after.push_str(&before[to..]);
     let lines = |s: &str| s.split('\n').map(pipes).collect::<Vec<_>>();
-    lines(before) == lines(&after) && rows(before).is_some_and(|n| rows(&after) == Some(n))
+    lines(before) == lines(&after) && rows(before) == rows(&after)
 }
 
-/// A line's pipes not after a `\` (GitHub's escaped pipe).
+/// A line's pipes not after a `\` (GitHub's escaped pipe; pulldown-cmark
+/// takes `\\|` as escaped too).
 fn pipes(line: &str) -> usize {
     let bytes = line.as_bytes();
     (0..bytes.len())
@@ -312,6 +314,18 @@ mod tests {
         assert_eq!(check(crlf, c..e, ""), Ok(()));
         assert_eq!(check(crlf, c - 2..crlf.len() - 2, ""), Ok(()));
         assert_eq!(check(crlf, c + 2..c + 2, "\r\n"), Err(ONE_LINE));
+    }
+
+    /// A table in a nested list, four spaces in: typing in its cells is
+    /// allowed, a pipe or a line break is not.
+    #[test]
+    fn indented_tables_are_guarded_by_their_pipes() {
+        let nested = "- a\n  - b\n\n    | x | y |\n    | --- | --- |\n    | 1 | 2 |";
+        let one = nested.find('1').unwrap();
+        assert_eq!(check(nested, one..one, "z"), Ok(()));
+        assert_eq!(check(nested, one..one + 1, ""), Ok(()));
+        assert_eq!(check(nested, one..one, "|"), Err(BREAKS));
+        assert_eq!(check(nested, one..one, "\n"), Err(ONE_LINE));
     }
 
     #[test]

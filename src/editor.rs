@@ -561,9 +561,14 @@ impl Editor {
             Key::Ctrl('c') => {
                 self.copy(clipboard, true);
             }
-            // A cut copies exactly what it removes.
+            // A cut copies exactly what it removes; one a table refuses
+            // (decision 0086) copies nothing.
             Key::Ctrl('x') => {
-                if self.copy(clipboard, false) {
+                let refused = match self.selection() {
+                    Some(range) => self.breaks_table(range, ""),
+                    None => false,
+                };
+                if !refused && self.copy(clipboard, false) {
                     self.replace_selection("");
                     self.buffer.commit();
                 }
@@ -646,7 +651,7 @@ impl Editor {
     /// mode (`cells::guard`, decision 0086): if so, says why. Every edit a
     /// key makes asks this first (`replace_selection`, `wrap`).
     fn breaks_table(&mut self, range: Range<usize>, text: &str) -> bool {
-        if !self.live || !self.markdown || self.text().len() > view::LIVE_MAX {
+        if !self.guards_tables() {
             return false;
         }
         match cells::guard::check(self.text(), range, text) {
@@ -656,6 +661,12 @@ impl Editor {
                 true
             }
         }
+    }
+
+    /// Whether live tables are guarded here: live mode, a Markdown note
+    /// live mode draws (`view::LIVE_MAX`).
+    fn guards_tables(&self) -> bool {
+        self.live && self.markdown && self.text().len() <= view::LIVE_MAX
     }
 
     /// Backspace and Delete: the selection, or one grapheme before or
@@ -1542,6 +1553,13 @@ mod tests {
         ed.key(Key::Delete, &mut clip);
         assert_eq!(ed.notice(), Some(cells::guard::CROSSES));
         assert_eq!(ed.selection(), selected_before);
+        // A cut over two cells: refused, and nothing copied.
+        clip.set("kept");
+        ed.key(Key::Ctrl('x'), &mut clip);
+        assert_eq!(
+            (ed.notice(), clip.get()),
+            (Some(cells::guard::CROSSES), Some("kept"))
+        );
         // Backspace at a cell's start: nothing, no notice.
         let text = ed.text().to_owned();
         ed.jump_to(text.find("cd").unwrap());

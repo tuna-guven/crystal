@@ -108,7 +108,7 @@ and 150; the grid 300 and 120. One file per step.
 | TF11 (done) | `tests/vault.rs`: a pty test: a 3 × 2 table by hover and click; a click on a cell's last column types in that cell; Enter in a cell moves down | The acceptance check, automated |
 | TF12 (done) | `docs/guide/setup.md`: the live mode row (guards, Enter) and the menu's grid | The guide matches |
 | TF13 (done) | This table and the status text above | |
-| TF14 | Security review of TF1 to TF11; every check in CLAUDE.md | |
+| TF14 (done) | Security review of TF1 to TF11 (commit 98f6981); every check in CLAUDE.md | Fixed: a table indented four spaces (in a nested list) refused every edit, as its lines alone are no table (the rows now compare as they are, the pipes guard it); Ctrl+X copied a cut the guard then refused (now it asks first); `wrap` copied the selection outside live mode for nothing; `click_boxed` now checks its last-frame ranges against the text (a probe of thousands of edits between a frame and a click found no panic, the row walk stops them first; a test keeps it so) |
 
 Out of scope: a key to clear the selected cells' text, keeping their
 pipes (spreadsheets do it; about 80 more lines); `<br>` line breaks

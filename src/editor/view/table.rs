@@ -576,6 +576,13 @@ impl Look {
                     })
                     .flatten();
                 let cell = last_above.map_or_else(|| cell.clone(), |line| line.end..line.end);
+                // The ranges are the last frame's: keys read with the
+                // click may have changed the text since. The row walk
+                // finds no boxed line then, but a range that no longer
+                // fits the text lands on the line's start, never a panic.
+                if text.get(cell.clone()).is_none() {
+                    return boxed.start.min(text.len());
+                }
                 let (before, _) = pads(boxed, c, live::drawn_width(text, &self.runs, &cell));
                 let start = left + 2 + usize::from(before);
                 let mut column = 0;
@@ -693,6 +700,36 @@ mod tests {
                         line += if line == 0 { 2 } else { 1 };
                     }
                     drop(ed);
+                }
+            }
+        }
+    }
+
+    /// A click read together with keys that changed the text, before a
+    /// new frame (the frame's ranges are stale): no panic, wherever it
+    /// lands, for a table cut short, a character taken out or an `é` put
+    /// in anywhere, at two widths (one wraps).
+    #[test]
+    fn clicks_after_unseen_edits_never_panic() {
+        let table = "| aaaa | bbbb |\n| --- | --- |\n| cccccccc | dddd é |\n| e | f |";
+        for width in [60u16, 14] {
+            for at in (0..table.len()).filter(|&i| table.is_char_boundary(i)) {
+                let mut removed = table.to_owned();
+                removed.remove(at.min(table.len() - 1));
+                let mut added = table.to_owned();
+                added.insert(at, 'é');
+                for changed in [&table[..at], &removed, &added] {
+                    let mut ed = Editor::new(table).unwrap();
+                    ed.set_live(true);
+                    let mut view = View::live();
+                    drawn(&mut ed, &mut view, width, 12);
+                    let ed = Editor::new(changed).unwrap();
+                    for y in 1..11u16 {
+                        for x in (0..width).step_by(3) {
+                            let _ = view.position_at(ed.text(), x, y, false);
+                            let _ = view.mouse(&ed, MouseEvent::Press, x, y);
+                        }
+                    }
                 }
             }
         }

@@ -39,12 +39,15 @@ impl Editor {
         // around it (decision 0086). A closer between a `\` and the `|`
         // it escapes would let the pipe split the cell. The copy holds
         // the selected text: sized first, wiped.
-        let mut whole = zeroize::Zeroizing::new(String::with_capacity(range.len() + pair.len()));
-        whole.push_str(open);
-        whole.push_str(&self.text()[range.clone()]);
-        whole.push_str(close);
-        if self.breaks_table(range.clone(), &whole) {
-            return;
+        if self.guards_tables() {
+            let mut whole =
+                zeroize::Zeroizing::new(String::with_capacity(range.len() + pair.len()));
+            whole.push_str(open);
+            whole.push_str(&self.text()[range.clone()]);
+            whole.push_str(close);
+            if self.breaks_table(range.clone(), &whole) {
+                return;
+            }
         }
         let wrapped = self
             .buffer
