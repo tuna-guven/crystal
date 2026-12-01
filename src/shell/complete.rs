@@ -1,15 +1,53 @@
 //! Tab completion for the shell (decision 0033): command
 //! words in the first word, note names and folders after it, ignoring
-//! case. Names complete one folder level at a time (`wo` → `work/`), and a
-//! name with spaces is quoted, the way `parse` reads it back.
+//! case; after `search`, its flags, and tags after `search --tags`
+//! (decision 0087). Names complete one folder level at a time (`wo` →
+//! `work/`), and a name with spaces is quoted, the way `parse` reads it
+//! back.
 
 use zeroize::Zeroizing;
 
 /// Every command word, for completing the first word.
-pub const COMMANDS: [&str; 15] = [
-    "clear", "edit", "exit", "find", "help", "links", "lock", "ls", "mv", "quit", "rm", "search",
-    "set", "tags", "view",
+pub const COMMANDS: [&str; 12] = [
+    "clear", "edit", "exit", "help", "links", "lock", "ls", "mv", "quit", "rm", "search", "set",
 ];
+
+/// `search`'s flags (decision 0087).
+pub const FLAGS: [&str; 3] = ["--linked", "--tags", "--text"];
+
+/// What Tab completes from, besides Crystal's own words: every note's
+/// shown name, and every tag with its `#`. Note text (metadata), so
+/// zeroizing; rebuilt after each save.
+#[derive(Default)]
+pub struct Names {
+    pub notes: Vec<Zeroizing<String>>,
+    pub tags: Vec<Zeroizing<String>>,
+}
+
+/// What the word at the cursor completes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Context {
+    Commands,
+    /// After `search`, a word starting with `-`.
+    Flags,
+    /// After `search --tags`.
+    Tags,
+    Names,
+}
+
+/// What `word` completes to, from the words `before` it.
+pub fn context(word: &Word, before: &str) -> Context {
+    if word.first {
+        return Context::Commands;
+    }
+    let words = crate::shell::parse::words(before).unwrap_or_default();
+    let words: Vec<&str> = words.iter().map(|w| w.as_str()).collect();
+    match words[..] {
+        ["search"] if word.text.starts_with('-') => Context::Flags,
+        ["search", "--tags"] => Context::Tags,
+        _ => Context::Names,
+    }
+}
 
 /// The word the cursor is at the end of. It is what was typed, which may be
 /// a note's name (metadata, an asset of the threat model): Debug exists in
@@ -198,7 +236,26 @@ mod tests {
             ["work/meeting 2026-11-07", "Work/other", "work/projects/"]
         );
         assert_eq!(options("x", names.iter().copied()), Vec::<&str>::new());
-        assert_eq!(options("vi", COMMANDS.iter().copied()), ["view"]);
+        assert_eq!(options("se", COMMANDS.iter().copied()), ["search", "set"]);
+        assert_eq!(options("--t", FLAGS.iter().copied()), ["--tags", "--text"]);
+    }
+
+    /// Flags after `search`, tags after `search --tags`, names elsewhere.
+    #[test]
+    fn what_a_word_completes_to() {
+        let at = |line: &str| {
+            let word = word_at(line, line.len());
+            context(&word, &line[..word.start])
+        };
+        assert_eq!(at("sea"), Context::Commands);
+        assert_eq!(at("search --l"), Context::Flags);
+        assert_eq!(at("search -"), Context::Flags);
+        assert_eq!(at("search wo"), Context::Names);
+        assert_eq!(at("search --tags wo"), Context::Tags);
+        assert_eq!(at("search --tags "), Context::Tags);
+        assert_eq!(at("search --linked \"work/a"), Context::Names);
+        assert_eq!(at("search --text a --t"), Context::Names);
+        assert_eq!(at("edit --t"), Context::Names);
     }
 
     #[test]

@@ -16,11 +16,11 @@ pub mod scrollback;
 
 use std::collections::VecDeque;
 
-use unicode_segmentation::UnicodeSegmentation;
 use zeroize::Zeroizing;
 
-use crate::ui::grid::{Color, Grid, Mods, Style, display_width};
+use crate::ui::grid::{Color, Grid, Mods, Style};
 use crate::vault::VaultName;
+use complete::{Context, Names};
 use keys::Key;
 use line::Line;
 use menu::{Choice, Menu};
@@ -35,22 +35,21 @@ pub const ERROR_STYLE: Style = Style::PLAIN.fg(Color::Red);
 
 /// A paste longer than the prompt line (or than any paste may be) was cut
 /// (decision 0045).
-const PASTE_CUT: &str = "The paste was cut: it was longer than the line holds.";
-const CURSOR_STYLE: Style = Style::PLAIN.mods(Mods::REVERSED);
+pub const PASTE_CUT: &str = "The paste was cut: it was longer than the line holds.";
 
 pub const HELP: &str = "\
 Commands:
   ls [FOLDER]   notes and folders as a tree
-  ls #TAG       the notes with a tag
-  tags          every tag, with how many notes have it
-  find TEXT     names that hold TEXT's letters in order, best first
-  search TEXT   notes whose name or text holds TEXT (ignoring case)
-  view NAME     the note, full screen: Tab folds a heading, n/N and Enter
-                follow [[links]], Backspace back, b backlinks, q returns here
+  search        the search screen: type, Tab switches Text, Tags and Linked,
+                Enter opens a note (or picks a tag or name), Esc returns here
+  search TEXT   notes whose name or text holds TEXT, ignoring case (--text)
+  search --tags [TAG]   every tag; or the notes with TAG or a tag below it
+  search --linked NAME  the notes NAME links to, and those linking to it
   edit NAME     the note in the editor, styled where you are not typing:
-                Ctrl+S saves, Ctrl+E shows it rendered, Ctrl+Q closes. A
-                missing NAME (FOLDER/NAME in a folder) is created as a
-                Markdown note after you choose Yes, once Ctrl+S saves it
+                Ctrl+S saves, Ctrl+E shows it rendered (to read it; links
+                followed with n/N and Enter), Ctrl+Q closes. A missing NAME
+                (FOLDER/NAME in a folder) is created as a Markdown note
+                after you choose Yes, once Ctrl+S saves it
   mv OLD NEW    rename or move a note; [[links]] to it follow
   rm NAME       delete a note for good, after you choose Yes
   links         every [[link]] that leads nowhere
@@ -90,8 +89,8 @@ pub struct Shell {
     scroll: usize,
     /// Rows of output last drawn, for PgUp and PgDn.
     page: usize,
-    /// Note names, for completion.
-    names: Vec<Zeroizing<String>>,
+    /// Note names and tags, for completion.
+    names: Names,
     /// The last key was a Tab that could not complete further: the next
     /// one lists the options.
     tabbed: bool,
@@ -109,7 +108,7 @@ impl Shell {
             recalled: None,
             scroll: 0,
             page: 1,
-            names: Vec::new(),
+            names: Names::default(),
             tabbed: false,
             menu: None,
         }
@@ -151,18 +150,27 @@ impl Shell {
         choice
     }
 
-    /// The note names Tab completes after a command.
-    pub fn set_names(&mut self, names: Vec<Zeroizing<String>>) {
+    /// The note names and tags Tab completes after a command.
+    pub fn set_names(&mut self, names: Names) {
         self.names = names;
     }
 
     /// Tab: complete the word before the cursor (`complete`).
     fn complete(&mut self) {
         let word = complete::word_at(self.line.as_str(), self.line.cursor());
-        let options: Vec<&str> = if word.first {
-            complete::options(&word.text, complete::COMMANDS.iter().copied())
-        } else {
-            complete::options(&word.text, self.names.iter().map(|n| n.as_str()))
+        let before = &self.line.as_str()[..word.start];
+        let options: Vec<&str> = match complete::context(&word, before) {
+            Context::Commands => complete::options(&word.text, complete::COMMANDS.iter().copied()),
+            Context::Flags => complete::options(&word.text, complete::FLAGS.iter().copied()),
+            // With the `#` when it was typed, else without.
+            Context::Tags => {
+                let hash = usize::from(!word.text.starts_with('#'));
+                let tags = self.names.tags.iter().map(|t| t.get(hash..).unwrap_or(""));
+                complete::options(&word.text, tags)
+            }
+            Context::Names => {
+                complete::options(&word.text, self.names.notes.iter().map(|n| n.as_str()))
+            }
         };
         let replacement = match options.as_slice() {
             [] => return,
@@ -378,32 +386,7 @@ impl Shell {
         let y = output.y + drawn;
         let width = prompt_row.width;
         let used = grid.put_str(0, y, &self.prompt, PROMPT_STYLE, width);
-        // The text before the cursor, scrolled so the cursor stays visible.
-        let room = usize::from(width - used).saturating_sub(1);
-        let text = self.line.as_str();
-        let (before, after) = text.split_at(self.line.cursor());
-        let mut start = 0;
-        let mut shown = display_width(before);
-        let mut graphemes = before.grapheme_indices(true);
-        while shown > room {
-            let Some((at, g)) = graphemes.next() else {
-                break;
-            };
-            shown -= display_width(g);
-            start = at + g.len();
-        }
-        let x = used + grid.put_str(used, y, &before[start..], Style::PLAIN, width - used);
-        // The cursor: a reversed cell over the next grapheme, or a space.
-        let under = after.graphemes(true).next().unwrap_or(" ");
-        let cursor = grid.put_str(x, y, under, CURSOR_STYLE, width.saturating_sub(x));
-        let rest = &after[under.len().min(after.len())..];
-        grid.put_str(
-            x + cursor,
-            y,
-            rest,
-            Style::PLAIN,
-            width.saturating_sub(x + cursor),
-        );
+        self.line.draw(grid, used, y, width - used);
     }
 }
 
@@ -556,7 +539,7 @@ mod tests {
     #[test]
     fn parse_errors_and_clear() {
         let mut s = shell();
-        type_text(&mut s, "view \"open\r");
+        type_text(&mut s, "edit \"open\r");
         assert!(
             screen(&mut s, 40, 3)
                 .iter()
@@ -630,34 +613,53 @@ mod tests {
     #[test]
     fn tab_completes_commands_names_and_folders() {
         let mut s = shell();
-        s.set_names(
-            [
+        let owned = |list: &[&str]| -> Vec<Zeroizing<String>> {
+            list.iter()
+                .map(|n| Zeroizing::new((*n).to_owned()))
+                .collect()
+        };
+        s.set_names(Names {
+            notes: owned(&[
                 "work/projects/Roadmap",
                 "work/meeting 2026-11-07",
                 "welcome",
-            ]
-            .iter()
-            .map(|n| Zeroizing::new((*n).to_owned()))
-            .collect(),
-        );
-        type_text(&mut s, "vi");
+            ]),
+            tags: owned(&["#Work", "#idea/sub"]),
+        });
+        type_text(&mut s, "ed");
         s.key(Key::Tab);
-        assert_eq!(s.line.as_str(), "view ");
+        assert_eq!(s.line.as_str(), "edit ");
         type_text(&mut s, "wo");
         s.key(Key::Tab);
-        assert_eq!(s.line.as_str(), "view work/", "a folder, no space");
+        assert_eq!(s.line.as_str(), "edit work/", "a folder, no space");
         type_text(&mut s, "m");
         s.key(Key::Tab);
         assert_eq!(
             s.line.as_str(),
-            "view \"work/meeting 2026-11-07\" ",
+            "edit \"work/meeting 2026-11-07\" ",
             "quoted"
         );
         assert!(matches!(s.key(Key::Enter), Action::Command(_)));
-        // Several options: the shared part, then a list on the second Tab.
-        type_text(&mut s, "view w");
+        // `search`'s flags, then tags, with or without `#` (decision 0087).
+        type_text(&mut s, "search --ta");
         s.key(Key::Tab);
-        assert_eq!(s.line.as_str(), "view w");
+        assert_eq!(s.line.as_str(), "search --tags ");
+        type_text(&mut s, "w");
+        s.key(Key::Tab);
+        assert_eq!(s.line.as_str(), "search --tags Work ");
+        s.key(Key::Ctrl('u'));
+        type_text(&mut s, "search --tags #i");
+        s.key(Key::Tab);
+        assert_eq!(s.line.as_str(), "search --tags #idea/");
+        s.key(Key::Ctrl('u'));
+        type_text(&mut s, "search --linked wel");
+        s.key(Key::Tab);
+        assert_eq!(s.line.as_str(), "search --linked welcome ");
+        s.key(Key::Ctrl('u'));
+        // Several options: the shared part, then a list on the second Tab.
+        type_text(&mut s, "edit w");
+        s.key(Key::Tab);
+        assert_eq!(s.line.as_str(), "edit w");
         s.key(Key::Tab);
         let rows = screen(&mut s, 80, 4);
         assert!(

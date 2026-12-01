@@ -8,6 +8,11 @@
 use unicode_segmentation::UnicodeSegmentation;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::ui::grid::{Grid, Mods, Style, display_width};
+
+/// The cursor: a reversed cell over the next grapheme, or a space.
+const CURSOR_STYLE: Style = Style::PLAIN.mods(Mods::REVERSED);
+
 /// The longest line, in bytes.
 pub const MAX_LINE: usize = 4096;
 
@@ -159,6 +164,32 @@ impl Line {
         taken.push_str(&self.text);
         self.clear();
         taken
+    }
+
+    /// Draws the line from (x, y), at most `width` columns, with the
+    /// cursor; the text before the cursor is scrolled so the cursor stays
+    /// visible. Used by the shell's prompt and the search screen. The grid
+    /// shows a forbidden character as `?`, never raw.
+    pub fn draw(&self, grid: &mut Grid, x: u16, y: u16, width: u16) {
+        let room = usize::from(width).saturating_sub(1);
+        let (before, after) = self.text.split_at(self.cursor);
+        let mut start = 0;
+        let mut shown = display_width(before);
+        let mut graphemes = before.grapheme_indices(true);
+        while shown > room {
+            let Some((at, g)) = graphemes.next() else {
+                break;
+            };
+            shown -= display_width(g);
+            start = at + g.len();
+        }
+        let right = x.saturating_add(width);
+        let at = x + grid.put_str(x, y, &before[start..], Style::PLAIN, width);
+        let under = after.graphemes(true).next().unwrap_or(" ");
+        let cursor = grid.put_str(at, y, under, CURSOR_STYLE, right.saturating_sub(at));
+        let rest = &after[under.len().min(after.len())..];
+        let at = at + cursor;
+        grid.put_str(at, y, rest, Style::PLAIN, right.saturating_sub(at));
     }
 }
 

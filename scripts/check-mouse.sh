@@ -58,7 +58,7 @@ In the editor:
      Shift+drag over a line: Ptyxis selects it. The wheel scrolls.
      Click  guide#Keys : the guide opens at  Keys ; Backspace: back.
      Ctrl+E again: back in the editor, clicks work again.
- 6a. Ctrl+Q twice, then  view links : click  good : a notice says to
+ 6a. Ctrl+Q twice, then  edit links  and Ctrl+E: click  good : a notice says to
      Ctrl+click it, nothing opens. Ctrl+click it: Ptyxis opens it
      (decision 0054; checked 2026-11-19). Shift+drag
      over a line: Ptyxis selects it. q: the shell.

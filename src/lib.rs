@@ -26,6 +26,7 @@ mod notes;
 mod pager;
 mod passwd;
 mod rm;
+mod search;
 mod session;
 mod settings;
 mod shell;

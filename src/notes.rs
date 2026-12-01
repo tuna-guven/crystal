@@ -519,6 +519,21 @@ impl Notes {
             .collect()
     }
 
+    /// The notes `note` links to, once each, in note order: the other
+    /// direction of `backlinks` (`search --linked`). A link to itself or
+    /// one that leads nowhere is left out.
+    pub fn links_from(&self, note: usize) -> Vec<usize> {
+        let mut to: Vec<usize> = self.links[note]
+            .iter()
+            .filter_map(|l| self.resolve_link(note, l).ok())
+            .map(|(to, _)| to)
+            .filter(|&to| to != note)
+            .collect();
+        to.sort_unstable();
+        to.dedup();
+        to
+    }
+
     /// Every link that leads nowhere: (note, link, why).
     pub fn broken_links(&self) -> Vec<(usize, &Link, Broken)> {
         let mut broken = Vec::new();
@@ -1360,6 +1375,11 @@ pub(crate) mod tests {
         );
         assert_eq!(n.backlinks(0), [5]);
         assert_eq!(n.backlinks(1), [0]);
+        // Once each, in note order; the same note and broken links left
+        // out.
+        assert_eq!(n.links_from(0), [1, 2, 3, 4]);
+        assert_eq!(n.links_from(5), [0, 2]);
+        assert!(n.links_from(1).is_empty());
         let broken: Vec<(&str, Form)> = n
             .broken_links()
             .iter()
@@ -1378,6 +1398,8 @@ pub(crate) mod tests {
         let links: Vec<&str> = n.links(0).iter().map(|l| l.target.as_str()).collect();
         assert_eq!(links, ["ideas"]);
         assert!(n.links(4).is_empty());
+        assert_eq!(n.links_from(0), [2]);
+        assert!(n.links_from(4).is_empty(), "a text note links nowhere");
     }
 
     fn after_move(n: &Notes, moved: usize, folder: &str, title: &str) -> Vec<(usize, String)> {

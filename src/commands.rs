@@ -1,17 +1,17 @@
-//! The shell's vault commands (decision 0033): `ls`,
-//! `tags`, `find`, `search`, `links`, `set` (the settings, kept in
-//! memory, decision 0078), and the ones that leave the shell:
-//! `view` (the pager) and `edit` (the editor, decision 0045, which also
-//! creates a missing note, decision 0038). Each writes its answer into the
-//! shell's scrollback, which sanitizes it; every line holding note text is
-//! built in a zeroizing buffer of its final size.
+//! The shell's vault commands (decision 0033): `ls`, `search` (decision
+//! 0087), `links`, `set` (the settings, kept in memory, decision 0078),
+//! and the ones that leave the shell: `search` alone (the search screen)
+//! and `edit` (the editor, decision 0045, which also creates a missing
+//! note, decision 0038). Each writes its answer into the shell's
+//! scrollback, which sanitizes it; every line holding note text is built
+//! in a zeroizing buffer of its final size.
 
 use zeroize::Zeroizing;
 
-use crate::md::callout::secret_spans;
-use crate::md::render::{Kind, shown};
+use crate::md::render::{Kind as Type, shown};
 use crate::model::name::{check_folder, check_segment, unique_key};
-use crate::notes::{Form, Found, Notes, cmp_ci};
+use crate::notes::{Form, Found, Notes, TagEntry, cmp_ci};
+use crate::search::{self, Kind, Needle, Snip, cmp_shown, note_named};
 use crate::settings::Settings;
 use crate::shell::{ERROR_STYLE, Shell};
 use crate::ui::grid::{Color, Mods, Style};
@@ -19,20 +19,12 @@ use crate::ui::grid::{Color, Mods, Style};
 const FOLDER_STYLE: Style = Style::PLAIN.fg(Color::Blue).mods(Mods::BOLD);
 const NAME_STYLE: Style = Style::PLAIN.fg(Color::Cyan);
 const QUIET: Style = Style::PLAIN.mods(Mods::DIM);
-
-/// Most results `find` shows.
-pub const MAX_FOUND: usize = 20;
-/// Most lines `search` shows, and per note.
-pub const MAX_HITS: usize = 100;
-pub const MAX_HITS_PER_NOTE: usize = 3;
-/// Characters of context `search` shows before a match.
-const CONTEXT: usize = 30;
-/// Characters of a matching line `search` shows.
-const SNIPPET: usize = 100;
+const HEADING_STYLE: Style = Style::PLAIN.mods(Mods::BOLD);
 
 /// What a command hands over to, leaving the shell.
 pub enum Open {
-    View(usize),
+    /// `search` alone: the search screen (decision 0087).
+    Search,
     /// `edit NAME`: a Markdown note opens live (decision 0045).
     Edit(usize),
     /// `edit` of a note that does not exist yet: its name passed the
@@ -52,7 +44,8 @@ pub enum Open {
 }
 
 /// Runs `words` (the first is the command); unknown commands are reported.
-/// Returns where to go when the command was `view`, `edit`, `mv` or `rm`.
+/// Returns where to go when the command was `search` alone, `edit`, `mv`
+/// or `rm`.
 /// `set` changes `settings`.
 pub fn run(
     notes: &Notes,
@@ -64,15 +57,12 @@ pub fn run(
     let rest = joined(&args);
     match words.first().map(|w| w.as_str()) {
         Some("ls") => ls(notes, &args, shell),
-        Some("tags") => tags(notes, shell),
-        Some("find") => find(notes, &rest, shell),
-        Some("search") => search(notes, &rest, shell),
+        Some("search") => return search(notes, &args, shell),
         Some("links") => links(notes, shell),
         Some("set") => set(settings, &args, shell),
-        Some("view") => return view(notes, &rest, shell).map(Open::View),
         Some("edit") => return edit(notes, &args, shell),
         Some("mv") => return mv(notes, &args, shell),
-        Some("rm") => return view(notes, &rest, shell).map(Open::Remove),
+        Some("rm") => return lookup(notes, &rest, "rm NAME", shell).map(Open::Remove),
         Some(other) => say(
             shell,
             &["unknown command: ", other, " (type help)"],
@@ -99,13 +89,13 @@ fn edit(notes: &Notes, args: &[&str], shell: &mut Shell) -> Option<Open> {
         );
         return None;
     }
-    match find_shown(notes, name) {
+    match note_named(notes, name) {
         Found::One(note) => Some(Open::Edit(note)),
         Found::Ambiguous(list) => {
             ambiguous(notes, list, shell);
             None
         }
-        Found::None if shown(name).1 == Kind::Plain => {
+        Found::None if shown(name).1 == Type::Plain => {
             shell.print(
                 "No note with that name. New notes are Markdown: leave out .txt.",
                 ERROR_STYLE,
@@ -129,10 +119,10 @@ fn mv(notes: &Notes, args: &[&str], shell: &mut Shell) -> Option<Open> {
         );
         return None;
     };
-    let note = view(notes, old, shell)?;
+    let note = lookup(notes, old, "mv OLD NEW", shell)?;
     // The type stays (decision 0038): NEW is a shown name, and a text
     // note keeps its hidden `.txt`.
-    if shown(new).1 == Kind::Plain {
+    if shown(new).1 == Type::Plain {
         shell.print(
             "Leave out .txt: mv cannot change a note's type.",
             ERROR_STYLE,
@@ -142,7 +132,7 @@ fn mv(notes: &Notes, args: &[&str], shell: &mut Shell) -> Option<Open> {
     let kind = shown(notes.name(note)).1;
     let mut stored = Zeroizing::new(String::with_capacity(new.len() + 4));
     stored.push_str(new);
-    if kind == Kind::Plain {
+    if kind == Type::Plain {
         stored.push_str(".txt");
     }
     if notes.name(note) == stored.as_str() {
@@ -153,8 +143,8 @@ fn mv(notes: &Notes, args: &[&str], shell: &mut Shell) -> Option<Open> {
     // No two notes may show the same name: `todo` beside `todo.txt`.
     let mut twin = Zeroizing::new(String::with_capacity(title.len() + 4));
     match kind {
-        Kind::Plain => twin.push_str(shown(&title).0),
-        Kind::Markdown => {
+        Type::Plain => twin.push_str(shown(&title).0),
+        Type::Markdown => {
             twin.push_str(&title);
             twin.push_str(".txt");
         }
@@ -204,16 +194,17 @@ fn free_name(
     ))
 }
 
-/// The note `view NAME` or `edit NAME` names, or why there is none.
-fn view(notes: &Notes, name: &str, shell: &mut Shell) -> Option<usize> {
+/// The note `name` names, or why there is none; `usage` says how the
+/// command is typed, when no name was given.
+fn lookup(notes: &Notes, name: &str, usage: &str, shell: &mut Shell) -> Option<usize> {
     if name.is_empty() {
-        shell.print("Which note? (view NAME, edit NAME)", ERROR_STYLE);
+        say(shell, &["Which note? (", usage, ")"], ERROR_STYLE);
         return None;
     }
-    match find_shown(notes, name) {
+    match note_named(notes, name) {
         Found::One(index) => Some(index),
         Found::None => {
-            shell.print("No note with that name (try find).", ERROR_STYLE);
+            shell.print("No note with that name (try search).", ERROR_STYLE);
             None
         }
         Found::Ambiguous(list) => {
@@ -228,22 +219,6 @@ fn ambiguous(notes: &Notes, list: Vec<usize>, shell: &mut Shell) {
     shell.print("More than one note has that title; which one?", ERROR_STYLE);
     for index in list {
         named(shell, "  ", notes.name(index), Style::PLAIN);
-    }
-}
-
-/// A note by the name the shell shows (decision 0038): `todo` also finds
-/// the text note stored as `todo.txt`, when no note is named `todo`.
-/// Typing `.txt` still works. Links keep Obsidian's rule (`[[todo.txt]]`),
-/// so `Notes::find` is not changed.
-fn find_shown(notes: &Notes, name: &str) -> Found {
-    match notes.find(name) {
-        Found::None if shown(name).1 == Kind::Markdown => {
-            let mut stored = Zeroizing::new(String::with_capacity(name.len() + 4));
-            stored.push_str(name);
-            stored.push_str(".txt");
-            notes.find(&stored)
-        }
-        found => found,
     }
 }
 
@@ -308,11 +283,6 @@ fn named(shell: &mut Shell, prefix: &str, name: &str, style: Style) {
     line.push_str(prefix);
     line.push_str(name);
     shell.print_labeled(&line, style, kind.label());
-}
-
-/// Orders notes by shown name, ignoring case.
-fn cmp_shown(a: &str, b: &str) -> std::cmp::Ordering {
-    cmp_ci(shown(a).0, shown(b).0)
 }
 
 /// A folder in the tree `ls` shows.
@@ -388,21 +358,18 @@ impl<'a> Dir<'a> {
     }
 }
 
-/// `ls`, `ls FOLDER`, `ls #TAG`.
+/// `ls`, `ls FOLDER`.
 fn ls(notes: &Notes, args: &[&str], shell: &mut Shell) {
     if notes.len() == 0 {
         shell.print("No notes yet.", QUIET);
         return;
     }
-    if let Some(tag) = args.first().filter(|a| a.starts_with('#')) {
-        let mut names: Vec<&str> = notes.tagged(tag).iter().map(|&i| notes.name(i)).collect();
-        if names.is_empty() {
-            shell.print("No note has that tag.", QUIET);
-        }
-        names.sort_by(|a, b| cmp_shown(a, b));
-        for name in names {
-            named(shell, "", name, Style::PLAIN);
-        }
+    // `ls #TAG` went to `search --tags` (decision 0087).
+    if args.first().is_some_and(|a| a.starts_with('#')) {
+        shell.print(
+            "ls shows folders; for a tag: search --tags TAG",
+            ERROR_STYLE,
+        );
         return;
     }
     let mut root = Dir::new("");
@@ -431,51 +398,15 @@ fn ls(notes: &Notes, args: &[&str], shell: &mut Shell) {
     }
 }
 
-/// `tags`: every tag and how many notes have it.
-fn tags(notes: &Notes, shell: &mut Shell) {
-    let tags = notes.tags();
-    if tags.is_empty() {
-        shell.print("No tags yet.", QUIET);
-    }
-    // A nested tag indented under its parent, as a tree (LK7); the count
-    // is the notes with it or a tag below it.
+/// Tags as a tree, a nested tag indented under its parent (LK7), each
+/// with how many notes have it or a tag below it.
+fn print_tags(tags: &[&TagEntry], shell: &mut Shell) {
     for tag in tags {
         let count = tag.notes.len().to_string();
         let depth = tag.shown.matches('/').count().min(8);
         let indent = &"                "[..depth * 2];
         say(shell, &[indent, "#", &tag.shown, "  ", &count], NAME_STYLE);
     }
-}
-
-/// How well `query` (lowercase chars) matches `name` as a subsequence:
-/// `None` if it does not; more for letters in a row and at word starts.
-fn fuzzy(name: &str, query: &[char]) -> Option<i64> {
-    let mut score = 0;
-    let mut wanted = query.iter().peekable();
-    let mut previous_matched = false;
-    let mut previous = '/';
-    for c in name.chars().flat_map(char::to_lowercase) {
-        match wanted.peek() {
-            Some(&&q) if q == c => {
-                wanted.next();
-                score += 1;
-                if previous_matched {
-                    score += 3;
-                }
-                if matches!(previous, '/' | ' ' | '-' | '_') {
-                    score += 2;
-                }
-                previous_matched = true;
-            }
-            Some(_) => {
-                previous_matched = false;
-                score -= 1;
-            }
-            None => break,
-        }
-        previous = c;
-    }
-    wanted.peek().is_none().then_some(score)
 }
 
 /// The arguments joined by spaces, in a wiped buffer sized once (they
@@ -493,131 +424,123 @@ fn joined(args: &[&str]) -> Zeroizing<String> {
     out
 }
 
-fn lowercase_chars(text: &str) -> Zeroizing<Vec<char>> {
-    Zeroizing::new(text.chars().flat_map(char::to_lowercase).collect())
-}
-
-/// `find TEXT`: names that hold TEXT's letters in order, best first.
-fn find(notes: &Notes, query: &str, shell: &mut Shell) {
-    let query = lowercase_chars(query.trim());
-    if query.is_empty() {
-        shell.print("find what? (find TEXT)", ERROR_STYLE);
-        return;
+/// `search`: alone, the search screen; `search TEXT` (or `--text
+/// TEXT`), `search --tags [TAG]` and `search --linked NAME` print into the
+/// shell. One kind per search (decision 0087): after `--text` every word
+/// is text, but a flag among the words of another search is refused.
+fn search(notes: &Notes, args: &[&str], shell: &mut Shell) -> Option<Open> {
+    let (kind, explicit, rest) = match args {
+        [] => return Some(Open::Search),
+        [flag, rest @ ..] if flag.starts_with("--") => match Kind::from_flag(flag) {
+            Some(kind) => (kind, true, rest),
+            None => {
+                say(
+                    shell,
+                    &[
+                        "unknown option ",
+                        flag,
+                        ": search --text, --tags or --linked",
+                    ],
+                    ERROR_STYLE,
+                );
+                return None;
+            }
+        },
+        _ => (Kind::Text, false, args),
+    };
+    let literal = explicit && kind == Kind::Text;
+    if !literal && rest.iter().any(|w| Kind::from_flag(w).is_some()) {
+        shell.print(
+            "One kind per search: --text, --tags or --linked.",
+            ERROR_STYLE,
+        );
+        return None;
     }
-    let mut found: Vec<(i64, usize)> = (0..notes.len())
-        .filter_map(|i| fuzzy(shown(notes.name(i)).0, &query).map(|score| (score, i)))
-        .collect();
-    found.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| cmp_shown(notes.name(a.1), notes.name(b.1)))
-    });
-    if found.is_empty() {
-        shell.print("No matching names.", QUIET);
+    let query = joined(rest);
+    match kind {
+        Kind::Text => search_text(notes, &query, shell),
+        Kind::Tags => search_tags(notes, &query, shell),
+        Kind::Linked => search_linked(notes, &query, shell),
     }
-    for &(_, index) in found.iter().take(MAX_FOUND) {
-        named(shell, "", notes.name(index), Style::PLAIN);
-    }
-    if found.len() > MAX_FOUND {
-        let more = (found.len() - MAX_FOUND).to_string();
-        say(shell, &["and ", &more, " more"], QUIET);
-    }
-}
-
-/// Where `needle` (lowercase chars) starts in `hay`, ignoring case,
-/// without making a lowercase copy of `hay`. Worst case is
-/// `hay.len() * needle.len()` (a long query almost matching everywhere);
-/// accepted, since only the user's own query against their own notes can
-/// cause it, and `search` stops at `MAX_HITS`.
-pub fn find_ci(hay: &str, needle: &[char]) -> Option<usize> {
-    if needle.is_empty() {
-        return Some(0);
-    }
-    hay.char_indices().map(|(at, _)| at).find(|&at| {
-        let mut chars = hay[at..].chars().flat_map(char::to_lowercase);
-        needle.iter().all(|n| chars.next() == Some(*n))
-    })
-}
-
-/// The part of `line` around byte `at`, at most `SNIPPET` characters.
-fn snippet(line: &str, at: usize) -> &str {
-    let start = line[..at]
-        .char_indices()
-        .rev()
-        .nth(CONTEXT)
-        .map_or(0, |(i, _)| i);
-    let end = line[start..]
-        .char_indices()
-        .nth(SNIPPET)
-        .map_or(line.len(), |(i, _)| start + i);
-    &line[start..end]
+    None
 }
 
 /// `search TEXT`: every note whose name or text holds TEXT, ignoring case,
-/// with the matching lines.
-fn search(notes: &Notes, query: &str, shell: &mut Shell) {
-    let needle = lowercase_chars(query.trim());
+/// with its matching lines; a line in a `[!secret]` callout is `[secret]`.
+fn search_text(notes: &Notes, query: &str, shell: &mut Shell) {
+    let needle = Needle::new(query.trim());
     if needle.is_empty() {
         shell.print("search for what? (search TEXT)", ERROR_STYLE);
         return;
     }
-    let mut hits = 0;
-    let mut notes_hit = 0;
-    for index in 0..notes.len() {
-        if hits >= MAX_HITS {
-            break;
-        }
-        let name = notes.name(index);
-        let (title, kind) = shown(name);
-        let name_hit = find_ci(title, &needle).is_some();
-        let body = notes.note(index).body.as_str();
-        // A hit in a `[!secret]` callout's body is not shown (MD11).
-        // Merged and in order: each hit one search (MD22).
-        let secrets = if kind == Kind::Markdown {
-            secret_spans(body)
-        } else {
-            Vec::new()
-        };
-        let mut lines = body
-            .split_inclusive('\n')
-            .scan(0, |at, line| {
-                let start = *at;
-                *at += line.len();
-                Some((start, line.trim_end_matches(['\n', '\r'])))
-            })
-            // One `[secret]` a callout, so how many of its lines match
-            // does not show.
-            .scan(None, |last, (start, line)| {
-                let Some(at) = find_ci(line, &needle) else {
-                    return Some(None);
-                };
-                let i = secrets.partition_point(|r| r.end <= start + at);
-                let secret = secrets.get(i).filter(|r| r.start <= start + at).map(|_| i);
-                Some(match secret {
-                    Some(i) if *last == Some(i) => None,
-                    Some(i) => {
-                        *last = Some(i);
-                        Some("[secret]")
-                    }
-                    None => Some(snippet(line, at)),
-                })
-            })
-            .flatten()
-            .take(MAX_HITS_PER_NOTE.min(MAX_HITS - hits))
-            .peekable();
-        if !name_hit && lines.peek().is_none() {
-            continue;
-        }
-        notes_hit += 1;
-        named(shell, "", name, NAME_STYLE);
-        for line in lines {
-            say(shell, &["  ", line.trim()], Style::PLAIN);
-            hits += 1;
+    let found = search::text(notes, &needle);
+    if found.hits.is_empty() {
+        shell.print("Nothing found.", QUIET);
+    }
+    for hit in &found.hits {
+        named(shell, "", notes.name(hit.note), NAME_STYLE);
+        let body = notes.note(hit.note).body.as_str();
+        for snip in &hit.lines {
+            let line = match snip {
+                Snip::Line { shown, .. } => body.get(shown.clone()).unwrap_or(""),
+                Snip::Secret => "[secret]",
+            };
+            say(shell, &["  ", line], Style::PLAIN);
         }
     }
-    if notes_hit == 0 {
-        shell.print("Nothing found.", QUIET);
-    } else if hits >= MAX_HITS {
+    if found.more {
         shell.print("(more not shown; narrow the search)", QUIET);
+    }
+}
+
+/// `search --tags`: every tag; `search --tags TAG`: the notes with TAG or
+/// a tag below it, or else the tags holding TAG.
+fn search_tags(notes: &Notes, query: &str, shell: &mut Shell) {
+    let query = query.trim();
+    let tag = query.strip_prefix('#').unwrap_or(query);
+    if tag.is_empty() {
+        let tags = notes.tags();
+        if tags.is_empty() {
+            shell.print("No tags yet.", QUIET);
+        }
+        print_tags(&tags, shell);
+        return;
+    }
+    let tagged = search::tagged(notes, tag);
+    for &note in &tagged {
+        named(shell, "", notes.name(note), Style::PLAIN);
+    }
+    if !tagged.is_empty() {
+        return;
+    }
+    let near = search::tags(notes, &Needle::new(tag));
+    if near.is_empty() {
+        shell.print("No such tag.", QUIET);
+    } else {
+        shell.print("No such tag; tags holding it:", QUIET);
+        print_tags(&near, shell);
+    }
+}
+
+/// `search --linked NAME`: the notes NAME links to and those linking to
+/// it, wiki and Markdown links alike (Obsidian's local graph, one step).
+fn search_linked(notes: &Notes, name: &str, shell: &mut Shell) {
+    let Some(note) = lookup(notes, name.trim(), "search --linked NAME", shell) else {
+        return;
+    };
+    let linked = search::linked(notes, note);
+    for (title, list) in [("Outgoing links", &linked.to), ("Backlinks", &linked.from)] {
+        say(
+            shell,
+            &[title, "  ", &list.len().to_string()],
+            HEADING_STYLE,
+        );
+        if list.is_empty() {
+            shell.print("  none", QUIET);
+        }
+        for &to in list {
+            named(shell, "  ", notes.name(to), Style::PLAIN);
+        }
     }
 }
 
@@ -633,8 +556,8 @@ mod tests {
     fn output(notes: &Notes, line: &str) -> Vec<String> {
         let mut shell = Shell::new(&VaultName::new("diary".into()).unwrap());
         let words = crate::shell::parse::words(line).unwrap();
-        let viewed = run(notes, &words, &mut shell, &mut Settings::default());
-        assert!(viewed.is_none() || line.starts_with("view"));
+        let opened = run(notes, &words, &mut shell, &mut Settings::default());
+        assert!(opened.is_none() || line == "search");
         let mut grid = Grid::new(80, 40);
         shell.draw(&mut grid);
         // The output rows: the prompt follows them (decision 0049), so it
@@ -685,18 +608,13 @@ mod tests {
         assert_eq!(output(&notes(vec![]), "ls"), ["No notes yet."]);
     }
 
+    /// `search --tags` lists tags as a tree; with a tag, its notes (a
+    /// parent's too), or else the tags holding it; `ls #TAG` points there
+    /// (decision 0087).
     #[test]
-    fn ls_by_tag_and_tags() {
+    fn search_tags() {
         assert_eq!(
-            output(&sample(), "ls #work"),
-            [
-                "work/meeting 2026-11-07 · markdown",
-                "work/projects/Roadmap · markdown"
-            ]
-        );
-        assert_eq!(output(&sample(), "ls #nope"), ["No note has that tag."]);
-        assert_eq!(
-            output(&sample(), "tags"),
+            output(&sample(), "search --tags"),
             [
                 "#crystal  1",
                 "#Home  1",
@@ -705,23 +623,113 @@ mod tests {
                 "#Work  2"
             ]
         );
+        let tagged = [
+            "work/meeting 2026-11-07 · markdown",
+            "work/projects/Roadmap · markdown",
+        ];
+        assert_eq!(output(&sample(), "search --tags #work"), tagged);
+        assert_eq!(output(&sample(), "search --tags WORK"), tagged);
+        assert_eq!(
+            output(&sample(), "search --tags idea"),
+            ["ideas · markdown"]
+        );
+        assert_eq!(
+            output(&sample(), "search --tags de"),
+            [
+                "No such tag; tags holding it:",
+                "#idea  1",
+                "  #idea/sub  1"
+            ]
+        );
+        assert_eq!(output(&sample(), "search --tags nope"), ["No such tag."]);
+        assert_eq!(output(&notes(vec![]), "search --tags"), ["No tags yet."]);
+        assert_eq!(
+            output(&sample(), "ls #work"),
+            ["ls shows folders; for a tag: search --tags TAG"]
+        );
     }
 
+    /// `search --linked`: both ways, Markdown links too, once each.
     #[test]
-    fn find_is_fuzzy_and_ranked() {
-        let found = output(&sample(), "find rdmp");
-        assert_eq!(found, ["work/projects/Roadmap · markdown"]);
-        let found = output(&sample(), "find ideas");
+    fn search_linked() {
+        let n = notes(vec![
+            note(1, "", "hub", "[[a]] [b](b.md) [[a]] [[gone]]"),
+            note(2, "", "a", "[[hub]]"),
+            note(3, "", "b", ""),
+            note(4, "x", "c", "[back](../hub.md)"),
+        ]);
         assert_eq!(
-            found,
-            ["ideas · markdown", "home/ideas · markdown"],
-            "the closer match first"
+            output(&n, "search --linked hub"),
+            [
+                "Outgoing links  2",
+                "  a · markdown",
+                "  b · markdown",
+                "Backlinks  2",
+                "  a · markdown",
+                "  x/c · markdown"
+            ]
         );
-        // The hidden `.txt` is not matched (decision 0038).
-        assert_eq!(output(&sample(), "find todo"), ["todo · text"]);
-        assert_eq!(output(&sample(), "find txt"), ["No matching names."]);
-        assert_eq!(output(&sample(), "find zzz"), ["No matching names."]);
-        assert_eq!(output(&sample(), "find"), ["find what? (find TEXT)"]);
+        assert_eq!(
+            output(&n, "search --linked b"),
+            [
+                "Outgoing links  0",
+                "  none",
+                "Backlinks  1",
+                "  hub · markdown"
+            ]
+        );
+        assert_eq!(
+            output(&n, "search --linked nope"),
+            ["No note with that name (try search)."]
+        );
+        assert_eq!(
+            output(&n, "search --linked"),
+            ["Which note? (search --linked NAME)"]
+        );
+    }
+
+    /// `search` alone opens the screen; one kind per search; after
+    /// `--text` every word is text.
+    #[test]
+    fn search_flags() {
+        let mut shell = Shell::new(&VaultName::new("diary".into()).unwrap());
+        let words = crate::shell::parse::words("search").unwrap();
+        let opened = run(&sample(), &words, &mut shell, &mut Settings::default());
+        assert!(matches!(opened, Some(Open::Search)));
+        assert_eq!(
+            output(&sample(), "search --frob x"),
+            ["unknown option --frob: search --text, --tags or --linked"]
+        );
+        for line in [
+            "search --tags work --text plan",
+            "search plan --tags work",
+            "search --linked a --tags",
+        ] {
+            assert_eq!(
+                output(&sample(), line),
+                ["One kind per search: --text, --tags or --linked."],
+                "{line}"
+            );
+        }
+        assert_eq!(
+            output(&sample(), "search --text plan --tags"),
+            ["Nothing found."],
+            "a literal search"
+        );
+        assert_eq!(
+            output(&sample(), "search --text \"plan FOR\""),
+            output(&sample(), "search \"plan FOR\"")
+        );
+        assert_eq!(
+            output(&sample(), "search --text"),
+            ["search for what? (search TEXT)"]
+        );
+        for gone in ["find x", "tags", "view roadmap"] {
+            assert!(
+                output(&sample(), gone)[0].starts_with("unknown command"),
+                "{gone}"
+            );
+        }
     }
 
     #[test]
@@ -796,22 +804,8 @@ mod tests {
         // Each note: its name and at most 3 lines; exactly 100 lines in
         // all, then one line saying more were not shown.
         let shown = shell.output_len();
-        let names = MAX_HITS.div_ceil(MAX_HITS_PER_NOTE);
-        assert_eq!(shown, MAX_HITS + names + 1);
-        assert!(shown > MAX_HITS, "{shown}");
-        let line = snippet(&long, 500);
-        assert!(
-            line.starts_with('a') && line.contains("needle") && line.chars().count() <= SNIPPET
-        );
-    }
-
-    #[test]
-    fn case_insensitive_matching() {
-        let needle = lowercase_chars("ÜBER");
-        assert_eq!(find_ci("Das ist über alles", &needle), Some(8));
-        assert_eq!(find_ci("nothing", &needle), None);
-        assert!(fuzzy("work/projects/Roadmap", &lowercase_chars("wpr")).is_some());
-        assert_eq!(fuzzy("abc", &lowercase_chars("cba")), None);
+        let names = search::MAX_LINES.div_ceil(search::MAX_LINES_PER_NOTE);
+        assert_eq!(shown, search::MAX_LINES + names + 1);
     }
 
     /// The shown name finds a text note without its `.txt`; a Markdown
@@ -833,15 +827,16 @@ mod tests {
                 &mut Settings::default(),
             )
         };
-        assert!(matches!(open("view work/todo"), Some(Open::View(0))));
-        assert!(matches!(open("view TODO"), Some(Open::View(0))));
-        assert!(matches!(open("view work/todo.txt"), Some(Open::View(0))));
-        assert!(matches!(open("view plan"), Some(Open::View(1))));
-        assert!(matches!(open("view plan.txt"), Some(Open::View(2))));
-        assert!(open("view work/todo.txt.txt").is_none());
+        assert!(matches!(open("edit work/todo"), Some(Open::Edit(0))));
+        assert!(matches!(open("edit TODO"), Some(Open::Edit(0))));
+        assert!(matches!(open("edit work/todo.txt"), Some(Open::Edit(0))));
+        assert!(matches!(open("edit plan"), Some(Open::Edit(1))));
+        assert!(matches!(open("edit plan.txt"), Some(Open::Edit(2))));
+        assert!(matches!(open("rm work/todo"), Some(Open::Remove(0))));
+        assert!(open("rm work/todo.txt.txt").is_none());
     }
 
-    /// `edit` finds a note as `view` does; a missing one is offered for
+    /// `edit` finds a note as `rm` does; a missing one is offered for
     /// creation when its name follows the rules and no note has it, typed
     /// without `.txt` (decision 0038).
     #[test]
@@ -910,7 +905,7 @@ mod tests {
 
     /// `mv` needs two names, a note for the first and a free, valid name
     /// for the second (the same note in another case is fine); `rm` finds
-    /// its note as `view` does.
+    /// its note by name.
     #[test]
     fn mv_and_rm_check_their_names() {
         let n = sample();
@@ -1013,30 +1008,31 @@ mod tests {
     }
 
     #[test]
-    fn view_resolves_names_and_links_lists_broken_ones() {
+    fn rm_resolves_names_and_links_lists_broken_ones() {
         let n = sample();
         let mut shell = Shell::new(&VaultName::new("diary".into()).unwrap());
-        let mut view = |line: &str| match run(
+        let mut rm = |line: &str| match run(
             &n,
             &crate::shell::parse::words(line).unwrap(),
             &mut shell,
             &mut Settings::default(),
         ) {
-            Some(Open::View(note)) => Some(note),
+            Some(Open::Remove(note)) => Some(note),
             _ => None,
         };
-        assert_eq!(view("view roadmap"), Some(0));
-        assert_eq!(view("view \"work/meeting 2026-11-07\""), Some(1));
-        assert_eq!(view("view ideas"), Some(2), "a full name wins");
-        assert_eq!(view("view nope"), None);
-        assert_eq!(view("copy roadmap"), None, "no copy command");
+        assert_eq!(rm("rm roadmap"), Some(0));
+        assert_eq!(rm("rm \"work/meeting 2026-11-07\""), Some(1));
+        assert_eq!(rm("rm ideas"), Some(2), "a full name wins");
+        assert_eq!(rm("rm nope"), None);
+        assert_eq!(rm("copy roadmap"), None, "no copy command");
         assert_eq!(
-            output(&sample(), "view nope"),
-            ["No note with that name (try find)."]
+            output(&sample(), "rm nope"),
+            ["No note with that name (try search)."]
         );
+        assert_eq!(output(&sample(), "rm"), ["Which note? (rm NAME)"]);
         let twice = notes(vec![note(1, "a", "x", ""), note(2, "b", "x", "")]);
         assert_eq!(
-            output(&twice, "view x"),
+            output(&twice, "rm x"),
             [
                 "More than one note has that title; which one?",
                 "  a/x · markdown",

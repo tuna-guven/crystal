@@ -11,7 +11,7 @@ One process, one crypto boundary: everything above the age layer handles plainte
                                                    v
 +-- Crystal process: mlocked, non-dumpable, Landlock + seccomp ------------+
 | +----------------------------------------------------------------------+ |
-| | Terminal guard + shell, pager, editor (own grid and backend)         | |
+| | Terminal guard + shell, search, editor, pager (own grid and backend) | |
 | | alt screen, raw mode, cleared on exit, panic and signals             | |
 | +----------------------------------------------------------------------+ |
 |             |                                    ^                       |

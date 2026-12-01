@@ -1,14 +1,14 @@
-//! The unlocked session's loop: the shell, and the full-screen pager and
-//! editor it hands the screen to (decision 0033,
-//! decision 0045).
+//! The unlocked session's loop: the shell, and the full-screen search and
+//! editor it hands the screen to (decisions 0033, 0045, 0087).
 //!
-//! Draw, wait, handle keys; a resize or resume redraws everything. `view`
-//! opens the pager until `q`; `edit` and `new` open the editor until
-//! Ctrl+Q. In the editor, Ctrl+S saves through the session; Ctrl+Q and
-//! Ctrl+E save first too, then close or show the text rendered (the
-//! cursor's line on the row it had) until Ctrl+E, `q` or Esc. Ends on `quit`, Ctrl+D, an exit signal or a closed terminal,
-//! and locks on `lock` or after `AUTO_LOCK` without a key or paste
-//! (decision 0048); Crystal's own clipboard is
+//! Draw, wait, handle keys; a resize or resume redraws everything.
+//! `search` alone opens the search screen until Esc, or Enter on a note
+//! opens it in the editor; `edit` opens the editor until Ctrl+Q. In the
+//! editor, Ctrl+S saves through the session; Ctrl+Q and Ctrl+E save first
+//! too, then close or show the text rendered (the cursor's line on the
+//! row it had) until Ctrl+E, `q` or Esc. Ends on `quit`, Ctrl+D, an exit
+//! signal or a closed terminal, and locks on `lock` or after `AUTO_LOCK`
+//! without a key or paste (decision 0048); Crystal's own clipboard is
 //! wiped on the way out.
 
 use std::error::Error;
@@ -28,8 +28,10 @@ use crate::md::render::{Kind, kind_of, shown};
 use crate::model::{NoteText, lines};
 use crate::notes::{Form, Notes};
 use crate::pager::{History, Pager, PagerAction, Spot};
+use crate::search::screen::{Action as SearchAction, Screen as SearchScreen};
 use crate::session::{Change, SaveError, Session};
 use crate::settings::Settings;
+use crate::shell::complete::Names;
 use crate::shell::keys::{Key, MouseEvent};
 use crate::shell::{self, ERROR_STYLE, Shell};
 use crate::term::{Event, Idle, Signals, THEME_REPORTS_ON, TerminalGuard, WAKE_CHECK};
@@ -54,7 +56,9 @@ pub const AUTO_LOCK: Duration = Duration::from_secs(5 * 60);
 /// What has the screen.
 enum Mode {
     Shell,
-    View(Box<Pager>),
+    /// `search` alone (decision 0087). Dropped on lock, which wipes the
+    /// query.
+    Search(Box<SearchScreen>),
     Edit(Box<Editing>),
 }
 
@@ -240,20 +244,19 @@ fn run_loop(
     // A SIGTSTP sent during the passphrase prompt was not acted on there.
     signals.forget_suspend();
     loop {
-        // Mouse reports only while the editor (decision 0073) or the
-        // viewer, the preview too (decision 0076), shows; never in the
-        // shell.
+        // Mouse reports only while the editor (decision 0073) or its
+        // preview (decision 0076) shows; never in the shell or the search.
         let mouse = match &mode {
             // Live mode shows heading markers under the mouse (step LF2).
             Mode::Edit(e) if e.preview.is_none() && !e.view.is_live() => Mouse::Buttons,
-            Mode::Edit(_) | Mode::View(_) => Mouse::Motion,
-            Mode::Shell => Mouse::Off,
+            Mode::Edit(_) => Mouse::Motion,
+            Mode::Shell | Mode::Search(_) => Mouse::Off,
         };
         screen.frame(terminal.output(), mouse, |grid| {
             let notes = session.notes();
             match &mut mode {
                 Mode::Shell => shell.draw(grid),
-                Mode::View(pager) => pager.draw(grid, notes, None, settings),
+                Mode::Search(search) => search.draw(grid, notes),
                 Mode::Edit(e) => match &mut e.preview {
                     Some(pager) => pager.draw(grid, notes, Some(e.editor.text()), settings),
                     None => {
@@ -334,8 +337,8 @@ fn run_loop(
                                         shell,
                                         &mut settings,
                                     ) {
-                                        Some(Open::View(note)) => {
-                                            mode = Mode::View(Box::new(Pager::open(note)));
+                                        Some(Open::Search) => {
+                                            mode = Mode::Search(Box::default());
                                         }
                                         Some(Open::Edit(note)) => {
                                             let target = Target::Note(note);
@@ -383,27 +386,12 @@ fn run_loop(
                                 }
                             }
                         }
-                        Mode::View(pager) => match pager.key(key, session.notes()) {
-                            PagerAction::Stay => {}
-                            PagerAction::Close => mode = Mode::Shell,
-                            // Live, as every editor (a text note: plain),
-                            // the history kept.
-                            PagerAction::Edit(note) => {
-                                let (top, history) = (pager.top_line(), pager.history().clone());
+                        Mode::Search(search) => match search.key(key, session.notes()) {
+                            SearchAction::Stay => {}
+                            SearchAction::Close => mode = Mode::Shell,
+                            // Live, as from `edit`.
+                            SearchAction::Edit(note) => {
                                 mode = edit(session.notes(), Target::Note(note), shell);
-                                if let Mode::Edit(e) = &mut mode {
-                                    keep_screen(e, top);
-                                    e.history = history;
-                                }
-                            }
-                            PagerAction::Copy(note) => {
-                                clipboard.set(session.notes().note(note).body.as_str());
-                                pager.tell(COPIED);
-                            }
-                            PagerAction::CopyLine(note, line) => {
-                                let text = session.notes().note(note).body.as_str();
-                                clipboard.set(lines::numbered(text, line));
-                                pager.tell(COPIED);
                             }
                         },
                         Mode::Edit(e) => {
@@ -896,11 +884,21 @@ fn full_name(folder: &str, title: &str) -> Zeroizing<String> {
 }
 
 /// Every note's shown name (a text note's without its `.txt`, decision
-/// 0038), for the shell's completion.
-pub fn names(notes: &Notes) -> Vec<Zeroizing<String>> {
-    (0..notes.len())
-        .map(|i| Zeroizing::new(shown(notes.name(i)).0.to_owned()))
-        .collect()
+/// 0038) and every tag with its `#`, for the shell's completion.
+pub fn names(notes: &Notes) -> Names {
+    let all = notes.tags();
+    let tags = all.iter().map(|tag| {
+        let mut shown = Zeroizing::new(String::with_capacity(tag.shown.len() + 1));
+        shown.push('#');
+        shown.push_str(&tag.shown);
+        shown
+    });
+    Names {
+        notes: (0..notes.len())
+            .map(|i| Zeroizing::new(shown(notes.name(i)).0.to_owned()))
+            .collect(),
+        tags: tags.collect(),
+    }
 }
 
 #[cfg(test)]
@@ -935,16 +933,21 @@ mod tests {
         }
     }
 
-    /// Completion offers the shown names (decision 0038).
+    /// Completion offers the shown names (decision 0038) and the tags
+    /// with their `#` (decision 0087).
     #[test]
     fn completion_names_are_shown_names() {
         use crate::notes::tests::{note, notes};
         let n = notes(vec![
             note(1, "work", "todo.txt", ""),
-            note(2, "", "plan", ""),
+            note(2, "", "plan", "#b/c #A"),
         ]);
-        let names: Vec<String> = names(&n).iter().map(|s| s.to_string()).collect();
-        assert_eq!(names, ["work/todo", "plan"]);
+        let all = names(&n);
+        let shown = |list: &[Zeroizing<String>]| -> Vec<String> {
+            list.iter().map(|s| s.to_string()).collect()
+        };
+        assert_eq!(shown(&all.notes), ["work/todo", "plan"]);
+        assert_eq!(shown(&all.tags), ["#A", "#b", "#b/c"]);
     }
 
     fn create() -> Question {

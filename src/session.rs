@@ -861,12 +861,13 @@ mod tests {
     /// vault with a note holding the canary (in its title, its text, a
     /// heading, a tag and a link), saved; the shell's completion names,
     /// `search CANARY` typed into the shell (line, history, output); the
-    /// pager's rendering; the editor, typed into (its link suggestions
+    /// pager's rendering; the search screen (text, tag and links searches
+    /// for it); the editor, typed into (its link suggestions
     /// open on the canary's note, its headings and its blocks, drawn and
     /// taken, a new block id saved into that note), and Crystal's clipboard
     /// filled from it. Then what `lock` does (decision 0048), step by step
-    /// as `app::run` and `crystal::run` (src/lib.rs) do it: the editor, pager and grid
-    /// dropped, the clipboard wiped, the shell dropped, the session ended
+    /// as `app::run` and `crystal::run` (src/lib.rs) do it: the editor, pager, search
+    /// screen and grid dropped, the clipboard wiped, the shell dropped, the session ended
     /// with only its directory handles kept. Afterwards no writable byte
     /// of the process holds the canary, nor the vault key's text form.
     /// Run by `no_note_text_in_memory_after_lock` in a fresh, dumpable
@@ -937,6 +938,26 @@ mod tests {
                 None,
                 crate::settings::Settings::default(),
             );
+
+            // The search screen as app::run drives it (decision 0087): the
+            // canary typed as a text search, then as a tag (Enter takes
+            // it as the query, listing its note), then as the note's name
+            // for its links; each drawn.
+            let mut search = crate::search::screen::Screen::new();
+            let notes = session.notes();
+            for c in canary.chars() {
+                search.key(Key::Char(c), notes);
+            }
+            search.draw(&mut grid, notes);
+            search.key(Key::Tab, notes);
+            search.key(Key::Enter, notes);
+            search.draw(&mut grid, notes);
+            search.key(Key::Tab, notes);
+            search.key(Key::Ctrl('u'), notes);
+            for c in canary.chars() {
+                search.key(Key::Char(c), notes);
+            }
+            search.draw(&mut grid, notes);
 
             // The editor as app::run drives it, with link suggestions:
             // `[[` and the canary open the list on the canary's note; it is
@@ -1022,7 +1043,7 @@ mod tests {
             );
 
             // What lock does.
-            drop((editor, view, pager, grid));
+            drop((editor, view, pager, search, grid));
             clipboard.wipe();
             drop(clipboard);
             drop(shell);

@@ -253,7 +253,7 @@ alternate screen, with the prompt `crystal:NAME>` following the output
 note content, so no note text reaches stdout, pipes, logs or the
 terminal's scrollback. The output (at most 10 000 entries) and the
 history (at most 200) live in zeroizing memory, wiped on quit and lock.
-Commands: `ls [FOLDER]`, `ls #TAG`, `tags`, `view`, `search`, `find`,
+Commands: `ls [FOLDER]`, `search` ([0087](#0087)),
 `links` (broken links), `edit` (creating a missing note after asking),
 `mv` (rewriting links to the note), `rm` (asks first; final), `set`
 (settings, in memory, [0078](#0078)), `help`, `clear`, `lock`, `quit`.
@@ -1074,8 +1074,8 @@ byte ranges, never copies of their text, except the headings of the note
 being edited: they are scanned from the editor's text into zeroizing
 strings, as the note index keeps every saved note's, once per link (an
 8 MiB note took 185 ms) and dropped when the list closes. Headings and
-paragraphs of other notes are drawn through the grid, as `view` would
-show them.
+paragraphs of other notes are drawn through the grid, as the viewer
+would show them.
 Accepted at the user's request, for no security benefit. Rejected:
 vault-wide `[[##` and `[[^^`; rewriting headings with link characters;
 keeping the new id unsaved until Ctrl+S (it needs a save of two notes
@@ -1238,7 +1238,7 @@ Enter shows it; leaving the note, Ctrl+E and lock hide it again, and
 off a look over the shoulder, a shared screen or a screenshot. It is
 not encryption: the body sits in memory and in the vault like any note
 text, the editor shows it while the cursor is on its lines, and the
-index reads it as any text, so its tags (`tags`), a broken link's
+index reads it as any text, so its tags (`search --tags`), a broken link's
 target (`links`), its headings and block ids (the `[[` popup) and its
 links (backlinks, `mv`) can show. A footnote in its body takes no
 number, so the numbers shown do not tell what it holds. In Obsidian and
@@ -1261,8 +1261,9 @@ and it is never an OSC 8 target. A note's `aliases` property lists other
 names for it: the `[[` suggestions offer them and write `[[Title|alias]]`,
 as Obsidian does, and an alias is no link target of its own; Obsidian's
 unlinked mentions are not shown. A nested tag, `#a/b`, counts for `#a`
-too (at most eight levels up): `tags` lists it under its parent, a
-parent's count its notes and its children's, and `ls #a` finds it. As
+too (at most eight levels up): `search --tags` lists it under its
+parent, a parent's count its notes and its children's, and
+`search --tags a` finds it. As
 [0080](#0080) asks, each takes time linear in the note.
 
 ## 0083 Crystal generates every new passphrase {#0083}
@@ -1308,3 +1309,17 @@ in as `\|` (refused in a `[[link`: Crystal does not read Obsidian's
 paste with a line break, or an edit over a selection crossing cells, is
 refused with a notice; deleting whole body rows or the whole table is
 allowed. The plain editor shows the Markdown and is unchanged.
+
+## 0087 One `search` command and a search screen {#0087}
+
+*2026-12-01.* `search` replaces `find`, `tags`, `ls #TAG` and `view`:
+`search TEXT` (`--text`), `--tags [TAG]` and `--linked NAME` (links
+both ways, wiki and Markdown, as Obsidian's local graph at depth 1),
+one kind per search; a note is read with `edit` and Ctrl+E. `search`
+alone opens a full-screen search with live results: its query is the
+shell's fixed-size zeroizing line, its rows note numbers and byte
+ranges, and names and lines are sanitized as they are drawn; a lock
+drops it. Matching is linear (Knuth-Morris-Pratt over the lowercase
+characters), so no query stalls the loop or auto-lock. Regular
+expressions were declined (a new engine or crate for
+no security gain).
