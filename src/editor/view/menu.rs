@@ -25,7 +25,7 @@ use pulldown_cmark::HeadingLevel;
 
 use super::View;
 use crate::editor::Editor;
-use crate::editor::menu::{Entry, Hit, Kind, MAIN, Menu, Sample};
+use crate::editor::menu::{Entry, GRID, Hit, Kind, MAIN, Menu, Sample};
 use crate::md::callout;
 use crate::md::render::{CODE_BG, heading_mark};
 use crate::ui::grid::{Color, Grid, Mods, Style, display_width};
@@ -39,15 +39,44 @@ const ARROW: &str = "▸";
 /// The description's least width, and its most rows.
 const DESCRIPTION_WIDTH: u16 = 30;
 const DESCRIPTION_ROWS: usize = 3;
+/// The table grid's cells (steps TF7 to TF10): empty, and picked (up to
+/// the size under the mouse or set by keys).
+const SQUARE: &str = "□";
+const PICKED: &str = "■";
+/// The grid's box: a space, then each cell and the space after it; its
+/// rows, then the size's row.
+const GRID_WIDTH: u16 = 1 + 2 * GRID as u16;
+const GRID_ROWS: u16 = GRID as u16 + 1;
 
 /// Where the last frame drew the menu: the cell it opened at, the main
-/// box, and the submenu's box with the index of the entry on its first
-/// row and of the main entry it belongs to.
+/// box, the submenu's box with the index of the entry on its first row
+/// and of the main entry it belongs to, and the table grid's box with
+/// the main entry it belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shown {
     at: (u16, u16),
     main: Rect,
     sub: Option<(Rect, usize, usize)>,
+    grid: Option<(Rect, usize)>,
+}
+
+/// Where a box `width` by `rows` goes beside `main`: right of it, else
+/// left, else at the screen's right edge; its first row level with main
+/// entry `entry`, moved up to end by `bottom`.
+fn beside(screen: Rect, main: Rect, width: u16, rows: u16, entry: usize, bottom: u16) -> Rect {
+    let fits_right = main
+        .right()
+        .checked_add(width)
+        .is_some_and(|end| end <= screen.right());
+    let x = if fits_right {
+        main.right()
+    } else if main.x >= width {
+        main.x - width
+    } else {
+        screen.right() - width
+    };
+    let level = main.y + u16::try_from(entry).unwrap_or(0);
+    Rect::new(x, level.min(bottom - rows), width, rows)
 }
 
 impl View {
@@ -78,19 +107,7 @@ impl View {
             if width > screen.width || rows == 0 {
                 return None;
             }
-            let fits_right = main
-                .right()
-                .checked_add(width)
-                .is_some_and(|end| end <= screen.right());
-            let x = if fits_right {
-                main.right()
-            } else if main.x >= width {
-                main.x - width
-            } else {
-                screen.right() - width
-            };
-            let level = main.y + u16::try_from(menu.main).unwrap_or(0);
-            let y = level.min(bottom - rows);
+            let Rect { x, y, .. } = beside(screen, main, width, rows, menu.main, bottom);
             // The highlight stays in view when not every row fits.
             let first = menu
                 .sub
@@ -106,23 +123,30 @@ impl View {
             }
             Some((Rect::new(x, y, width, rows), first, menu.main))
         });
+        // Table's grid, when it is shown and fits.
+        let table =
+            (menu.grid_shown() && GRID_WIDTH <= screen.width && GRID_ROWS <= height).then(|| {
+                let rect = beside(screen, main, GRID_WIDTH, GRID_ROWS, menu.main, bottom);
+                draw_grid(grid, rect, menu.grid);
+                (rect, menu.main)
+            });
         self.menu = Some(Shown {
             at: menu.at,
             main,
             sub,
+            grid: table,
         });
-        // The description, under (or else above) both boxes.
-        let (left, right, high, low) = sub.map_or(
-            (main.x, main.right(), main.y, main.bottom()),
-            |(s, _, _)| {
-                (
-                    main.x.min(s.x),
-                    main.right().max(s.right()),
-                    main.y.min(s.y),
-                    main.bottom().max(s.bottom()),
-                )
-            },
-        );
+        // The description, under (or else above) all the boxes.
+        let boxes = [Some(main), sub.map(|s| s.0), table.map(|t| t.0)];
+        let boxes = boxes.iter().flatten();
+        let left = boxes.clone().map(|b| b.x).min().unwrap_or(main.x);
+        let right = boxes
+            .clone()
+            .map(|b| b.right())
+            .max()
+            .unwrap_or(main.right());
+        let high = boxes.clone().map(|b| b.y).min().unwrap_or(main.y);
+        let low = boxes.map(|b| b.bottom()).max().unwrap_or(main.bottom());
         let width = (right - left).max(DESCRIPTION_WIDTH).min(screen.width);
         let lines = wrap(menu.described().description, usize::from(width - 2));
         let rows = u16::try_from(lines.len()).unwrap_or(u16::MAX);
@@ -154,10 +178,46 @@ impl View {
         if inside(shown.main) {
             return Some(Hit::Main(usize::from(row - shown.main.y)));
         }
+        // The table grid's cells: each with the space after it; the
+        // size's row below them is no cell.
+        if let Some((table, owner)) = shown.grid
+            && menu.grid_shown()
+            && menu.main == owner
+            && inside(table)
+        {
+            let r = usize::from(row - table.y);
+            let c = usize::from((column - table.x).saturating_sub(1) / 2).min(GRID - 1);
+            return (r < GRID).then_some(Hit::Grid(c, r));
+        }
         let (sub, first, owner) = shown.sub?;
         let same = menu.open && menu.main == owner;
         (same && inside(sub)).then(|| Hit::Sub(first + usize::from(row - sub.y)))
     }
+}
+
+/// The table grid in `rect` (`GRID_WIDTH` by `GRID_ROWS`): its cells,
+/// picked up to `size` (columns, rows), and under them the size, or
+/// what to do when none is picked yet.
+fn draw_grid(grid: &mut Grid, rect: Rect, size: Option<(usize, usize)>) {
+    let (columns, rows) = size.unwrap_or((0, 0));
+    grid.fill(rect, BOX);
+    for (r, y) in (rect.y..rect.y + GRID_ROWS - 1).enumerate() {
+        for c in 0..GRID {
+            let picked = c < columns && r < rows;
+            let (square, style) = if picked {
+                (PICKED, BOX.mods(Mods::BOLD))
+            } else {
+                (SQUARE, BOX)
+            };
+            let x = rect.x + 1 + 2 * u16::try_from(c).unwrap_or(0);
+            grid.put_str(x, y, square, style, 1);
+        }
+    }
+    let label = match size {
+        Some((columns, rows)) => format!("{columns} × {rows}"),
+        None => "Pick a size".to_owned(),
+    };
+    grid.put_str(rect.x + 1, rect.bottom() - 1, &label, BOX, GRID_WIDTH - 1);
 }
 
 /// An entry's icon (if any) and style, before the highlight.
@@ -421,15 +481,67 @@ mod tests {
             let mut ed = Editor::new("a").unwrap();
             ed.set_live(true);
             ed.open_menu(0, cell);
-            ed.menu_mouse(MouseEvent::Move, Some(Hit::Main(3)));
-            let mut view = View::live();
-            let mut grid = Grid::new(width, height);
-            // The text's area as `draw` would set it, to the last row.
-            view.area = Some(Rect::new(0, 1, width, height - 1));
-            view.draw_menu(&mut grid, &ed);
-            let shown = view.menu.expect("drawn");
-            assert!(shown.main.right() <= width && shown.main.bottom() <= height);
+            // Callout's submenu, then Table's grid.
+            for main in [3, 2] {
+                ed.menu_mouse(MouseEvent::Move, Some(Hit::Main(main)));
+                let mut view = View::live();
+                let mut grid = Grid::new(width, height);
+                // The text's area as `draw` would set it, to the last row.
+                view.area = Some(Rect::new(0, 1, width, height - 1));
+                view.draw_menu(&mut grid, &ed);
+                let shown = view.menu.expect("drawn");
+                assert!(shown.main.right() <= width && shown.main.bottom() <= height);
+                if main == 2 {
+                    let (table, _) = shown.grid.expect("the grid");
+                    assert!(table.right() <= width && table.bottom() <= height);
+                }
+            }
         }
+    }
+
+    /// Table's grid (steps TF7 to TF10): beside the main box, level with
+    /// Table; `■` up to the size under the mouse, the size below; its
+    /// cells hit as (column, row), each with the space after it; the
+    /// size's row hits nothing; a key moving off Table makes its old
+    /// cells no hit.
+    #[test]
+    fn the_table_grid_picks_a_size() {
+        let (mut ed, mut view, _) = menu_drawn("a", (0, 1), 60, 24);
+        ed.menu_mouse(MouseEvent::Move, Some(Hit::Main(2)));
+        let mut grid = drawn(&mut ed, &mut view, 60, 24);
+        view.draw_menu(&mut grid, &ed);
+        // Level with Table, the third row of the main box (row 1 + 2).
+        assert_eq!(text_at(&grid, 14, 3, 13), " □ □ □ □ □ □ ");
+        assert_eq!(text_at(&grid, 14, 9, 13).trim_end(), " Pick a size");
+        assert_eq!(
+            view.menu_at(ed.menu(), 14 + 1 + 2 * 2, 4),
+            Some(Hit::Grid(2, 1))
+        );
+        assert_eq!(view.menu_at(ed.menu(), 14, 3), Some(Hit::Grid(0, 0)));
+        assert_eq!(view.menu_at(ed.menu(), 26, 8), Some(Hit::Grid(5, 5)));
+        assert_eq!(view.menu_at(ed.menu(), 15, 9), None, "the size's row");
+        ed.menu_mouse(MouseEvent::Move, Some(Hit::Grid(2, 1)));
+        let mut grid = drawn(&mut ed, &mut view, 60, 24);
+        view.draw_menu(&mut grid, &ed);
+        for y in [3, 4] {
+            assert_eq!(text_at(&grid, 14, y, 13), " ■ ■ ■ □ □ □ ");
+        }
+        assert_eq!(text_at(&grid, 14, 5, 13), " □ □ □ □ □ □ ");
+        assert_eq!(text_at(&grid, 14, 9, 13).trim_end(), " 3 × 2");
+        assert!(grid.cell(15, 3).unwrap().style().mods.contains(Mods::BOLD));
+        // The description under the boxes: the grid's bottom is row 10.
+        assert_eq!(
+            text_at(&grid, 0, 10, 30).trim_end(),
+            " Pick its size: columns by"
+        );
+        // Keys now size the grid (↓: 3 × 3); ← at one column leaves it:
+        // its cells are no hit before the next frame.
+        ed.menu_key(&Key::Down);
+        assert_eq!(ed.menu().and_then(|m| m.grid), Some((3, 3)));
+        for _ in 0..3 {
+            ed.menu_key(&Key::Left);
+        }
+        assert_eq!(view.menu_at(ed.menu(), 16, 4), None);
     }
 
     #[test]

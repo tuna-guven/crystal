@@ -8,8 +8,6 @@
 //! A line with only spaces counts as a line with text: it is kept
 //! whole. Pure, on offsets and fixed text.
 
-use super::Block;
-
 /// Where to insert, what goes around the block, and where the cursor
 /// lands: insert `before`, the block's text and `after` at `at`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,15 +21,17 @@ pub struct Placed {
 }
 
 impl Placed {
-    /// How many bytes go in.
-    pub fn len(&self, block: Block) -> usize {
-        self.before.len() + block.text.len() + self.after.len()
+    /// How many bytes go in with a block `block_len` bytes long.
+    pub fn len(&self, block_len: usize) -> usize {
+        self.before.len() + block_len + self.after.len()
     }
 }
 
-/// Where `block` goes in `text` for a cursor at `cursor` (clamped to the
-/// text; any byte works, as only line breaks are looked for).
-pub fn place(text: &str, cursor: usize, block: Block) -> Placed {
+/// Where a block goes in `text` for a cursor at `cursor` (clamped to the
+/// text; any byte works, as only line breaks are looked for): fixed text
+/// or a table made from its size (`menu::table`), the cursor `in_block`
+/// bytes into it.
+pub fn place(text: &str, cursor: usize, in_block: usize) -> Placed {
     let bytes = text.as_bytes();
     let cursor = cursor.min(bytes.len());
     let start = bytes[..cursor]
@@ -61,13 +61,13 @@ pub fn place(text: &str, cursor: usize, block: Block) -> Placed {
         at,
         before,
         after,
-        cursor: at + before.len() + block.cursor,
+        cursor: at + before.len() + in_block,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Entry, Kind, MAIN};
+    use super::super::{Block, Entry, GRID, Kind, MAIN, table};
     use super::*;
     use proptest::prelude::*;
 
@@ -78,7 +78,7 @@ mod tests {
 
     /// The text after inserting `block` as `place` says.
     fn inserted(text: &str, cursor: usize, block: Block) -> (String, usize) {
-        let p = place(text, cursor, block);
+        let p = place(text, cursor, block.cursor);
         let out = format!(
             "{}{}{}{}{}",
             &text[..p.at],
@@ -87,12 +87,21 @@ mod tests {
             p.after,
             &text[p.at..]
         );
-        assert_eq!(out.len(), text.len() + p.len(block));
+        assert_eq!(out.len(), text.len() + p.len(block.text.len()));
         (out, p.cursor)
     }
 
+    /// Every fixed block, and tables made in each size of the grid's
+    /// corners and middle (leaked: tests only, a few bytes each).
     fn blocks() -> Vec<Block> {
         let mut all = Vec::new();
+        for (columns, rows) in [(1, 1), (3, 2), (GRID, 1), (1, GRID), (GRID, GRID)] {
+            let (text, cursor) = table(columns, rows);
+            all.push(Block {
+                text: text.leak(),
+                cursor,
+            });
+        }
         let mut add = |entries: &[Entry]| {
             for entry in entries {
                 if let Kind::Block(block) = entry.kind {
@@ -188,7 +197,7 @@ mod tests {
             let all = blocks();
             let block = all[which.index(all.len())];
             let cursor = cursor.index(text.len() + 1);
-            let p = place(&text, cursor, block);
+            let p = place(&text, cursor, block.cursor);
             prop_assert!(text.is_char_boundary(p.at));
             let (out, at) = inserted(&text, cursor, block);
             prop_assert!(out.starts_with(&text[..p.at]));

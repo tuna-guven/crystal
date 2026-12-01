@@ -14,6 +14,7 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::Editor;
+use super::buffer::EditError;
 use super::cells::{Cells, Step, Tab};
 use super::repad::repad;
 use super::view::LIVE_MAX;
@@ -182,13 +183,9 @@ impl Editor {
                 self.move_to(at, false);
             }
             Some(Tab::Add { at, text, cursor }) => {
-                let back = self.cursor;
-                self.move_to(at, false);
-                if !self.replace_selection(&text) {
-                    self.move_to(back, false);
+                if !self.add_cells(at, &text, cursor) {
                     return;
                 }
-                self.collapse(cursor);
             }
             // From a pipe or the padding with no cell that way: to the
             // nearest cell, as every move ends (step TD2's property test).
@@ -200,6 +197,51 @@ impl Editor {
         }
         self.pad_table(self.cursor);
         self.buffer.commit();
+    }
+
+    /// Enter in a table in live mode (step TF3, decision 0086): a move to
+    /// the cell below (`Cells::enter`), never a line break in a row; in
+    /// the last row a new row first, then the cursor into it, the table
+    /// padded, all one undo step, as Tab's new row. The selection is
+    /// dropped. Outside a cell nothing happens.
+    pub(super) fn enter_cell(&mut self, cells: &Cells) {
+        self.buffer.commit();
+        match cells.enter(self.text(), self.cursor) {
+            Some(Tab::To(at)) => {
+                let at = self.snap(at);
+                self.move_to(at, false);
+                return;
+            }
+            Some(Tab::Add { at, text, cursor }) => {
+                if !self.add_cells(at, &text, cursor) {
+                    return;
+                }
+            }
+            None => return,
+        }
+        self.pad_table(self.cursor);
+        self.buffer.commit();
+    }
+
+    /// Inserts Tab's or Enter's new cells or row, `text` (pipes, spaces,
+    /// a line break and a copy of the line's lead) at `at`, and puts the
+    /// cursor at `cursor` in the edited text; false, nothing changed, if
+    /// the note is full. Straight into the buffer: these are the edits
+    /// that change a table's shape on purpose, which `guard` refuses for
+    /// typed keys.
+    fn add_cells(&mut self, at: usize, text: &str, cursor: usize) -> bool {
+        match self.buffer.replace(at..at, text) {
+            Ok(()) => {
+                self.dirty = true;
+                self.collapse(cursor);
+                true
+            }
+            Err(EditError::Full) => {
+                self.notice = Some(super::FULL);
+                false
+            }
+            Err(EditError::NotABoundary) => false,
+        }
     }
 
     /// Pads the live table whose lines hold `at` (`repad`, steps TP1 to

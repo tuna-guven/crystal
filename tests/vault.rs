@@ -1620,6 +1620,45 @@ fn the_block_menu_inserts_blocks() {
     assert!(at("carefulj") < at("Title"), "{viewed:?}");
 }
 
+/// Live tables (steps TF1 to TF11): the menu's grid inserts a 3 × 2
+/// table by hover and click; a click on the last padding column of a
+/// cell (it went one cell right) types in that cell; Enter moves down a
+/// row, and in the last row adds one; a typed `|` is saved as `\|`.
+/// `search` shows each saved line as written.
+#[test]
+fn live_tables_pick_click_and_guard() {
+    let (home, _) = home_with_vault("live_tables");
+    let mut steps = pass_step(&code(&home));
+    steps.push((SHELL_READY, b"edit today\r".to_vec()));
+    steps.push(("confirm", b"\r".to_vec()));
+    // `intro` on row 2 from column 3; the menu's main box at column 5,
+    // Table its third row (row 4); the grid right of the box (from
+    // column 19), level with Table: cell (3, 2) at column 24, row 5.
+    steps.push(("Ctrl+S save", b"intro\x1b[<2;5;2M".to_vec()));
+    steps.push(("Heading", b"\x1b[<35;6;4M".to_vec()));
+    steps.push(("Pick", b"\x1b[<35;24;5M".to_vec()));
+    steps.push(("×", b"\x1b[<0;24;5M\x1b[<0;24;5mAlpha".to_vec()));
+    // The table from row 4: its top border, the header (row 5), the
+    // `|---|` line's border, the first body row (row 7). The first
+    // column is `│ Alpha │` from column 3: its last padding column is 10.
+    steps.push((
+        "Alpha",
+        b"\x1b[<0;10;7M\x1b[<0;10;7mZed1\rYak1\r|q1\x13".to_vec(),
+    ));
+    steps.push(("Saved.", b"\x11".to_vec()));
+    // `search` shows 3 lines a note: the three typed ones hold a `1`.
+    steps.push((SHELL_READY, b"search 1\r".to_vec()));
+    steps.push(("markdown", b"quit\r".to_vec()));
+    let cmd = format!("stty rows 24 cols 80; exec '{BIN}' unlock diary");
+    let (ok, output) = dialog(&cmd, &home, &steps);
+    assert!(ok, "{output}");
+    let found = visible(&output[output.find("search 1").unwrap()..]);
+    // Each in the first column: the row starts with it.
+    for line in ["| Zed1", "| Yak1", "| \\|q1"] {
+        assert!(found.contains(line), "{line}: {found:?}");
+    }
+}
+
 /// Creates the Markdown note `name` holding `body`, one session.
 fn create_note(home: &Path, name: &str, body: &str) {
     let mut steps = pass_step(&code(home));

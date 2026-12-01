@@ -556,13 +556,28 @@ impl Look {
             .sum();
         let mut left = prefix;
         for (c, cell) in cells.iter().enumerate() {
-            // `│ ` or ` │ ` before it: 2 columns of the first, 1 of the
-            // others belong to the cell before.
+            // Each cell takes the `│ ` before it, its width and the space
+            // after it, the first of the next ` │`: its padding up to the
+            // next `│` is its own (step TF1; that space was the next
+            // cell's, so a click there landed one cell to the right).
             let width = usize::from(boxed.widths[c]);
-            let span = width + if c == 0 { 2 } else { 3 };
+            let span = width + 3;
             if x < left + span || c + 1 == cells.len() {
-                let (before, _) = pads(boxed, c, live::drawn_width(text, &self.runs, cell));
-                let start = left + span - width + usize::from(before);
+                // A wrapped row past this cell's last line holds the
+                // line's end, the last cell's: the end of its last line
+                // above instead.
+                let last_above = (row > 0 && cell.start == boxed.end)
+                    .then(|| {
+                        boxed.rows[..row]
+                            .iter()
+                            .rev()
+                            .filter_map(|cells| cells.get(c))
+                            .find(|line| line.start != boxed.end)
+                    })
+                    .flatten();
+                let cell = last_above.map_or_else(|| cell.clone(), |line| line.end..line.end);
+                let (before, _) = pads(boxed, c, live::drawn_width(text, &self.runs, &cell));
+                let start = left + 2 + usize::from(before);
                 let mut column = 0;
                 for (i, grapheme) in text[cell.clone()].grapheme_indices(true) {
                     let at = cell.start + i;
@@ -576,5 +591,110 @@ impl Look {
             left += span;
         }
         boxed.start
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{drawn, rows};
+    use super::super::{Click, View};
+    use crate::editor::Editor;
+    use crate::shell::keys::{Key, MouseEvent};
+    use crate::ui::clipboard::Clipboard;
+    use std::time::{Duration, Instant};
+
+    /// The line (counted from the text's start) and the cell (0 for the
+    /// first) the cursor at `at` is in: the pipes before it on its line,
+    /// less the leading one.
+    fn cell_of(text: &str, at: usize) -> (usize, usize) {
+        let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let line = text[..start].matches('\n').count();
+        (line, text[start..at].matches('|').count().saturating_sub(1))
+    }
+
+    /// Every screen column inside every cell of a boxed table (step TF1):
+    /// a click there puts the cursor in that cell, on that line, whatever
+    /// the columns' widths (another row's longer text, text typed before
+    /// the click, markup shown as written) and when cells wrap. The last
+    /// padding column of each cell went to the next one.
+    #[test]
+    fn clicks_land_in_the_cell_drawn_there() {
+        let tables = [
+            "| a | b | c |\n| --- | --- | --- |\n| x | y | z |\n| p | q | r |",
+            "| head | b |\n| --- | --- |\n| x | a long cell |\n| p | q |",
+            "|  |  |  |\n| --- | --- | --- |\n|  |  |  |",
+            "| right | mid |\n| ---: | :---: |\n| 1 | 2 |",
+        ];
+        for table in tables {
+            // The cursor first after each cell's first character.
+            let starts: Vec<usize> = table
+                .match_indices("| ")
+                .map(|(i, _)| i + 2)
+                .filter(|&i| !table[i..].starts_with([' ', '-', ':', '\n']))
+                .collect();
+            for &start in starts.iter().take(3) {
+                for (typed, width) in [("", 60), ("hello world", 60), ("**bold**", 60), ("", 18)] {
+                    // The editor and frame the click lands on.
+                    let make = || {
+                        let mut ed = Editor::new(table).unwrap();
+                        ed.set_live(true);
+                        let mut clip = Clipboard::default();
+                        let mut view = View::live();
+                        let now = Instant::now();
+                        drawn(&mut ed, &mut view, width, 14);
+                        ed.mouse(MouseEvent::Press, Some(start), now);
+                        ed.mouse(MouseEvent::Release, Some(start), now);
+                        for c in typed.chars() {
+                            ed.key(Key::Char(c), &mut clip);
+                        }
+                        let grid = drawn(&mut ed, &mut view, width, 14);
+                        (ed, view, rows(&grid))
+                    };
+                    let (ed, _, shown) = make();
+                    let wraps = width < 60;
+                    // The table's rows with cells, in order: its lines but
+                    // the `|---|` one, when nothing wraps.
+                    let mut line = 0;
+                    for (y, row) in shown.iter().enumerate() {
+                        let bars: Vec<usize> = row
+                            .chars()
+                            .enumerate()
+                            .filter(|&(_, c)| c == '│')
+                            .map(|(i, _)| i)
+                            .collect();
+                        if bars.len() < 2 {
+                            continue;
+                        }
+                        for (cell, pair) in bars.windows(2).enumerate() {
+                            for x in pair[0] + 1..pair[1] {
+                                let (mut ed, mut view, _) = make();
+                                let (x, y) = (x as u16, y as u16);
+                                if view.mouse(&ed, MouseEvent::Press, x, y) != Click::Editor {
+                                    continue;
+                                }
+                                let at = view.position_at(ed.text(), x, y, false);
+                                ed.mouse(
+                                    MouseEvent::Press,
+                                    at,
+                                    Instant::now() + Duration::from_secs(2),
+                                );
+                                let (got_line, got_cell) = cell_of(ed.text(), ed.cursor());
+                                assert_eq!(
+                                    got_cell, cell,
+                                    "{table:?} {typed:?} at ({x}, {y}) in {row:?}"
+                                );
+                                if !wraps {
+                                    assert_eq!(got_line, line, "{table:?} {typed:?} at ({x}, {y})");
+                                }
+                            }
+                        }
+                        // The next row with cells is the next line, past
+                        // the `|---|` one after the header.
+                        line += if line == 0 { 2 } else { 1 };
+                    }
+                    drop(ed);
+                }
+            }
+        }
     }
 }

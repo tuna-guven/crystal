@@ -30,11 +30,97 @@ note rendered, the cursor's line where it was, Ctrl+Q saves and closes), creatin
 type is shown dimmed after every name. In the editor the
 mouse places the cursor, selects (drag, double and triple click) and
 scrolls; after `[[` it suggests notes to link, filtered as you type; in
-live mode a right click opens a menu that inserts Markdown blocks
-(decision 0085).
+live mode a right click opens a menu that inserts Markdown blocks, a
+table of the size picked on a grid among them (decision 0085), and
+keys never break a live table (decision 0086).
 `edit` shows a Markdown note's Markdown styled on every line but the
 cursor's, as in Obsidian's live preview (live mode); a text note shows
 as written.
+
+## Steps TF0 to TF14 (live tables: clicks in the right cell, guards, a size picker; done)
+
+Asked 2026-12-01, three parts, in this order.
+
+**Clicks.** A click in a boxed table sometimes put the cursor in the
+next cell. `click_boxed` gives each cell after the first the span
+` │ ` + its width, so the last padding column of every cell (the space
+before its `│`) belongs to the next one; its comment says otherwise.
+A probe clicked every screen column of every cell: 288 of 2910 landed
+in the next cell, whatever was typed before (typed text only widens
+the columns).
+
+**Guards.** In live mode the pipes are hidden, and keys broke tables
+without showing it. A probe over every cell's start, middle and end:
+Enter split the row (8 of 12), a typed `|` added a column (6 of 12),
+Backspace and Delete ate the padding, then the pipe or the line break,
+a paste with a line break or a `|` broke the row (9 and 6 of 12), and a
+selection across cells or rows, then typing or Delete, merged cells or
+cut half the table away. From now on, in a boxed table in live mode
+(a Markdown note up to `LIVE_MAX`; the plain editor shows the Markdown
+as written and stays as it is):
+
+- Backspace at a cell's text start and Delete at its end do nothing;
+  Backspace in an empty row still deletes the row (step TD1).
+- A typed `|` goes in as `\|`, GitHub's escaped pipe, shown as `|`.
+- Enter goes to the same column one row down (from the header, the
+  first body row); in the last row it adds a row first, as Tab does in
+  the last cell, the cursor in the new row's cell. It never splits a
+  row; a selection in the cell is dropped.
+- A paste (Ctrl+V or the terminal's) into a cell: its `|`s go in as
+  `\|`; one holding a line break is refused, with a notice, nothing
+  changed.
+- Typing, Enter, Backspace, Delete, Ctrl+X or a paste over a selection
+  that is not inside one cell is refused, with a notice, except: a
+  selection of whole body rows (each from its line's start through its
+  line break) may be deleted (Backspace, Delete, Ctrl+X), and a
+  selection holding the whole table may be deleted or replaced (Ctrl+A
+  included), since neither leaves a broken table behind.
+
+Ctrl+C, undo and redo are unchanged. No security benefit; it keeps note
+text from being damaged by accident.
+
+**Sizes.** The menu's Table entry opens a grid picker, as in Word
+(user's choice over a list of sizes): 6 columns by 6 rows of `□`; moving
+the mouse over one fills `■` from the top left to it, and the size shows
+under the grid (`3 × 2`: 3 columns, a header and 2 rows); a click
+inserts that table, empty, the cursor in its first cell. With keys: →
+or Enter on Table enters the grid at 1 × 1, the arrows change the size,
+Enter inserts, ← at 1 column goes back to the main menu, Esc closes.
+The table's text is made from its size: pipes, spaces, dashes and line
+breaks only.
+
+Sizes, about: the click fix 5 lines and 60 of tests; the guards 250
+and 150; the grid 300 and 120. One file per step.
+
+| Step | What | Why |
+| --- | --- | --- |
+| TF0 (done) | `docs/decisions.md`: decision 0086 (a sentence or two: live tables refuse edits that would break them, `\|` escaped, Enter moves down); 0085 says the Table entry is a size grid | The log states what is in force |
+| TF1 (done) | `src/editor/view/table.rs`: `click_boxed` gives each cell `│ `, its width and the space after it; on a wrapped row past a cell's last line, a click lands at that line's end (it held the line's end, the last cell's); a test clicks every screen column of every cell of several tables (wide columns, typed text, revealed markup, wrapped cells) and checks the cursor lands in the cell drawn there | Clicks land in the cell under them |
+| TF2 (done) | `src/editor/cells/guard.rs` (new): pure checks on the text and the cells: whether a range is inside one cell, whole body rows or the whole table; a cell's edges for Backspace and Delete; `\|` escaping; unit tests and a proptest. Compiles once TF3 registers it | The rules on their own, checked |
+| TF3 (done) | `src/editor/cells.rs`: `mod guard`; `Cells::enter`, where Enter goes (the cell below, or a new row like Tab's) | Enter as a move |
+| TF4 (done) | `src/editor/motion.rs`: `enter_cell`, as `tab_cell` (one undo step, the table padded) | The editor moves down |
+| TF5 (done) | `src/editor.rs`: every key's edit asks the guard (`replace_selection`, `breaks_table`); Backspace and Delete stop at a cell's edge; `\|` typed and pasted (`in_table`, wiped); Enter moves; a `\|` in a `[[link` in a cell is refused (Crystal does not read `[[a\|b]]` yet); `src/editor/brackets.rs`: wrapping a selection asks the guard too (a stress run found a closer put between a `\` and its `\|`) | The guards wired in |
+| TF6 (done) | `src/editor.rs` (tests): a proptest that any keys, while the cursor is in a table, keep it one table with every row full, unless the selection held the whole table; the probe's cases as unit tests | Tables survive any typing |
+| TF7 (done) | `src/editor/menu.rs`: Table becomes a grid (`Kind::Grid`); the menu keeps the grid's size; `Hit::Grid`; the table's text made from its size (`table(columns, rows)`); keys and mouse; tests | The picker's state |
+| TF8 (done) | `src/editor/menu/place.rs`: `place` takes the block's text and cursor, not only fixed text | Made tables go where fixed blocks go |
+| TF9 (done) | `src/editor.rs`: inserting a made table (wiped like any inserted text) | The picker inserts |
+| TF10 (done) | `src/editor/view/menu.rs`: the grid beside the main box, `■` up to the size, `3 × 2` under it, its cells for `menu_at`; tests | The picker on screen |
+| TF11 (done) | `tests/vault.rs`: a pty test: a 3 × 2 table by hover and click; a click on a cell's last column types in that cell; Enter in a cell moves down | The acceptance check, automated |
+| TF12 (done) | `docs/guide/setup.md`: the live mode row (guards, Enter) and the menu's grid | The guide matches |
+| TF13 (done) | This table and the status text above | |
+| TF14 | Security review of TF1 to TF11; every check in CLAUDE.md | |
+
+Out of scope: a key to clear the selected cells' text, keeping their
+pipes (spreadsheets do it; about 80 more lines); `<br>` line breaks
+in cells; the guards in the plain editor; reading Obsidian's
+`[[note\|alias]]` in tables (links, backlinks, `mv`, the viewer: a
+step of its own), so an alias cannot go in a cell yet. A line typed
+right under a table, with no blank line between, is a row of it, as
+Markdown reads it; the guards look only at the table's own lines.
+The guard's shape is each line's unescaped pipes and the table's rows
+when parsed; whether a line had text before its first or after its
+last pipe was dropped, as typing into a row's missing last cell is
+not a change of shape.
 
 ## Steps BM0 to BM13 (a right-click menu that inserts Markdown blocks; done)
 

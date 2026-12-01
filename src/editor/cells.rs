@@ -15,9 +15,12 @@
 //! The editor applies what these functions say only in live mode (the
 //! view boxes tables there), and still snaps every position to a grapheme
 //! boundary; outside a table they say nothing and keys work as always.
-//! Only Tab edits (steps TC1, TC2): the text it adds is pipes, spaces and
-//! a line break, after a copy of the last line's leading `>`s, spaces
-//! and tabs, never a cell's text.
+//! Only Tab and Enter edit (steps TC1, TC2, TF3): the text they add is
+//! pipes, spaces and a line break, after a copy of the last line's
+//! leading `>`s, spaces and tabs, never a cell's text. What other keys may
+//! do to a table is `guard`'s to say (decision 0086).
+
+pub mod guard;
 
 use std::ops::Range;
 
@@ -37,7 +40,8 @@ pub enum Step {
     Leave,
 }
 
-/// What Tab does in a table (`Cells::tab`, steps TB4 and TC1).
+/// What Tab does in a table (`Cells::tab`, steps TB4 and TC1), and Enter
+/// (`Cells::enter`, step TF3).
 #[cfg_attr(test, derive(Debug))]
 #[derive(PartialEq, Eq)]
 pub enum Tab {
@@ -249,8 +253,25 @@ impl Cells {
         };
         match (cell, i, forward) {
             (Some(cell), ..) => Some(Tab::To(cell.start)),
-            (None, Some(_), true) => Some(self.new_row(text)),
+            (None, Some(_), true) => Some(self.new_row(text, 0)),
             _ => None,
+        }
+    }
+
+    /// Where Enter goes from `at` in a cell (step TF3, decision 0086), so
+    /// it never splits a row: the same column's cell one row down (that
+    /// row's last cell if it is shorter; from the header, the first body
+    /// row), the cursor at its text's end; from the last row, a new row
+    /// first, as Tab adds one, the cursor in its cell of that column.
+    /// `None` outside a cell.
+    pub fn enter(&self, text: &str, at: usize) -> Option<Tab> {
+        let (r, c) = self.rows.iter().enumerate().find_map(|(r, row)| {
+            let c = row.iter().position(|cell| cell.holds(at))?;
+            Some((r, c))
+        })?;
+        match self.rows.get(r + 1) {
+            Some(row) => Some(Tab::To(row.get(c).or(row.last())?.text.end)),
+            None => Some(self.new_row(text, c)),
         }
     }
 
@@ -299,9 +320,9 @@ impl Cells {
 
     /// A row of empty cells after the table's last line, behind a copy of
     /// that line's leading `>`s, spaces and tabs (a quote's or a list's
-    /// markup) so it stays in the same container; the cursor in its
-    /// first cell.
-    fn new_row(&self, text: &str) -> Tab {
+    /// markup) so it stays in the same container; the cursor in its cell
+    /// of `column` (the last if there are fewer), between its spaces.
+    fn new_row(&self, text: &str, column: usize) -> Tab {
         let last = text
             .get(..self.end)
             .map_or(0, |s| s.rfind('\n').map_or(0, |i| i + 1));
@@ -310,7 +331,8 @@ impl Cells {
         let mut add = String::from("\n");
         add.push_str(lead);
         add.push('|');
-        let cursor = self.end + add.len() + 1;
+        // Each cell is `  |`: the cursor after its first space.
+        let cursor = self.end + add.len() + 3 * column.min(self.columns.saturating_sub(1)) + 1;
         add.push_str(&"  |".repeat(self.columns));
         Tab::Add {
             at: self.end,
@@ -556,6 +578,44 @@ mod tests {
             let new = cells.rows.last().unwrap();
             assert_eq!((new.len(), new[0].text.start), (cells.columns, cursor));
         }
+    }
+
+    /// Enter (step TF3): the same column's cell a row down, at its text's
+    /// end; from the header, the first body row; a short row's last cell;
+    /// from the last row, a new row, the cursor in that column's cell;
+    /// nothing outside a cell.
+    #[test]
+    fn enter_goes_down_and_adds_a_row() {
+        let text = "| ab | cd |\n|---|---|\n| ef | gh |\n| ij |";
+        let cells = Cells::around(text, 0).unwrap();
+        let at = |s: &str| text.find(s).unwrap();
+        assert_eq!(cells.enter(text, at("ab") + 1), Some(Tab::To(at("ef") + 2)));
+        assert_eq!(cells.enter(text, at("gh")), Some(Tab::To(at("ij") + 2)));
+        let Some(Tab::Add {
+            at: end,
+            text: add,
+            cursor,
+        }) = cells.enter(text, at("ij"))
+        else {
+            panic!("no new row");
+        };
+        assert_eq!((end, add.as_str()), (text.len(), "\n|  |  |"));
+        let edited = [text, &add].concat();
+        let new = Cells::around(&edited, cursor).unwrap();
+        assert_eq!(new.rows.last().unwrap()[0].text.start, cursor);
+        // From the second column of the last row: the new row's second cell.
+        let text = "| ab | cd |\n|---|---|\n| ef | gh |";
+        let cells = Cells::around(text, 0).unwrap();
+        let Some(Tab::Add {
+            text: add, cursor, ..
+        }) = cells.enter(text, text.find("gh").unwrap())
+        else {
+            panic!("no new row");
+        };
+        let edited = [text, &add].concat();
+        let new = Cells::around(&edited, cursor).unwrap();
+        assert_eq!(new.rows.last().unwrap()[1].text.start, cursor);
+        assert_eq!(cells.enter(text, text.find("---").unwrap()), None);
     }
 
     /// Up and Down: the same column's cell a row away (the `|---|` line

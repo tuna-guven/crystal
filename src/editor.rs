@@ -77,6 +77,10 @@ const DEFAULT_PAGE: usize = 20;
 
 const FULL: &str = "The note is at its size limit (8 MiB).";
 const PASTE_TOO_LARGE: &str = "Not pasted: it is larger than a note can hold (8 MiB).";
+/// A `|` typed in a link in a live table's cell (decision 0086): it would
+/// split the cell, and Crystal does not read Obsidian's `[[a\|b]]` yet.
+const TABLE_ALIAS: &str = "Not typed: a | in a table cell would split it; an alias link cannot \
+                           go in a table cell yet.";
 /// After a paste the cleaning changed (decision 0047).
 pub const PASTE_CLEANED: &str = "Untrusted input sanitized and pasted safely.";
 /// Ctrl+Q's save failed: the editor stays, armed (the full error is in
@@ -389,21 +393,28 @@ impl Editor {
             menu::Action::Close => self.menu = None,
             menu::Action::Insert(block) => {
                 self.menu = None;
-                self.insert_block(block);
+                self.insert_made(block.text, block.cursor);
+            }
+            // A table of the size picked on the grid (steps TF7 to TF9).
+            menu::Action::Table { columns, rows } => {
+                self.menu = None;
+                let (table, cursor) = menu::table(columns, rows);
+                self.insert_made(&table, cursor);
             }
         }
         true
     }
 
-    /// Inserts `block` where `menu::place` says, as one undo step, the
-    /// cursor where it says; the text around it is never changed. A note
-    /// at its size limit says so and stays as it was.
-    fn insert_block(&mut self, block: menu::Block) {
-        let placed = menu::place::place(self.text(), self.cursor, block);
+    /// Inserts a block from the menu, `block` (fixed text, or a table made
+    /// from its size), where `menu::place` says, as one undo step, the
+    /// cursor `in_block` bytes into it; the text around it is never
+    /// changed. A note at its size limit says so and stays as it was.
+    fn insert_made(&mut self, block: &str, in_block: usize) {
+        let placed = menu::place::place(self.text(), self.cursor, in_block);
         // Fixed text only, but it becomes the note's: wiped all the same.
-        let mut text = Zeroizing::new(String::with_capacity(placed.len(block)));
+        let mut text = Zeroizing::new(String::with_capacity(placed.len(block.len())));
         text.push_str(placed.before);
-        text.push_str(block.text);
+        text.push_str(block);
         text.push_str(placed.after);
         self.buffer.commit();
         match self.buffer.replace(placed.at..placed.at, &text) {
@@ -480,6 +491,8 @@ impl Editor {
             return EditorAction::Stay;
         }
         match key {
+            // A `|` in a live table goes in as `\|` (decision 0086).
+            Key::Char('|') if self.cells_at(self.cursor).is_some() => self.type_pipe(),
             // A closer typed before the same closer steps over it.
             Key::Char(c) if self.selection().is_none() && self.closer_follows(c) => {
                 let next = self.buffer.next_grapheme(self.cursor);
@@ -499,9 +512,14 @@ impl Editor {
                     self.replace_selection(c.encode_utf8(&mut bytes));
                 }
             },
-            Key::Enter => {
-                self.replace_selection("\n");
-            }
+            // In a live table, a move down, never a line break in a row
+            // (decision 0086).
+            Key::Enter => match self.cells_at(self.cursor) {
+                Some(cells) => self.enter_cell(&cells),
+                None => {
+                    self.replace_selection("\n");
+                }
+            },
             Key::Tab => {
                 self.replace_selection("\t");
             }
@@ -517,7 +535,8 @@ impl Editor {
                 // An empty paste (or one of dropped control characters
                 // only) must not delete the selection.
                 } else if !text.is_empty() {
-                    self.replace_selection(&text);
+                    let escaped = self.in_table(&text);
+                    self.replace_selection(escaped.as_ref().map_or(&*text, |e| e.as_str()));
                     self.buffer.commit();
                     // Said only when the text went in (not when the note
                     // was full) and differs from what was copied.
@@ -551,7 +570,8 @@ impl Editor {
             }
             Key::Ctrl('v') => match clipboard.get().filter(|t| !t.is_empty()) {
                 Some(text) => {
-                    self.replace_selection(text);
+                    let escaped = self.in_table(text);
+                    self.replace_selection(escaped.as_ref().map_or(text, |e| e.as_str()));
                     self.buffer.commit();
                 }
                 None => self.notice = Some("Crystal's clipboard is empty."),
@@ -597,10 +617,15 @@ impl Editor {
 
     /// Replaces the selection, or inserts at the cursor, and leaves the
     /// cursor after the new text; true if the text went in. A refusal
-    /// leaves everything as it was.
+    /// leaves everything as it was. In live mode, an edit that would break
+    /// a table is refused with a notice (`cells::guard`, decision 0086);
+    /// Tab's and Enter's new cells and rows do not come here.
     fn replace_selection(&mut self, text: &str) -> bool {
         let range = self.selection().unwrap_or(self.cursor..self.cursor);
         if range.is_empty() && text.is_empty() {
+            return false;
+        }
+        if self.breaks_table(range.clone(), text) {
             return false;
         }
         match self.buffer.replace(range.clone(), text) {
@@ -617,22 +642,78 @@ impl Editor {
         }
     }
 
+    /// Whether replacing `range` with `text` would break a table in live
+    /// mode (`cells::guard`, decision 0086): if so, says why. Every edit a
+    /// key makes asks this first (`replace_selection`, `wrap`).
+    fn breaks_table(&mut self, range: Range<usize>, text: &str) -> bool {
+        if !self.live || !self.markdown || self.text().len() > view::LIVE_MAX {
+            return false;
+        }
+        match cells::guard::check(self.text(), range, text) {
+            Ok(()) => false,
+            Err(notice) => {
+                self.notice = Some(notice);
+                true
+            }
+        }
+    }
+
     /// Backspace and Delete: the selection, or one grapheme before or
     /// after the cursor.
-    /// Backspace in an empty pair, `(|)`, takes the closer too.
+    /// Backspace in an empty pair, `(|)`, takes the closer too. In a live
+    /// table, one grapheme only inside its cell, up to the spaces after
+    /// its text: at a cell's edge nothing happens (decision 0086). A
+    /// refusal leaves the cursor and the selection as they were.
     fn delete(&mut self, forward: bool) {
-        if self.selection().is_none() {
-            let other = if forward {
-                self.buffer.next_grapheme(self.cursor)
-            } else {
-                self.buffer.prev_grapheme(self.cursor)
-            };
-            if !forward && self.in_empty_pair() {
-                self.cursor = self.buffer.next_grapheme(self.cursor);
-            }
-            self.anchor = Some(other);
+        if self.selection().is_some() {
+            self.replace_selection("");
+            return;
         }
-        self.replace_selection("");
+        let other = if forward {
+            self.buffer.next_grapheme(self.cursor)
+        } else {
+            self.buffer.prev_grapheme(self.cursor)
+        };
+        if let Some(cells) = self.cells_at(self.cursor) {
+            let (low, high) = (other.min(self.cursor), other.max(self.cursor));
+            let inside = cells.cell_at(self.cursor).is_some_and(|cell| {
+                cell.start <= low && high <= live::cell_reach(self.text(), cell)
+            });
+            if !inside {
+                return;
+            }
+        }
+        let (cursor, anchor) = (self.cursor, self.anchor);
+        if !forward && self.in_empty_pair() {
+            self.cursor = self.buffer.next_grapheme(self.cursor);
+        }
+        self.anchor = Some(other);
+        if !self.replace_selection("") {
+            self.cursor = cursor;
+            self.anchor = anchor;
+        }
+    }
+
+    /// `|` typed in a live table's cell: `\|`, unless after a `\`; in a
+    /// `[[link` being typed, refused with a notice (`TABLE_ALIAS`).
+    fn type_pipe(&mut self) {
+        if suggest::target(self.text(), self.cursor).is_some() {
+            self.notice = Some(TABLE_ALIAS);
+            return;
+        }
+        let escaped = self.in_table("|");
+        self.replace_selection(escaped.as_ref().map_or("|", |e| e.as_str()));
+    }
+
+    /// Pasted or typed `text` as it goes in at the cursor or the
+    /// selection, if it changes: in a live table, its `|`s escaped
+    /// (`guard::escape_pipes`, decision 0086), wiped when dropped; `None`
+    /// elsewhere, or with nothing to escape.
+    fn in_table(&self, text: &str) -> Option<Zeroizing<String>> {
+        self.cells_at(self.cursor)?;
+        let start = self.selection().map_or(self.cursor, |range| range.start);
+        let before = self.text()[..start].chars().next_back();
+        cells::guard::escape_pipes(text, before)
     }
 
     /// Copies the selection into Crystal's clipboard, with `rows` a
@@ -819,6 +900,8 @@ mod tests {
         full.open_menu(0, (0, 0));
         full.menu_key(&Key::Down);
         full.menu_key(&Key::Down);
+        // Table: Enter opens the grid, Enter again inserts its 1 × 1.
+        full.menu_key(&Key::Enter);
         full.menu_key(&Key::Enter);
         assert_eq!(full.notice(), Some(FULL));
         assert_eq!(full.text().len(), MAX_BODY_BYTES - 1);
@@ -1291,6 +1374,7 @@ mod tests {
         let hit = prop::option::of(prop_oneof![
             (0..10usize).prop_map(menu::Hit::Main),
             (0..16usize).prop_map(menu::Hit::Sub),
+            (0..8usize, 0..8usize).prop_map(|(c, r)| menu::Hit::Grid(c, r)),
         ]);
         prop_oneof![
             3 => any_key().prop_map(MenuInput::Key),
@@ -1367,6 +1451,202 @@ mod tests {
                     at == len || after.grapheme_indices(true).any(|(i, _)| i == at)
                 };
                 prop_assert!(on_grapheme(ed.cursor()), "cursor inside a grapheme");
+            }
+        }
+    }
+
+    /// Each table's rows and each row's cells, as the view boxes them.
+    fn table_shapes(text: &str) -> Vec<Vec<usize>> {
+        live::parse(text, true)
+            .layout
+            .tables
+            .iter()
+            .map(|t| t.rows.iter().map(|(_, cells)| cells.len()).collect())
+            .collect()
+    }
+
+    /// The keys that broke live tables (decision 0086, step TF6), at the
+    /// start, inside and at the end of every cell: none changes the
+    /// table's rows or cells now. A `|` goes in as `\|`, Enter moves to
+    /// the cell below (a new row from the last), Backspace and Delete at a
+    /// cell's edge do nothing, a paste of lines and an edit over cells are
+    /// refused with a notice, and whole rows may still be deleted.
+    #[test]
+    fn keys_never_break_a_live_table() {
+        let table = "before\n\n| ab | cd |\n| --- | --- |\n| ef | gh |\n\nafter";
+        let want = table_shapes(table);
+        let paste = |t: &str| Key::Paste {
+            text: Zeroizing::new(t.to_owned()),
+            cut: false,
+            cleaned: false,
+        };
+        let ops = || -> Vec<Vec<Key>> {
+            vec![
+                vec![Key::Enter],
+                vec![Key::Backspace, Key::Backspace, Key::Backspace],
+                vec![Key::Delete, Key::Delete, Key::Delete],
+                vec![Key::Char('|')],
+                vec![Key::Char('\\'), Key::Char('|')],
+                vec![paste("a\nb")],
+                vec![paste("x|y")],
+                vec![Key::ShiftEnd, Key::Delete],
+                vec![Key::ShiftDown, Key::Delete],
+                vec![
+                    Key::ShiftRight,
+                    Key::ShiftRight,
+                    Key::ShiftRight,
+                    Key::ShiftRight,
+                    Key::Char('z'),
+                ],
+                vec![Key::ShiftUp, Key::Ctrl('x')],
+            ]
+        };
+        let cells: Vec<usize> = ["ab |", "cd |", "ef |", "gh |"]
+            .iter()
+            .map(|c| table.find(c).unwrap())
+            .collect();
+        for n in 0..ops().len() {
+            for &cell in &cells {
+                for at in [cell, cell + 1, cell + 2] {
+                    let (mut ed, mut clip) = editor(table);
+                    ed.set_live(true);
+                    ed.jump_to(at);
+                    for key in ops().swap_remove(n) {
+                        ed.key(key, &mut clip);
+                    }
+                    let got = table_shapes(ed.text());
+                    // Enter from the last row adds a full row.
+                    let grown = got.len() == 1
+                        && got[0].len() == want[0].len() + 1
+                        && got[0][..want[0].len()] == want[0][..];
+                    assert!(got == want || grown, "op {n} at {at}: {:?}", ed.text());
+                }
+            }
+        }
+        let (mut ed, mut clip) = editor(table);
+        ed.set_live(true);
+        let ab = table.find("ab").unwrap();
+        // `|` escaped; Enter to the cell below, at its text's end.
+        ed.jump_to(ab + 1);
+        ed.key(Key::Char('|'), &mut clip);
+        assert!(ed.text().contains("| a\\|b | cd |"));
+        ed.key(Key::Enter, &mut clip);
+        assert_eq!(ed.cursor(), ed.text().find("ef |").unwrap() + 2);
+        // A paste of lines: refused, said.
+        ed.key(paste("1\n2"), &mut clip);
+        assert_eq!(ed.notice(), Some(cells::guard::ONE_LINE));
+        // A selection over two cells: refused, said; the selection stays.
+        ed.jump_to(ed.text().find("ef |").unwrap());
+        keys(&mut ed, &mut clip, (0..5).map(|_| Key::ShiftRight));
+        let selected_before = ed.selection();
+        ed.key(Key::Delete, &mut clip);
+        assert_eq!(ed.notice(), Some(cells::guard::CROSSES));
+        assert_eq!(ed.selection(), selected_before);
+        // Backspace at a cell's start: nothing, no notice.
+        let text = ed.text().to_owned();
+        ed.jump_to(text.find("cd").unwrap());
+        ed.key(Key::Backspace, &mut clip);
+        assert_eq!((ed.text(), ed.notice()), (text.as_str(), None));
+        // A whole row with its line break, selected: deleted.
+        let row = text.find("| ef").unwrap();
+        ed.select(row..text.find("\n\nafter").unwrap() + 1);
+        ed.key(Key::Delete, &mut clip);
+        assert_eq!(table_shapes(ed.text()), [vec![2]]);
+        // In a link being typed, `|` is refused: it would split the cell.
+        let (mut ed, mut clip) = editor(table);
+        ed.set_live(true);
+        ed.jump_to(table.find("cd").unwrap() + 2);
+        typed(&mut ed, &mut clip, "[[pl");
+        ed.key(Key::Char('|'), &mut clip);
+        assert_eq!(ed.notice(), Some(TABLE_ALIAS));
+        assert!(ed.text().contains("| cd[[pl]] |"));
+    }
+
+    /// Keys for `live_tables_survive_any_keys`: moves, selections, cut,
+    /// copy and paste, Tab, Enter, undo, risky characters and pastes.
+    fn any_table_key() -> impl Strategy<Value = Key> {
+        let fixed = |i: usize| match i {
+            0 => Key::Enter,
+            1 => Key::Tab,
+            2 => Key::BackTab,
+            3 => Key::Backspace,
+            4 => Key::Delete,
+            5 => Key::Left,
+            6 => Key::Right,
+            7 => Key::Up,
+            8 => Key::Down,
+            9 => Key::Home,
+            10 => Key::End,
+            11 => Key::ShiftLeft,
+            12 => Key::ShiftRight,
+            13 => Key::ShiftUp,
+            14 => Key::ShiftDown,
+            15 => Key::ShiftHome,
+            16 => Key::ShiftEnd,
+            17 => Key::Ctrl('c'),
+            18 => Key::Ctrl('x'),
+            19 => Key::Ctrl('v'),
+            20 => Key::Ctrl('z'),
+            _ => Key::Ctrl('y'),
+        };
+        const CHARS: [char; 10] = ['a', ' ', '|', '\\', '-', '#', '>', '`', '[', ']'];
+        prop_oneof![
+            4 => (0..22usize).prop_map(fixed),
+            3 => (0..CHARS.len()).prop_map(|i| Key::Char(CHARS[i])),
+            1 => "[a|\\\\\n -]{1,4}".prop_map(|t| Key::Paste {
+                text: Zeroizing::new(t),
+                cut: false,
+                cleaned: false,
+            }),
+        ]
+    }
+
+    proptest! {
+        /// Any keys in a live table (selections, cut, paste, Tab, Enter,
+        /// undo included), while the cursor is in it: unless a selection
+        /// held the whole table, it stays one table, every row as wide as
+        /// the header, as the view counts cells.
+        #[test]
+        fn live_tables_survive_any_keys(
+            table in prop::sample::select(vec![
+                "| ab | cd |\n| --- | --- |\n| ef | gh |",
+                "| a | b | c |\n| :-- | :-: | --: |\n| d | e | f |\n| g | h | i |",
+                "> | ab | cd |\n> | --- | --- |\n> | ef | gh |",
+            ]),
+            start in 0..8usize,
+            inputs in prop::collection::vec(any_table_key(), 0..40),
+        ) {
+            let text = format!("before\n\n{table}\n\nafter");
+            let columns = table_shapes(&text)[0][0];
+            let (mut ed, mut clip) = editor(&text);
+            ed.set_live(true);
+            // Into one of its cells first.
+            let cells: Vec<usize> = text.match_indices(|c: char| c.is_ascii_lowercase()).map(|(i, _)| i).filter(|&i| text[..i].contains('|')).collect();
+            ed.jump_to(cells[start % cells.len()]);
+            for key in inputs {
+                // Out of the table: lines typed under it join it, as
+                // Markdown reads them; not the guards' to stop.
+                if cells::Cells::around(ed.text(), ed.cursor()).is_none() {
+                    return Ok(());
+                }
+                // A selection holding the whole table: it may go.
+                let span = {
+                    let t = ed.text();
+                    let first = t.find('|').unwrap_or(0);
+                    let first = t[..first].rfind('\n').map_or(0, |i| i + 1);
+                    let last = t.rfind('|').unwrap_or(t.len());
+                    first..last
+                };
+                if ed.selection().is_some_and(|s| s.start <= span.start && s.end > span.end) {
+                    return Ok(());
+                }
+                ed.key(key, &mut clip);
+                let shapes = table_shapes(ed.text());
+                prop_assert_eq!(shapes.len(), 1, "{:?}", ed.text());
+                prop_assert!(
+                    shapes[0].iter().all(|&cells| cells == columns),
+                    "{:?}: {:?}", shapes, ed.text()
+                );
             }
         }
     }

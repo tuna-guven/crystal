@@ -4,18 +4,23 @@
 //! the mouse's hits in, an `Action` out; the view draws it.
 //!
 //! Two levels. The main entries are Heading, List and Callout, each with
-//! a submenu, and Table, Quote, Code block, Math block and Divider, each
-//! a block. ↑/↓ or j/k move the highlight (wrapping), → or Enter opens a
-//! submenu and enters it, ← leaves it, Enter on a block inserts it, Esc
-//! closes; any other key closes the menu and goes on (`Action::Pass`).
-//! With the mouse, moving over a main entry highlights it and shows its
-//! submenu, moving over a submenu entry highlights that; a click on a
-//! block inserts it, a click on a main entry with a submenu opens it, a
-//! click anywhere else closes the menu, and a right click elsewhere
-//! closes it and goes on (the caller opens it there).
+//! a submenu; Table, with a grid to pick its size, as in Word (steps TF7
+//! to TF10); and Quote, Code block, Math block and Divider, each a block.
+//! ↑/↓ or j/k move the highlight (wrapping), → or Enter opens a submenu
+//! or the grid and enters it, ← leaves it, Enter on a block inserts it,
+//! Esc closes; any other key closes the menu and goes on
+//! (`Action::Pass`). In the grid the arrows (and j/k) change the size,
+//! from 1 × 1 to `GRID` × `GRID`, ← at one column leaves it, Enter
+//! inserts. With the mouse, moving over a main entry highlights it and
+//! shows its submenu or grid, moving over a submenu entry highlights it,
+//! over a grid's cell picks the size up to it; a click on a block or a
+//! grid's cell inserts it, a click on a main entry with a submenu or a
+//! grid opens it, a click anywhere else closes the menu, and a right
+//! click elsewhere closes it and goes on (the caller opens it there).
 //!
-//! Everything here is fixed text: labels, descriptions and the blocks'
-//! Markdown. No note text is ever in the menu.
+//! Everything here is fixed text: labels, descriptions, the blocks'
+//! Markdown and a table's pipes, spaces and dashes made from its size.
+//! No note text is ever in the menu.
 
 pub mod place;
 
@@ -45,6 +50,37 @@ pub enum Sample {
 pub enum Kind {
     Block(Block),
     Sub(&'static [Entry]),
+    /// A grid to pick a table's size on (`table`).
+    Grid,
+}
+
+/// The grid's columns and rows (below the header): the largest table it
+/// makes.
+pub const GRID: usize = 6;
+
+/// An empty table of `columns` and `rows` below its header, and where the
+/// cursor goes: in its first cell, between its spaces. Each cell `  |`,
+/// the `|---|` line ` --- |` each; pipes, spaces, dashes and line breaks
+/// only, sized first.
+pub fn table(columns: usize, rows: usize) -> (String, usize) {
+    let row = 1 + 3 * columns;
+    let mut text = String::with_capacity(row * (1 + rows) + (1 + 6 * columns) + 1 + rows);
+    let empty_row = |text: &mut String| {
+        text.push('|');
+        for _ in 0..columns {
+            text.push_str("  |");
+        }
+    };
+    empty_row(&mut text);
+    text.push_str("\n|");
+    for _ in 0..columns {
+        text.push_str(" --- |");
+    }
+    for _ in 0..rows {
+        text.push('\n');
+        empty_row(&mut text);
+    }
+    (text, 2)
 }
 
 /// One entry: its label, a short description shown under the menu while
@@ -194,13 +230,12 @@ pub const MAIN: [Entry; 8] = [
         kind: Kind::Sub(&LISTS),
     },
     // Empty cells, the cursor in the first: live mode boxes it at once.
-    block_at(
-        "Table",
-        "Three columns: a header and one row.",
-        "|  |  |  |\n| --- | --- | --- |\n|  |  |  |",
-        2,
-        Sample::Plain,
-    ),
+    Entry {
+        label: "Table",
+        description: "Pick its size: columns by rows, with a header above them.",
+        sample: Sample::Plain,
+        kind: Kind::Grid,
+    },
     Entry {
         label: "Callout",
         description: "A tinted box that makes a note stand out.",
@@ -232,6 +267,8 @@ pub const MAIN: [Entry; 8] = [
 pub enum Hit {
     Main(usize),
     Sub(usize),
+    /// A grid's cell: its column and row, from 0.
+    Grid(usize, usize),
 }
 
 /// What the editor does after a key or a mouse event.
@@ -241,6 +278,8 @@ pub enum Action {
     Stay,
     /// Insert this block (the menu closes).
     Insert(Block),
+    /// Insert an empty table of this size (`table`; the menu closes).
+    Table { columns: usize, rows: usize },
     /// The menu closes; the event is used up.
     Close,
     /// The menu closes; the event goes on as if it had not been open.
@@ -259,6 +298,9 @@ pub struct Menu {
     /// The highlighted submenu entry; keys move in the submenu while it
     /// is `Some`.
     pub sub: Option<usize>,
+    /// The size picked on the grid shown, columns and rows, each from 1
+    /// to `GRID`; keys change it while it is `Some`.
+    pub grid: Option<(usize, usize)>,
 }
 
 impl Menu {
@@ -269,7 +311,13 @@ impl Menu {
             main: 0,
             open: false,
             sub: None,
+            grid: None,
         }
+    }
+
+    /// Whether the main entry's grid is shown.
+    pub fn grid_shown(&self) -> bool {
+        self.open && MAIN.get(self.main).is_some_and(|e| e.kind == Kind::Grid)
     }
 
     /// The submenu shown, if any.
@@ -290,6 +338,9 @@ impl Menu {
     }
 
     pub fn key(&mut self, key: &Key) -> Action {
+        if let Some((columns, rows)) = self.grid {
+            return self.grid_key(key, columns, rows);
+        }
         match key {
             Key::Up | Key::Char('k') => self.step(false),
             Key::Down | Key::Char('j') => self.step(true),
@@ -299,6 +350,7 @@ impl Menu {
             Key::Left => {
                 self.open = false;
                 self.sub = None;
+                self.grid = None;
             }
             Key::Enter => match self.sub.zip(self.submenu()) {
                 Some((i, entries)) => return chosen(entries.get(i)),
@@ -311,28 +363,58 @@ impl Menu {
         Action::Stay
     }
 
+    /// A key in the grid, the size picked `columns` by `rows`.
+    fn grid_key(&mut self, key: &Key, columns: usize, rows: usize) -> Action {
+        let size = match key {
+            Key::Up | Key::Char('k') => (columns, rows.saturating_sub(1).max(1)),
+            Key::Down | Key::Char('j') => (columns, (rows + 1).min(GRID)),
+            Key::Right => ((columns + 1).min(GRID), rows),
+            // At one column, back to the main menu.
+            Key::Left if columns == 1 => {
+                self.open = false;
+                self.grid = None;
+                return Action::Stay;
+            }
+            Key::Left => (columns - 1, rows),
+            Key::Enter => return Action::Table { columns, rows },
+            Key::Esc => return Action::Close,
+            _ => return Action::Pass,
+        };
+        self.grid = Some(size);
+        Action::Stay
+    }
+
     /// The mouse: `hit` is where it is over the menu (`None` off it).
     pub fn mouse(&mut self, event: MouseEvent, hit: Option<Hit>) -> Action {
         let hit = hit.filter(|&hit| self.has(hit));
         match (event, hit) {
             (MouseEvent::Move, Some(Hit::Main(i))) => {
-                if i != self.main || self.sub.is_some() {
+                if i != self.main || self.sub.is_some() || self.grid.is_some() {
                     self.main = i;
                     self.sub = None;
+                    self.grid = None;
                 }
-                self.open = matches!(MAIN[i].kind, Kind::Sub(_));
+                self.open = opens(i);
             }
             (MouseEvent::Move, Some(Hit::Sub(i))) => self.sub = Some(i),
+            (MouseEvent::Move, Some(Hit::Grid(c, r))) => self.grid = Some((c + 1, r + 1)),
             (MouseEvent::Press, Some(Hit::Main(i))) => {
                 self.main = i;
                 self.sub = None;
-                self.open = matches!(MAIN[i].kind, Kind::Sub(_));
+                self.grid = None;
+                self.open = opens(i);
                 if !self.open {
                     return chosen(MAIN.get(i));
                 }
             }
             (MouseEvent::Press, Some(Hit::Sub(i))) => {
                 return chosen(self.submenu().and_then(|entries| entries.get(i)));
+            }
+            (MouseEvent::Press, Some(Hit::Grid(c, r))) => {
+                return Action::Table {
+                    columns: c + 1,
+                    rows: r + 1,
+                };
             }
             (MouseEvent::Press, None) => return Action::Close,
             (MouseEvent::RightPress, None) => return Action::Pass,
@@ -348,6 +430,7 @@ impl Menu {
         match hit {
             Hit::Main(i) => i < MAIN.len(),
             Hit::Sub(i) => self.submenu().is_some_and(|entries| i < entries.len()),
+            Hit::Grid(c, r) => self.grid_shown() && c < GRID && r < GRID,
         }
     }
 
@@ -367,20 +450,28 @@ impl Menu {
                 self.main = next(self.main, MAIN.len());
                 self.open = false;
                 self.sub = None;
+                self.grid = None;
             }
         }
     }
 
-    /// Opens the highlighted main entry's submenu and enters it, its
+    /// Opens the highlighted main entry's submenu or grid and enters it, its
     /// first entry highlighted; false if it has none.
     fn enter(&mut self) -> bool {
-        if self.sub.is_some() || !matches!(MAIN[self.main].kind, Kind::Sub(_)) {
-            return false;
+        match MAIN[self.main].kind {
+            Kind::Sub(_) if self.sub.is_none() => self.sub = Some(0),
+            // The grid at its smallest size.
+            Kind::Grid if self.grid.is_none() => self.grid = Some((1, 1)),
+            _ => return false,
         }
         self.open = true;
-        self.sub = Some(0);
         true
     }
+}
+
+/// Whether main entry `i` shows something beside it: a submenu or a grid.
+fn opens(i: usize) -> bool {
+    matches!(MAIN[i].kind, Kind::Sub(_) | Kind::Grid)
 }
 
 /// `Insert` for a block entry; anything else leaves the menu open.
@@ -399,6 +490,7 @@ mod tests {
         MAIN.iter().flat_map(|entry| match &entry.kind {
             Kind::Sub(entries) => entries.iter().collect::<Vec<_>>(),
             Kind::Block(_) => vec![entry],
+            Kind::Grid => Vec::new(),
         })
     }
 
@@ -414,7 +506,7 @@ mod tests {
     /// Crystal knows, and its block is that type's.
     #[test]
     fn the_catalogue_is_well_formed() {
-        assert_eq!(every_entry().count(), 6 + 3 + 14 + 5);
+        assert_eq!(every_entry().count(), 6 + 3 + 14 + 4);
         for entry in MAIN.iter().chain(every_entry()) {
             for text in [entry.label, entry.description] {
                 assert!(!text.is_empty() && !text.chars().any(char::is_control));
@@ -442,6 +534,25 @@ mod tests {
         }
     }
 
+    /// A table made from its size: a header, the `|---|` line and its
+    /// rows, all empty cells; the cursor in the first; sized exactly.
+    #[test]
+    fn tables_are_made_from_their_size() {
+        let (text, cursor) = table(3, 2);
+        assert_eq!(
+            text,
+            "|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |"
+        );
+        assert_eq!(
+            (cursor, text.len(), text.capacity()),
+            (2, text.len(), text.len())
+        );
+        assert_eq!(table(1, 1).0, "|  |\n| --- |\n|  |");
+        let (big, _) = table(GRID, GRID);
+        assert_eq!(big.lines().count(), GRID + 2);
+        assert_eq!(big.capacity(), big.len());
+    }
+
     /// Keys: ↓ and j, ↑ and k wrap; → enters a submenu, ← leaves it;
     /// Enter inserts or enters; Esc closes; anything else passes.
     #[test]
@@ -455,9 +566,41 @@ mod tests {
         menu.key(&Key::Down);
         menu.key(&Key::Down);
         assert_eq!(MAIN[menu.main].label, "Table");
+        // Table's grid: entered at 1 × 1, the arrows size it, within 1 to
+        // `GRID`; ← at one column leaves it; Enter inserts that size.
         assert_eq!(menu.key(&Key::Right), Action::Stay);
-        assert_eq!((menu.open, menu.sub), (false, None));
-        assert!(inserted(menu.key(&Key::Enter)).starts_with("|  |"));
+        assert_eq!((menu.open, menu.grid), (true, Some((1, 1))));
+        for key in [
+            Key::Up,
+            Key::Right,
+            Key::Right,
+            Key::Down,
+            Key::Char('j'),
+            Key::Char('k'),
+        ] {
+            assert_eq!(menu.key(&key), Action::Stay);
+        }
+        assert_eq!(menu.grid, Some((3, 2)));
+        for _ in 0..10 {
+            menu.key(&Key::Right);
+            menu.key(&Key::Down);
+        }
+        assert_eq!(menu.grid, Some((GRID, GRID)));
+        assert_eq!(menu.key(&Key::Char('x')), Action::Pass);
+        for _ in 1..GRID {
+            menu.key(&Key::Left);
+        }
+        assert_eq!(menu.key(&Key::Left), Action::Stay);
+        assert_eq!((menu.open, menu.grid, menu.main), (false, None, 2));
+        menu.key(&Key::Enter);
+        menu.key(&Key::Down);
+        assert_eq!(
+            menu.key(&Key::Enter),
+            Action::Table {
+                columns: 1,
+                rows: 2
+            }
+        );
         // Into Heading's submenu and down to H2.
         let mut menu = Menu::new((0, 0));
         menu.key(&Key::Right);
@@ -517,6 +660,27 @@ mod tests {
         assert_eq!(
             inserted(menu.mouse(MouseEvent::Press, Some(Hit::Main(4)))),
             "> "
+        );
+        // Over Table: its grid; over a cell, the size up to it; a click
+        // there inserts that table. Off the grid, a grid hit is no hit.
+        menu.mouse(MouseEvent::Move, Some(Hit::Main(2)));
+        assert!(menu.grid_shown() && menu.grid.is_none());
+        menu.mouse(MouseEvent::Move, Some(Hit::Grid(2, 1)));
+        assert_eq!(menu.grid, Some((3, 2)));
+        menu.mouse(MouseEvent::Move, Some(Hit::Grid(GRID, 0)));
+        assert_eq!(menu.grid, Some((3, 2)), "past the grid");
+        assert_eq!(
+            menu.mouse(MouseEvent::Press, Some(Hit::Grid(3, 3))),
+            Action::Table {
+                columns: 4,
+                rows: 4
+            }
+        );
+        menu.mouse(MouseEvent::Move, Some(Hit::Main(4)));
+        assert!(!menu.grid_shown() && menu.grid.is_none());
+        assert_eq!(
+            menu.mouse(MouseEvent::Press, Some(Hit::Grid(0, 0))),
+            Action::Close
         );
         // A click on List opens it without choosing.
         assert_eq!(

@@ -1292,8 +1292,19 @@ offline without Crystal anyway. Every other failure still exits
 ## 0085 A right click in live mode inserts a Markdown block {#0085}
 
 *2026-12-01.* In live mode a right click opens a menu of fixed Markdown
-blocks (headings, lists, table, callouts, quote, code, math, divider);
+blocks (headings, lists, callouts, quote, code, math, divider, and a
+table of a size picked on a grid, made of pipes, spaces and dashes);
 choosing one inserts its template on the clicked line if empty, else
 below it, and never changes text already there. Only the right button's
 press is decoded; the menu holds no note text and does not open in a
 code block, table, frontmatter, callout or display math.
+
+## 0086 Live tables refuse edits that would break them {#0086}
+
+*2026-12-01.* In a boxed table in live mode, where pipes are hidden,
+Backspace and Delete stop at a cell's edges, a typed or pasted `|` goes
+in as `\|` (refused in a `[[link`: Crystal does not read Obsidian's
+`[[a\|b]]` yet), Enter moves down a row (adding one in the last row), and a
+paste with a line break, or an edit over a selection crossing cells, is
+refused with a notice; deleting whole body rows or the whole table is
+allowed. The plain editor shows the Markdown and is unchanged.
