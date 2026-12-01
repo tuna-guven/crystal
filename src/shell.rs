@@ -20,7 +20,6 @@ use unicode_segmentation::UnicodeSegmentation;
 use zeroize::Zeroizing;
 
 use crate::ui::grid::{Color, Grid, Mods, Style, display_width};
-use crate::ui::layout::Rect;
 use crate::vault::VaultName;
 use keys::Key;
 use line::Line;
@@ -352,8 +351,9 @@ impl Shell {
         }
     }
 
-    /// The output from the top row, the prompt (or the question `ask`
-    /// showed) right below it.
+    /// The output from the top row and the prompt right below it; a
+    /// question `ask` showed takes the bottom rows of the screen instead,
+    /// as in Claude Code.
     pub fn draw(&mut self, grid: &mut Grid) {
         let area = grid.area();
         let rows = match &self.menu {
@@ -368,9 +368,8 @@ impl Shell {
             return;
         }
         if let Some(menu) = &self.menu {
-            // Right below the output, as the prompt is.
-            let at = Rect::new(prompt_row.x, output.y + drawn, prompt_row.width, rows);
-            menu.draw(grid, at);
+            // The last `rows` rows, whatever the output above fills.
+            menu.draw(grid, prompt_row);
             return;
         }
         // Right below the output, as in a terminal: the top row in a
@@ -471,8 +470,9 @@ mod tests {
         assert!(matches!(type_text(&mut s, "\"open\r"), Action::Nothing));
     }
 
-    /// A question takes the prompt's place, right below the output; keys
-    /// go to it, the answer is echoed, and the prompt comes back.
+    /// A question takes the bottom rows of the screen, the output staying
+    /// at the top; keys go to it, the answer is echoed, and the prompt
+    /// comes back right below the output.
     #[test]
     fn a_question_replaces_the_prompt() {
         let mut s = shell();
@@ -480,9 +480,11 @@ mod tests {
         s.ask("plan does not exist. Create it?", &["Yes", "No"], 0);
         let rows = screen(&mut s, 60, 12);
         assert_eq!(rows[0], "crystal:diary> edit plan");
-        assert!(rows[1].starts_with('─'), "{rows:?}");
-        assert_eq!(rows[2], " plan does not exist. Create it?");
-        assert_eq!(rows[4..6], [" ❯ 1. Yes", "   2. No"]);
+        assert!(rows[1..5].iter().all(String::is_empty), "{rows:?}");
+        assert!(rows[5].starts_with('─'), "{rows:?}");
+        assert_eq!(rows[6], " plan does not exist. Create it?");
+        assert_eq!(rows[8..10], [" ❯ 1. Yes", "   2. No"]);
+        assert!(rows[11].starts_with(" ↑/↓"), "the bottom row: {rows:?}");
         assert!(!rows.iter().any(|r| r == "crystal:diary>"), "no prompt");
         // Typing goes to the question, not the line; PgUp still scrolls.
         assert!(matches!(type_text(&mut s, "ls"), Action::Nothing));
