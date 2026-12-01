@@ -1264,4 +1264,110 @@ mod tests {
             }
         }
     }
+
+    /// What the block menu's test does: a key, a right click at an
+    /// offset (snapped to a grapheme), or a mouse event on a menu entry
+    /// or off the menu.
+    #[derive(Debug)]
+    enum MenuInput {
+        Key(Key),
+        Open(usize),
+        Mouse(MouseEvent, Option<menu::Hit>),
+    }
+
+    fn any_menu_input() -> impl Strategy<Value = MenuInput> {
+        let event = prop::sample::select(
+            &[
+                MouseEvent::Press,
+                MouseEvent::Drag,
+                MouseEvent::Release,
+                MouseEvent::WheelUp,
+                MouseEvent::WheelDown,
+                MouseEvent::Move,
+                MouseEvent::RightPress,
+            ][..],
+        );
+        // Past the entries too: the menu must refuse those.
+        let hit = prop::option::of(prop_oneof![
+            (0..10usize).prop_map(menu::Hit::Main),
+            (0..16usize).prop_map(menu::Hit::Sub),
+        ]);
+        prop_oneof![
+            3 => any_key().prop_map(MenuInput::Key),
+            1 => any::<usize>().prop_map(MenuInput::Open),
+            3 => (event, hit).prop_map(|(event, hit)| MenuInput::Mouse(event, hit)),
+        ]
+    }
+
+    proptest! {
+        /// The block menu (decision 0085) under any keys, right clicks
+        /// and mouse events on any live note: no panic; the menu and the
+        /// link list are never open together; the menu's indexes stay in
+        /// its entries; whatever the menu itself takes only inserts text
+        /// (every byte before it kept, in order, around one insertion);
+        /// the cursor stays on a grapheme boundary.
+        #[test]
+        fn the_block_menu_only_inserts(
+            text in "[ab \r\n|#>`$é\u{301}-]{0,40}",
+            inputs in prop::collection::vec(any_menu_input(), 0..60),
+        ) {
+            let (mut ed, mut clip) = editor(&text);
+            ed.set_live(true);
+            let notes = crate::notes::tests::notes(Vec::new());
+            for input in inputs {
+                let before = ed.text().to_owned();
+                let taken = match input {
+                    // As `key_in` does: the menu first.
+                    MenuInput::Key(key) => {
+                        if ed.menu_key(&key).is_some() {
+                            true
+                        } else {
+                            ed.key_in(key, &mut clip, &notes);
+                            false
+                        }
+                    }
+                    MenuInput::Open(at) => {
+                        let starts: Vec<usize> = ed
+                            .text()
+                            .grapheme_indices(true)
+                            .map(|(i, _)| i)
+                            .chain([ed.text().len()])
+                            .collect();
+                        ed.open_menu(starts[at % starts.len()], (0, 0));
+                        false
+                    }
+                    MenuInput::Mouse(event, hit) => ed.menu_mouse(event, hit),
+                };
+                let after = ed.text();
+                if taken {
+                    let kept_start = before
+                        .bytes()
+                        .zip(after.bytes())
+                        .take_while(|(a, b)| a == b)
+                        .count();
+                    let kept_end = before
+                        .bytes()
+                        .rev()
+                        .zip(after.bytes().rev())
+                        .take_while(|(a, b)| a == b)
+                        .count()
+                        .min(before.len() - kept_start);
+                    prop_assert_eq!(kept_start + kept_end, before.len(), "{:?} to {:?}", before, after);
+                }
+                prop_assert!(ed.menu().is_none() || ed.suggestions().is_none());
+                if let Some(open) = ed.menu() {
+                    prop_assert!(open.main < menu::MAIN.len());
+                    if let Some(i) = open.sub {
+                        prop_assert!(open.submenu().is_some_and(|entries| i < entries.len()));
+                    }
+                }
+                let len = after.len();
+                prop_assert!(ed.cursor() <= len && after.is_char_boundary(ed.cursor()));
+                let on_grapheme = |at: usize| {
+                    at == len || after.grapheme_indices(true).any(|(i, _)| i == at)
+                };
+                prop_assert!(on_grapheme(ed.cursor()), "cursor inside a grapheme");
+            }
+        }
+    }
 }

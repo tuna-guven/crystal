@@ -90,7 +90,7 @@ leaves the build red names the step that fixes it.
 | BM10 (done) | `tests/vault.rs`: a pty test right-clicks a line with text, picks Heading ▸ H2 by keys and Callout ▸ Warning by hover and click, saves, and checks the viewer shows both in order; a right click in the callout opens nothing (the `j` after it is typed) | The acceptance check, automated |
 | BM11 (done) | `docs/guide/setup.md`: the `edit` row mentions the right-click menu | The guide matches |
 | BM12 (done) | This table and the status text above | |
-| BM13 | Security review of BM1 to BM10; every check in CLAUDE.md | |
+| BM13 (done) | Security review of BM1 to BM10 (commit bc3bf9d); every check in CLAUDE.md | Fixed: sums of rows and columns in `draw_menu` could overflow on a 65535-cell terminal and panic (release builds check overflow); a click read with a key before the next frame could hit a submenu no longer shown (`menu_at` now takes the open menu and hits nothing then); display math over several lines is refused too; a new proptest drives the menu and checks it only inserts (a mutant deleting bytes fails it) |
 
 Out of scope for now: a key that opens the menu, turning an existing
 line into a heading or list, wrapping a selection in a callout,

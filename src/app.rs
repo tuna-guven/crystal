@@ -476,7 +476,7 @@ fn run_loop(
                                 // The block menu (decision 0085) first: an
                                 // open one takes the mouse, unless it
                                 // passed it on (closed).
-                                let hit = e.view.menu_at(column, row);
+                                let hit = e.view.menu_at(e.editor.menu(), column, row);
                                 if e.editor.menu_mouse(event, hit) {
                                     continue;
                                 }

@@ -13,13 +13,19 @@
 //! The boxes stay in the text's rows (not over the name or the key
 //! line); a menu that does not fit is not drawn, and Esc still closes
 //! it. Where the boxes were drawn is kept (`View::menu`) only so the
-//! mouse finds the entry under a cell (`View::menu_at`).
+//! mouse finds the entry under a cell (`View::menu_at`), and only for
+//! the menu drawn: keys and clicks read together, before the next frame,
+//! can have moved or reopened it, and a click then hits nothing rather
+//! than an entry it was not on.
+//!
+//! Sums of rows or columns are checked: a terminal may be 65535 cells
+//! wide or tall, and an overflow would panic (release builds check).
 
 use pulldown_cmark::HeadingLevel;
 
 use super::View;
 use crate::editor::Editor;
-use crate::editor::menu::{Entry, Hit, Kind, MAIN, Sample};
+use crate::editor::menu::{Entry, Hit, Kind, MAIN, Menu, Sample};
 use crate::md::callout;
 use crate::md::render::{CODE_BG, heading_mark};
 use crate::ui::grid::{Color, Grid, Mods, Style, display_width};
@@ -34,12 +40,14 @@ const ARROW: &str = "▸";
 const DESCRIPTION_WIDTH: u16 = 30;
 const DESCRIPTION_ROWS: usize = 3;
 
-/// Where the last frame drew the menu: the main box, and the submenu's
-/// box with the index of the entry on its first row.
+/// Where the last frame drew the menu: the cell it opened at, the main
+/// box, and the submenu's box with the index of the entry on its first
+/// row and of the main entry it belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shown {
+    at: (u16, u16),
     main: Rect,
-    sub: Option<(Rect, usize)>,
+    sub: Option<(Rect, usize, usize)>,
 }
 
 impl View {
@@ -61,7 +69,7 @@ impl View {
         let x = menu.at.0.min(screen.right() - width);
         let y = menu.at.1.clamp(top, bottom - rows);
         let main = Rect::new(x, y, width, rows);
-        for (row, (i, entry)) in (y..).zip(MAIN.iter().enumerate()) {
+        for (row, (i, entry)) in (y..y + rows).zip(MAIN.iter().enumerate()) {
             draw_entry(grid, Rect::new(x, row, width, 1), entry, i == menu.main);
         }
         let sub = menu.submenu().and_then(|entries| {
@@ -70,7 +78,11 @@ impl View {
             if width > screen.width || rows == 0 {
                 return None;
             }
-            let x = if main.right() + width <= screen.right() {
+            let fits_right = main
+                .right()
+                .checked_add(width)
+                .is_some_and(|end| end <= screen.right());
+            let x = if fits_right {
                 main.right()
             } else if main.x >= width {
                 main.x - width
@@ -92,47 +104,59 @@ impl View {
                     menu.sub == Some(i),
                 );
             }
-            Some((Rect::new(x, y, width, rows), first))
+            Some((Rect::new(x, y, width, rows), first, menu.main))
         });
-        self.menu = Some(Shown { main, sub });
+        self.menu = Some(Shown {
+            at: menu.at,
+            main,
+            sub,
+        });
         // The description, under (or else above) both boxes.
-        let (left, right, high, low) =
-            sub.map_or((main.x, main.right(), main.y, main.bottom()), |(s, _)| {
+        let (left, right, high, low) = sub.map_or(
+            (main.x, main.right(), main.y, main.bottom()),
+            |(s, _, _)| {
                 (
                     main.x.min(s.x),
                     main.right().max(s.right()),
                     main.y.min(s.y),
                     main.bottom().max(s.bottom()),
                 )
-            });
+            },
+        );
         let width = (right - left).max(DESCRIPTION_WIDTH).min(screen.width);
         let lines = wrap(menu.described().description, usize::from(width - 2));
         let rows = u16::try_from(lines.len()).unwrap_or(u16::MAX);
-        let y = if low + rows <= bottom {
+        let y = if low.checked_add(rows).is_some_and(|end| end <= bottom) {
             low
-        } else if high >= top + rows {
+        } else if top.checked_add(rows).is_some_and(|start| high >= start) {
             high - rows
         } else {
             return;
         };
         let x = left.min(screen.right() - width);
-        for (row, line) in (y..).zip(lines) {
+        for (row, line) in (y..y + rows).zip(lines) {
             grid.fill(Rect::new(x, row, width, 1), DESCRIPTION);
             grid.put_str(x + 1, row, line, DESCRIPTION, width - 2);
         }
     }
 
-    /// The menu's entry drawn at the cell (`column`, `row`) in the last
-    /// frame, if any: a main entry, or one of the submenu shown.
-    pub fn menu_at(&self, column: u16, row: u16) -> Option<Hit> {
-        let shown = self.menu?;
+    /// The entry of `menu` (the editor's open one) drawn at the cell
+    /// (`column`, `row`) in the last frame, if any: a main entry, or one
+    /// of the submenu shown. Nothing if the last frame drew another menu
+    /// (opened at another cell), or a submenu `menu` no longer shows.
+    pub fn menu_at(&self, menu: Option<&Menu>, column: u16, row: u16) -> Option<Hit> {
+        let (shown, menu) = (self.menu?, menu?);
+        if shown.at != menu.at {
+            return None;
+        }
         let inside =
             |r: Rect| (r.x..r.right()).contains(&column) && (r.y..r.bottom()).contains(&row);
         if inside(shown.main) {
             return Some(Hit::Main(usize::from(row - shown.main.y)));
         }
-        let (sub, first) = shown.sub?;
-        inside(sub).then(|| Hit::Sub(first + usize::from(row - sub.y)))
+        let (sub, first, owner) = shown.sub?;
+        let same = menu.open && menu.main == owner;
+        (same && inside(sub)).then(|| Hit::Sub(first + usize::from(row - sub.y)))
     }
 }
 
@@ -250,7 +274,7 @@ mod tests {
 
     #[test]
     fn the_main_box_opens_at_the_click() {
-        let (_, view, grid) = menu_drawn("a", (3, 2), 60, 20);
+        let (ed, view, grid) = menu_drawn("a", (3, 2), 60, 20);
         let width = box_width(&MAIN, true);
         assert_eq!(width, 14);
         assert_eq!(text_at(&grid, 3, 2, width), " Heading    ▸ ");
@@ -270,10 +294,10 @@ mod tests {
             " A section title, six levels"
         );
         assert_eq!(text_at(&grid, 3, 11, 30).trim_end(), " deep.");
-        assert_eq!(view.menu_at(3, 2), Some(Hit::Main(0)));
-        assert_eq!(view.menu_at(16, 9), Some(Hit::Main(7)));
-        assert_eq!(view.menu_at(17, 2), None);
-        assert_eq!(view.menu_at(3, 10), None);
+        assert_eq!(view.menu_at(ed.menu(), 3, 2), Some(Hit::Main(0)));
+        assert_eq!(view.menu_at(ed.menu(), 16, 9), Some(Hit::Main(7)));
+        assert_eq!(view.menu_at(ed.menu(), 17, 2), None);
+        assert_eq!(view.menu_at(ed.menu(), 3, 10), None);
     }
 
     /// Callout's submenu beside the main box, each type on its tint with
@@ -291,7 +315,7 @@ mod tests {
         let warning = callout::look("warning");
         assert_eq!(grid.cell(15, 11).unwrap().style().bg, warning.tint());
         assert_eq!(grid.cell(15, 11).unwrap().style().fg, warning.color);
-        assert_eq!(view.menu_at(14, 11), Some(Hit::Sub(7)));
+        assert_eq!(view.menu_at(ed.menu(), 14, 11), Some(Hit::Sub(7)));
         // Headings in their styles.
         ed.menu_mouse(MouseEvent::Move, Some(Hit::Main(0)));
         ed.menu_mouse(MouseEvent::Move, Some(Hit::Sub(1)));
@@ -342,7 +366,7 @@ mod tests {
         let mut grid = drawn(&mut ed, &mut view, 60, 12);
         view.draw_menu(&mut grid, &ed);
         let Some(Shown {
-            sub: Some((sub, first)),
+            sub: Some((sub, first, _)),
             ..
         }) = view.menu
         else {
@@ -350,13 +374,62 @@ mod tests {
         };
         assert_eq!(first + usize::from(sub.height), 13);
         assert_eq!(
-            view.menu_at(sub.x, sub.bottom() - 1),
+            view.menu_at(ed.menu(), sub.x, sub.bottom() - 1),
             Some(Hit::Sub(12)),
             "the highlight on the last row"
         );
         let (_, view, grid) = menu_drawn("a", (0, 1), 60, 6);
         assert_eq!(view.menu, None);
         assert!(!text_at(&grid, 0, 1, 20).contains("Heading"));
+    }
+
+    /// A click read with a key or another click before the next frame:
+    /// on a submenu the menu no longer shows, or on a menu opened at
+    /// another cell, it hits nothing.
+    #[test]
+    fn stale_frames_hit_nothing() {
+        let (mut ed, mut view, _) = menu_drawn("a", (0, 1), 60, 24);
+        ed.menu_mouse(MouseEvent::Move, Some(Hit::Main(3)));
+        let mut grid = drawn(&mut ed, &mut view, 60, 24);
+        view.draw_menu(&mut grid, &ed);
+        assert_eq!(view.menu_at(ed.menu(), 14, 11), Some(Hit::Sub(7)));
+        // Down: Quote highlighted, Callout's submenu gone, not yet drawn.
+        ed.menu_key(&Key::Down);
+        assert_eq!(view.menu_at(ed.menu(), 14, 11), None);
+        assert_eq!(view.menu_at(ed.menu(), 0, 2), Some(Hit::Main(1)));
+        // List's submenu where Callout's was drawn: still nothing there.
+        for _ in 0..3 {
+            ed.menu_key(&Key::Up);
+        }
+        ed.menu_key(&Key::Right);
+        assert_eq!(ed.menu().map(|m| (m.main, m.open)), Some((1, true)));
+        assert_eq!(view.menu_at(ed.menu(), 14, 4), None);
+        // Opened again at another cell: the old boxes are not its.
+        ed.open_menu(0, (20, 5));
+        assert_eq!(view.menu_at(ed.menu(), 0, 2), None);
+        assert_eq!(view.menu_at(None, 0, 2), None);
+    }
+
+    /// A terminal 65535 cells wide or tall: the boxes at its right and
+    /// bottom edges, no overflow.
+    #[test]
+    fn the_largest_screens() {
+        for (width, height, cell) in [
+            (u16::MAX, 30, (u16::MAX - 1, 1)),
+            (40, u16::MAX, (0, u16::MAX - 2)),
+        ] {
+            let mut ed = Editor::new("a").unwrap();
+            ed.set_live(true);
+            ed.open_menu(0, cell);
+            ed.menu_mouse(MouseEvent::Move, Some(Hit::Main(3)));
+            let mut view = View::live();
+            let mut grid = Grid::new(width, height);
+            // The text's area as `draw` would set it, to the last row.
+            view.area = Some(Rect::new(0, 1, width, height - 1));
+            view.draw_menu(&mut grid, &ed);
+            let shown = view.menu.expect("drawn");
+            assert!(shown.main.right() <= width && shown.main.bottom() <= height);
+        }
     }
 
     #[test]

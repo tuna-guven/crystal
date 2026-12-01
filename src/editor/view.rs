@@ -340,8 +340,8 @@ impl View {
     /// Whether a right click at `at` in `text` may open the block menu
     /// (decision 0085): only in live mode, for a note live mode draws
     /// (`LIVE_MAX`), and not on a line of a fenced or indented code
-    /// block, a table, the frontmatter or a callout, where a block would
-    /// land inside it. Parsed afresh from the text, not taken from the
+    /// block, a table, the frontmatter, a callout or display math over
+    /// several lines, where a block would land inside it. Parsed afresh from the text, not taken from the
     /// last frame, which may be a key behind.
     pub fn menu_allowed(&self, text: &str, at: usize) -> bool {
         use pulldown_cmark::{Event, Tag};
@@ -372,6 +372,10 @@ impl View {
         }
         !crate::md::events(text).any(|(event, range)| match event {
             Event::Start(Tag::CodeBlock(_) | Tag::Table(_)) => on_line(&range),
+            // `$$` on lines of their own; one inside a line is no block.
+            Event::DisplayMath(_) => {
+                on_line(&range) && text.get(range.clone()).is_some_and(|m| m.contains('\n'))
+            }
             Event::Start(Tag::BlockQuote(_)) => {
                 on_line(&range) && crate::md::callout::callout(text, range.start).is_some()
             }
@@ -1115,6 +1119,20 @@ mod tests {
             assert!(!view.menu_allowed(text, at(line)), "{line:?}");
         }
         assert!(!view.menu_allowed(text, 0), "the frontmatter's fence");
+        // Display math on its own lines is refused, inline math is not.
+        let math = "$$\nx^2\n$$\n\nsee $$y$$ here\n";
+        for (line, allowed) in [
+            ("$$\nx", false),
+            ("x^2", false),
+            ("$$\n\n", false),
+            ("see", true),
+        ] {
+            assert_eq!(
+                view.menu_allowed(math, math.find(line).unwrap()),
+                allowed,
+                "{line:?}"
+            );
+        }
         assert!(!View::default().menu_allowed("para", 0), "not live");
         assert!(!view.menu_allowed("para", 5), "past the end");
     }

@@ -1296,4 +1296,4 @@ blocks (headings, lists, table, callouts, quote, code, math, divider);
 choosing one inserts its template on the clicked line if empty, else
 below it, and never changes text already there. Only the right button's
 press is decoded; the menu holds no note text and does not open in a
-code block, table, frontmatter or callout.
+code block, table, frontmatter, callout or display math.
