@@ -84,8 +84,8 @@ pub enum Key {
     },
 }
 
-/// What a mouse report says. Only the left button and the wheel are
-/// kept, without Shift, Alt or Ctrl.
+/// What a mouse report says. Only the left button, the wheel and the
+/// right button's press are kept, without Shift, Alt or Ctrl.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MouseEvent {
     Press,
@@ -97,6 +97,9 @@ pub enum MouseEvent {
     /// Moved with no button held: reported only in the viewer's mode
     /// (decision 0076), and never activity for auto-lock.
     Move,
+    /// The right button pressed: live mode's block menu (decision 0085).
+    /// Its release and drags are dropped, so it is one report a click.
+    RightPress,
 }
 
 /// Typed text: shown only as a kind, never its content.
@@ -511,7 +514,8 @@ fn channel(digits: &[u8]) -> Option<u32> {
 /// After `ESC [ <`: an SGR mouse report, `button ; column ; row` then
 /// `M` (pressed or moved) or `m` (released) (decision 0073). Button 0 is
 /// the left one, +32 when moved (35: moved with none held), 64 and 65
-/// the wheel; any other button,
+/// the wheel, 2 the right one, its press only (decision 0085); any other
+/// button, a right release or drag,
 /// or a modifier (+4, +8, +16), drops the report. Columns and rows count
 /// from 1 and have at most 5 digits; anything else drops it.
 fn mouse(params: &[u8], last: u8) -> Decoded {
@@ -528,6 +532,7 @@ fn mouse(params: &[u8], last: u8) -> Decoded {
         (35, b'M') => MouseEvent::Move,
         (64, b'M') => MouseEvent::WheelUp,
         (65, b'M') => MouseEvent::WheelDown,
+        (2, b'M') => MouseEvent::RightPress,
         _ => return Decoded::Drop,
     };
     match (column.checked_sub(1), row.checked_sub(1)) {
@@ -739,13 +744,14 @@ mod tests {
     #[test]
     fn mouse_reports() {
         use MouseEvent::*;
-        let cases: [(&[u8], MouseEvent, u16, u16); 7] = [
+        let cases: [(&[u8], MouseEvent, u16, u16); 8] = [
             (b"\x1b[<0;1;1M", Press, 0, 0),
             (b"\x1b[<32;10;3M", Drag, 9, 2),
             (b"\x1b[<0;10;3m", Release, 9, 2),
             (b"\x1b[<64;5;7M", WheelUp, 4, 6),
             (b"\x1b[<65;5;7M", WheelDown, 4, 6),
             (b"\x1b[<35;8;2M", Move, 7, 1),
+            (b"\x1b[<2;4;9M", RightPress, 3, 8),
             (b"\x1b[<0;65535;65535M", Press, 65534, 65534),
         ];
         for (bytes, event, column, row) in cases {
@@ -762,9 +768,12 @@ mod tests {
     /// after it is the only key.
     #[test]
     fn refused_mouse_reports_leave_nothing() {
-        let refused: [&[u8]; 19] = [
+        let refused: [&[u8]; 22] = [
             b"\x1b[<1;1;1M",      // middle button
-            b"\x1b[<2;1;1M",      // right button
+            b"\x1b[<2;1;1m",      // right button released
+            b"\x1b[<34;1;1M",     // dragged with the right button
+            b"\x1b[<6;1;1M",      // right button with Shift
+            b"\x1b[<18;1;1M",     // right button with Ctrl
             b"\x1b[<3;1;1M",      // no button
             b"\x1b[<4;1;1M",      // Shift
             b"\x1b[<8;1;1M",      // Alt

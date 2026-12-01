@@ -265,6 +265,8 @@ fn run_loop(
                         // The link suggestions over it, named from the
                         // session's notes (borrowed, never copied).
                         e.view.draw_suggestions(grid, &e.editor, notes);
+                        // The block menu over both (decision 0085).
+                        e.view.draw_menu(grid, &e.editor);
                     }
                 },
             }
@@ -471,6 +473,24 @@ fn run_loop(
                             // Live mode first: a heading's marker, or a
                             // link to follow (steps LF2, LF3).
                             if let Key::Mouse { event, column, row } = key {
+                                // The block menu (decision 0085) first: an
+                                // open one takes the mouse, unless it
+                                // passed it on (closed).
+                                let hit = e.view.menu_at(column, row);
+                                if e.editor.menu_mouse(event, hit) {
+                                    continue;
+                                }
+                                // A right click opens it in live mode,
+                                // where a block may go; it is nothing else.
+                                if event == MouseEvent::RightPress {
+                                    let text = e.editor.text();
+                                    let at = e.view.position_at(text, column, row, false);
+                                    if let Some(at) = at.filter(|&at| e.view.menu_allowed(text, at))
+                                    {
+                                        e.editor.open_menu(at, (column, row));
+                                    }
+                                    continue;
+                                }
                                 match e.view.mouse(&e.editor, event, column, row) {
                                     Click::Taken => continue,
                                     Click::Fold { cursor } | Click::Jump { cursor } => {

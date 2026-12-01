@@ -1575,6 +1575,51 @@ fn link_suggestions_complete_links_by_key_and_click() {
     assert!(viewed.contains("garden and plan"), "{viewed:?}");
 }
 
+/// The block menu (decision 0085): a right click on `intro` opens it,
+/// → Down Enter inserts an H2 below; a second right click there, the
+/// mouse over Callout and a click on Warning insert a callout; a right
+/// click in the callout opens nothing, so the `j` after it is typed.
+/// Viewed, the note shows the callout, then the heading.
+#[test]
+fn the_block_menu_inserts_blocks() {
+    let (home, _) = home_with_vault("block_menu");
+    let mut steps = pass_step(&code(&home));
+    steps.push((SHELL_READY, b"edit today\r".to_vec()));
+    steps.push(("confirm", b"\r".to_vec()));
+    // `  intro` on row 2 (1-based), from column 3. The menu's main box
+    // opens at the click (column 5), Heading ▸ on its first row.
+    steps.push(("Ctrl+S save", b"intro\x1b[<2;5;2M".to_vec()));
+    steps.push(("Heading", b"\x1b[C\x1b[B\rTitle".to_vec()));
+    // Again on `intro`: Callout is the main box's fourth row (row 5); its
+    // submenu right of the box (columns 19 to 30), Warning its eighth
+    // row (row 12).
+    steps.push(("Title", b"\x1b[<2;5;2M".to_vec()));
+    steps.push(("Callout", b"\x1b[<35;6;5M".to_vec()));
+    steps.push(("Warning", b"\x1b[<0;22;12M\x1b[<0;22;12mcareful".to_vec()));
+    // `intro`, a blank row, the callout's title and body (row 5): a right
+    // click there opens nothing.
+    steps.push(("careful", b"\x1b[<2;8;5Mj\x13".to_vec()));
+    steps.push(("Saved.", b"\x11".to_vec()));
+    steps.push((SHELL_READY, b"view today\r".to_vec()));
+    steps.push(("q shell", b"q".to_vec()));
+    steps.push((SHELL_READY, b"quit\r".to_vec()));
+    let cmd = format!("stty rows 24 cols 80; exec '{BIN}' unlock diary");
+    let (ok, output) = dialog(&cmd, &home, &steps);
+    assert!(ok, "{output}");
+    // The viewer's frame, after the save (the shell's line `view today`
+    // is drawn again only after it).
+    let viewed = visible(&output[output.rfind("Saved.").unwrap()..]);
+    let at = |word: &str| {
+        viewed
+            .find(word)
+            .unwrap_or_else(|| panic!("{word}: {viewed:?}"))
+    };
+    // Words come in pieces: `int` of `intro`.
+    assert!(at("int") < at("Warning"), "{viewed:?}");
+    assert!(at("Warning") < at("carefulj"), "{viewed:?}");
+    assert!(at("carefulj") < at("Title"), "{viewed:?}");
+}
+
 /// Creates the Markdown note `name` holding `body`, one session.
 fn create_note(home: &Path, name: &str, body: &str) {
     let mut steps = pass_step(&code(home));

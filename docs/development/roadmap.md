@@ -1,6 +1,6 @@
 # Roadmap
 
-## Status (2026-11-20)
+## Status (2026-12-01)
 
 | Phase | State |
 | --- | --- |
@@ -29,10 +29,73 @@ note rendered, the cursor's line where it was, Ctrl+Q saves and closes), creatin
 "Create it?" in a panel below the output (`rm` asks there too); a note's
 type is shown dimmed after every name. In the editor the
 mouse places the cursor, selects (drag, double and triple click) and
-scrolls; after `[[` it suggests notes to link, filtered as you type.
+scrolls; after `[[` it suggests notes to link, filtered as you type; in
+live mode a right click opens a menu that inserts Markdown blocks
+(decision 0085).
 `edit` shows a Markdown note's Markdown styled on every line but the
 cursor's, as in Obsidian's live preview (live mode); a text note shows
 as written.
+
+## Steps BM0 to BM13 (a right-click menu that inserts Markdown blocks; done)
+
+Asked 2026-12-01: a right click in live mode opens a menu of Markdown
+blocks. Hovering over an entry with `▸` opens its submenu: Heading (H1 to
+H6), List (bulleted, numbered, task), Callout (note, abstract, info,
+todo, tip, success, question, warning, failure, danger, bug, example,
+quote, secret; no aliases). The other entries are Table (3 columns, a
+header and one empty row), Quote, Code block, Math block (`$$`) and
+Divider (`---`). Each submenu entry is drawn in its own look: a heading
+in its level's style, a callout on its tint with its icon. Under the
+submenu, a short written description of the highlighted entry. A click
+or Enter inserts the block. ↑/↓ or j/k move, → or hover opens a
+submenu, ← goes back, Esc or a click outside closes; any other key
+closes the menu and does what it always does, as with the `[[` list.
+
+The user's choices (after a complexity warning: about 900 to 1100 lines
+with tests, no security benefit, usability only): two levels with hover
+(option A); right click only, no key for now; the menu does not open on
+a line in a fenced code block, a table, the frontmatter or a callout;
+live mode only (Markdown notes), not `.txt` notes or the viewer.
+
+The right click places the cursor as a left click does. On an empty line
+the block goes there; otherwise it goes on a new line below, after a
+blank line. The cursor lands where you type: after `## `, in a callout's
+body, in the table's first cell, between a code block's fences.
+
+Security: no dependency, syscall, file or process. The menu holds only
+fixed text (labels, descriptions, templates), never note text. It only
+inserts: the text before and after the insertion point stays byte for
+byte. The insertion goes through the buffer's ordinary edit, so one
+Ctrl+Z undoes it and the zeroizing buffer holds it like typed text. The
+decoder keeps only the right button's press; its release, a drag with
+it, and the right button with a modifier are still dropped, and the
+`keys` fuzz target covers the decoder. The menu goes with the editor on
+lock and auto-lock, closes on Ctrl+Q and Ctrl+E (as on any key it does
+not take), and is drawn again to fit after a resize. In Ptyxis, Shift+right-click
+still opens the terminal's own menu. One file per step; a step that
+leaves the build red names the step that fixes it.
+
+| Step | What | Why |
+| --- | --- | --- |
+| BM0 (done) | `docs/decisions.md`: decision 0085 (a sentence or two: right click in live mode opens a menu that inserts fixed Markdown blocks, insert only); 0073's "only the left button" names 0085 | The log states what is in force |
+| BM1 (done) | `src/shell/keys.rs`: `MouseEvent::RightPress` (button 2, `M`); the right button's release, drags and modifiers still dropped; the refused-report test moves the right press to the accepted ones and adds its release to the refused | The editor can see a right click |
+| BM2 (done) | `src/editor/menu.rs` (new): the catalogue as a fixed table (label, description, template with its cursor offset, or a submenu); `Menu` holds the highlighted entry, the open submenu and its highlight; `key` gives Stay, Insert(template), Close or Pass; unit tests. Compiles once BM4 registers it | The menu as a terminal-free state machine, like the `[[` list |
+| BM3 (done) | `src/editor/menu/place.rs` (new): where a template goes in the text (an empty line, or a new line below after a blank line) and where the cursor ends; unit tests and a proptest that the text around the insertion is unchanged | Insertion as a pure function, checked on its own |
+| BM4 (done) | `src/editor.rs`: `mod menu`; `Editor` holds `Option<Menu>`; `open_menu(at)` places the cursor and opens it; inserting goes through the buffer's edit (one undo step); `menu()` for drawing; `menu_mouse` for the mouse; a key it does not take (Ctrl+Q, Ctrl+E too) closes it | The editor owns the menu |
+| BM5 (done) | `src/editor/suggest.rs`: `key_in` hands keys to an open menu first (any other key closes it and goes on); the mouse reaches it from `app.rs` (`Editor::menu_mouse`), before the view; `Menu::key` takes `&Key` (a paste is not `Copy`) | Keys and the mouse reach the menu |
+| BM6 (not needed) | `src/md/callout.rs`: the icon and look of a type made usable outside the module, if they are not already | `md::callout::look` was already public |
+| BM7 (done) | `src/editor/view/menu.rs` (new): draws the main box at the click, the submenu beside it (left when there is no room right, moved up to fit), entries in their own style, the description under the submenu; keeps where each entry was drawn for `menu_at(column, row)`; text through `Grid::put_str` | The menu on screen |
+| BM8 (done) | `src/editor/view.rs`: `mod menu`; `View::menu_allowed(text, at)` refuses lines in a code block, a table, the frontmatter or a callout, parsed afresh (the last frame may be a key behind), and notes over `LIVE_MAX`; the drawn menu forgotten on the next frame without it | The menu opens only where a block can go |
+| BM9 (done) | `src/app.rs`: in live mode a right press opens the menu where allowed; hover (`Move`) and clicks go to it; `draw_menu` after the suggestions; a right press counts as activity for auto-lock | The menu wired in |
+| BM10 (done) | `tests/vault.rs`: a pty test right-clicks a line with text, picks Heading ▸ H2 by keys and Callout ▸ Warning by hover and click, saves, and checks the viewer shows both in order; a right click in the callout opens nothing (the `j` after it is typed) | The acceptance check, automated |
+| BM11 (done) | `docs/guide/setup.md`: the `edit` row mentions the right-click menu | The guide matches |
+| BM12 (done) | This table and the status text above | |
+| BM13 | Security review of BM1 to BM10; every check in CLAUDE.md | |
+
+Out of scope for now: a key that opens the menu, turning an existing
+line into a heading or list, wrapping a selection in a callout,
+footnotes, inline formatting (bold, highlight), the menu in `.txt`
+notes or the viewer.
 
 ## Steps QP1 to QP9 (questions as a panel; Markdown only for new notes; done)
 

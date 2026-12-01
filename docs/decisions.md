@@ -1001,8 +1001,8 @@ the padding, which would draw the table as written; and
 the wheel scrolls the screen, not the cursor. A selection made by the
 mouse is copied into Crystal's clipboard on release, as written; a copy
 across a table's cells (also Ctrl+C) takes its rows whole, its header in
-front. Any other button, a held modifier and a report
-that does not parse are dropped; a report inside a bracketed paste is
+front. Any other button (but the right one in live mode,
+[0085](#0085)), a held modifier and a report that does not parse are dropped; a report inside a bracketed paste is
 pasted text ([0047](#0047)). Reports carry a button and a cell, never
 note text, and no note text enters the sequences that turn the mode on
 and off. The viewer and the Ctrl+E preview take the mouse their own way
@@ -1288,3 +1288,12 @@ already did ([0048](#0048)); Esc or Ctrl+C ends it. No count or delay:
 each try costs scrypt's seconds, and a copy of `identity.age` is guessed
 offline without Crystal anyway. Every other failure still exits
 ([0023](#0023)), and `passwd` keeps one try.
+
+## 0085 A right click in live mode inserts a Markdown block {#0085}
+
+*2026-12-01.* In live mode a right click opens a menu of fixed Markdown
+blocks (headings, lists, table, callouts, quote, code, math, divider);
+choosing one inserts its template on the clicked line if empty, else
+below it, and never changes text already there. Only the right button's
+press is decoded; the menu holds no note text and does not open in a
+code block, table, frontmatter or callout.

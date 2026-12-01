@@ -33,7 +33,8 @@
 //! smaller, and a kept count would need keeping in step with every edit.
 //!
 //! The list of link suggestions is drawn over the frame after it
-//! (`suggestions.rs`).
+//! (`suggestions.rs`), and so is the block menu (`menu.rs`, decision
+//! 0085), which opens only where a block may go (`View::menu_allowed`).
 //!
 //! The mouse (decision 0073) finds the grapheme drawn at a cell by
 //! walking the rows of the last frame again (`View::position_at`), the
@@ -50,7 +51,7 @@
 //! width, the escapes of decision 0037); `rows` the row walk every
 //! drawing, scroll and click goes through; `look` live mode's look of a
 //! frame; `fold` folded sections; `table` boxed tables; `suggestions` the
-//! link list. This file keeps `View`: the state between frames, drawing
+//! link list; `menu` the block menu. This file keeps `View`: the state between frames, drawing
 //! a frame, scrolling, and the mouse.
 
 use std::ops::Range;
@@ -61,6 +62,7 @@ use zeroize::Zeroizing;
 mod fold;
 mod glyph;
 mod look;
+mod menu;
 mod rows;
 mod suggestions;
 mod table;
@@ -175,6 +177,9 @@ pub struct View {
     /// Where the last frame drew the suggestion list, and the list entry
     /// on its first row, for the mouse; `None` when it was not drawn.
     list: Option<(Rect, usize)>,
+    /// Where the last frame drew the block menu, for the mouse; `None`
+    /// when it was not drawn.
+    menu: Option<menu::Shown>,
     /// Live mode: markup styled on lines away from the cursor (steps
     /// LE1 to LE7).
     live: bool,
@@ -330,6 +335,48 @@ impl View {
     /// Whether this view was opened live (a Markdown note).
     pub fn is_live(&self) -> bool {
         self.live
+    }
+
+    /// Whether a right click at `at` in `text` may open the block menu
+    /// (decision 0085): only in live mode, for a note live mode draws
+    /// (`LIVE_MAX`), and not on a line of a fenced or indented code
+    /// block, a table, the frontmatter or a callout, where a block would
+    /// land inside it. Parsed afresh from the text, not taken from the
+    /// last frame, which may be a key behind.
+    pub fn menu_allowed(&self, text: &str, at: usize) -> bool {
+        use pulldown_cmark::{Event, Tag};
+        if !self.live || text.len() > LIVE_MAX || at > text.len() {
+            return false;
+        }
+        let bytes = text.as_bytes();
+        let start = bytes[..at]
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(0, |i| i + 1);
+        let end = bytes[at..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(bytes.len(), |i| at + i);
+        // A block's range without its last line break: the line after it
+        // is not in it.
+        let on_line = |r: &Range<usize>| {
+            let block_end = if bytes.get(r.end.wrapping_sub(1)) == Some(&b'\n') {
+                r.end - 1
+            } else {
+                r.end
+            };
+            r.start <= end && start <= block_end
+        };
+        if crate::md::frontmatter(text).is_some_and(|f| on_line(&f.all)) {
+            return false;
+        }
+        !crate::md::events(text).any(|(event, range)| match event {
+            Event::Start(Tag::CodeBlock(_) | Tag::Table(_)) => on_line(&range),
+            Event::Start(Tag::BlockQuote(_)) => {
+                on_line(&range) && crate::md::callout::callout(text, range.start).is_some()
+            }
+            _ => false,
+        })
     }
 
     /// Draws `editor` on `grid`, with `name` on the top row, and tells the
@@ -1038,6 +1085,38 @@ mod tests {
         let mut grid = Grid::new(width, height);
         view.draw(&mut grid, ed, "work/plan", settings);
         grid
+    }
+
+    /// The block menu opens on text and blank lines, in a list or a plain
+    /// quote, but not on a line of a code block (its fences too), a
+    /// table, the frontmatter or a callout; only in live mode.
+    #[test]
+    fn the_block_menu_opens_only_where_a_block_may_go() {
+        let text = "---\ntags: a\n---\npara\n\n```\ncode\n```\n\n    indented\n\n\
+                    | a | b |\n| --- | --- |\n| 1 | 2 |\n\n> [!note]\n> body\n\n> quote\n\n- item\n";
+        let view = View::live();
+        let at = |line: &str| text.find(line).unwrap();
+        for line in ["para", "\n\n```", "> quote", "- item"] {
+            assert!(view.menu_allowed(text, at(line)), "{line:?}");
+        }
+        assert!(view.menu_allowed(text, text.len()), "the end");
+        for line in [
+            "tags",
+            "```\ncode",
+            "code",
+            "```\n\n ",
+            "indented",
+            "| a",
+            "| ---",
+            "| 1",
+            "> [!note]",
+            "> body",
+        ] {
+            assert!(!view.menu_allowed(text, at(line)), "{line:?}");
+        }
+        assert!(!view.menu_allowed(text, 0), "the frontmatter's fence");
+        assert!(!View::default().menu_allowed("para", 0), "not live");
+        assert!(!view.menu_allowed("para", 5), "past the end");
     }
 
     /// Cells map back to the grapheme drawn there (decision 0073): the

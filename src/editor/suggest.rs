@@ -110,6 +110,11 @@ impl Editor {
     /// disarms Ctrl+Q, like any key that is not typing.
     pub fn key_in(&mut self, key: Key, clipboard: &mut Clipboard, notes: &Notes) -> EditorAction {
         self.block_request = None;
+        // The block menu (decision 0085) first: the list is never open
+        // with it, and a key it takes must not reopen the list.
+        if let Some(action) = self.menu_key(&key) {
+            return action;
+        }
         let list_key = matches!(key, Key::Up | Key::Down | Key::Enter | Key::Tab | Key::Esc);
         if list_key && let Some(list) = &mut self.suggestions {
             // Cleared first: choosing can leave a notice.
@@ -180,8 +185,9 @@ impl Editor {
             MouseEvent::WheelUp | MouseEvent::WheelDown => {
                 list.step(event == MouseEvent::WheelDown)
             }
-            // No drag starts on the list: nothing to do.
-            MouseEvent::Drag | MouseEvent::Release | MouseEvent::Move => {}
+            // No drag starts on the list, and a right click is not the
+            // list's: nothing to do.
+            MouseEvent::Drag | MouseEvent::Release | MouseEvent::Move | MouseEvent::RightPress => {}
         }
         self.quit_armed = false;
         self.last_press = None;

@@ -1,0 +1,370 @@
+//! The block menu (decision 0085, `editor::menu`), drawn over the frame
+//! after it (`View::draw_menu`), like the list of link suggestions: a
+//! gray box of the main entries with its top left at the cell right
+//! clicked, moved left and up to fit; the submenu shown beside it, right
+//! of it or else left of it, its first row level with its main entry;
+//! under both (or else above them), the highlighted entry's description
+//! in italics. Each entry shows what it makes: a heading in its level's
+//! icon and style (`heading_mark`), a callout on its tint with its icon
+//! and its title's style (`md::callout::look`); the highlight is
+//! reversed. A submenu too tall for the screen shows the rows around its
+//! highlight. All of it is fixed text, put through `Grid::put_str`.
+//!
+//! The boxes stay in the text's rows (not over the name or the key
+//! line); a menu that does not fit is not drawn, and Esc still closes
+//! it. Where the boxes were drawn is kept (`View::menu`) only so the
+//! mouse finds the entry under a cell (`View::menu_at`).
+
+use pulldown_cmark::HeadingLevel;
+
+use super::View;
+use crate::editor::Editor;
+use crate::editor::menu::{Entry, Hit, Kind, MAIN, Sample};
+use crate::md::callout;
+use crate::md::render::{CODE_BG, heading_mark};
+use crate::ui::grid::{Color, Grid, Mods, Style, display_width};
+use crate::ui::layout::Rect;
+
+/// The boxes' rows: the suggestion list's gray and foreground.
+const BOX: Style = Style::PLAIN.fg(Color::Indexed(255)).bg(CODE_BG);
+const DESCRIPTION: Style = BOX.mods(Mods::ITALIC);
+/// After a main entry that has a submenu, at the box's right edge.
+const ARROW: &str = "▸";
+/// The description's least width, and its most rows.
+const DESCRIPTION_WIDTH: u16 = 30;
+const DESCRIPTION_ROWS: usize = 3;
+
+/// Where the last frame drew the menu: the main box, and the submenu's
+/// box with the index of the entry on its first row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shown {
+    main: Rect,
+    sub: Option<(Rect, usize)>,
+}
+
+impl View {
+    /// Draws the editor's block menu over the frame `draw` just made (see
+    /// the module comment). Nothing when it is closed or does not fit.
+    pub fn draw_menu(&mut self, grid: &mut Grid, editor: &Editor) {
+        self.menu = None;
+        let (Some(menu), Some(area)) = (editor.menu(), self.area) else {
+            return;
+        };
+        let screen = grid.area();
+        let (top, bottom) = (area.y, area.bottom());
+        let height = bottom.saturating_sub(top);
+        let width = box_width(&MAIN, true);
+        let rows = u16::try_from(MAIN.len()).unwrap_or(u16::MAX);
+        if width > screen.width || rows > height {
+            return;
+        }
+        let x = menu.at.0.min(screen.right() - width);
+        let y = menu.at.1.clamp(top, bottom - rows);
+        let main = Rect::new(x, y, width, rows);
+        for (row, (i, entry)) in (y..).zip(MAIN.iter().enumerate()) {
+            draw_entry(grid, Rect::new(x, row, width, 1), entry, i == menu.main);
+        }
+        let sub = menu.submenu().and_then(|entries| {
+            let width = box_width(entries, false);
+            let rows = u16::try_from(entries.len()).unwrap_or(u16::MAX).min(height);
+            if width > screen.width || rows == 0 {
+                return None;
+            }
+            let x = if main.right() + width <= screen.right() {
+                main.right()
+            } else if main.x >= width {
+                main.x - width
+            } else {
+                screen.right() - width
+            };
+            let level = main.y + u16::try_from(menu.main).unwrap_or(0);
+            let y = level.min(bottom - rows);
+            // The highlight stays in view when not every row fits.
+            let first = menu
+                .sub
+                .map_or(0, |h| (h + 1).saturating_sub(usize::from(rows)));
+            for (row, i) in (y..y + rows).zip(first..) {
+                let entry = entries.get(i)?;
+                draw_entry(
+                    grid,
+                    Rect::new(x, row, width, 1),
+                    entry,
+                    menu.sub == Some(i),
+                );
+            }
+            Some((Rect::new(x, y, width, rows), first))
+        });
+        self.menu = Some(Shown { main, sub });
+        // The description, under (or else above) both boxes.
+        let (left, right, high, low) =
+            sub.map_or((main.x, main.right(), main.y, main.bottom()), |(s, _)| {
+                (
+                    main.x.min(s.x),
+                    main.right().max(s.right()),
+                    main.y.min(s.y),
+                    main.bottom().max(s.bottom()),
+                )
+            });
+        let width = (right - left).max(DESCRIPTION_WIDTH).min(screen.width);
+        let lines = wrap(menu.described().description, usize::from(width - 2));
+        let rows = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+        let y = if low + rows <= bottom {
+            low
+        } else if high >= top + rows {
+            high - rows
+        } else {
+            return;
+        };
+        let x = left.min(screen.right() - width);
+        for (row, line) in (y..).zip(lines) {
+            grid.fill(Rect::new(x, row, width, 1), DESCRIPTION);
+            grid.put_str(x + 1, row, line, DESCRIPTION, width - 2);
+        }
+    }
+
+    /// The menu's entry drawn at the cell (`column`, `row`) in the last
+    /// frame, if any: a main entry, or one of the submenu shown.
+    pub fn menu_at(&self, column: u16, row: u16) -> Option<Hit> {
+        let shown = self.menu?;
+        let inside =
+            |r: Rect| (r.x..r.right()).contains(&column) && (r.y..r.bottom()).contains(&row);
+        if inside(shown.main) {
+            return Some(Hit::Main(usize::from(row - shown.main.y)));
+        }
+        let (sub, first) = shown.sub?;
+        inside(sub).then(|| Hit::Sub(first + usize::from(row - sub.y)))
+    }
+}
+
+/// An entry's icon (if any) and style, before the highlight.
+fn look(entry: &Entry) -> (&'static str, Style) {
+    match entry.sample {
+        Sample::Plain => ("", BOX),
+        Sample::Heading(level) => {
+            let level = match level {
+                1 => HeadingLevel::H1,
+                2 => HeadingLevel::H2,
+                3 => HeadingLevel::H3,
+                4 => HeadingLevel::H4,
+                5 => HeadingLevel::H5,
+                _ => HeadingLevel::H6,
+            };
+            let (icon, style) = heading_mark(level);
+            (icon, style.bg(CODE_BG))
+        }
+        Sample::Callout(name) => {
+            let look = callout::look(name);
+            (look.icon, look.title().bg(look.tint()))
+        }
+    }
+}
+
+/// Columns for the entries: a space each side, the icon (and the space
+/// after a callout's), the label, and with `arrows` room for ` ▸`.
+fn box_width(entries: &[Entry], arrows: bool) -> u16 {
+    let widest = entries
+        .iter()
+        .map(|entry| {
+            let (icon, _) = look(entry);
+            let gap = usize::from(matches!(entry.sample, Sample::Callout(_)));
+            display_width(icon) + gap + display_width(entry.label)
+        })
+        .max()
+        .unwrap_or(0);
+    let arrow = if arrows { 1 + display_width(ARROW) } else { 0 };
+    u16::try_from(widest + 2 + arrow).unwrap_or(u16::MAX)
+}
+
+/// One entry on the row `row` (one row high), reversed if highlighted.
+fn draw_entry(grid: &mut Grid, row: Rect, entry: &Entry, highlighted: bool) {
+    let (icon, mut style) = look(entry);
+    if highlighted {
+        style = style.mods(style.mods.union(Mods::REVERSED));
+    }
+    grid.fill(row, style);
+    let mut column = row.x + 1;
+    let mut left = row.width.saturating_sub(2);
+    let gap = if matches!(entry.sample, Sample::Callout(_)) {
+        " "
+    } else {
+        ""
+    };
+    for part in [icon, gap, entry.label] {
+        let used = grid.put_str(column, row.y, part, style, left);
+        column += used;
+        left -= used;
+    }
+    if matches!(entry.kind, Kind::Sub(_)) {
+        grid.put_str(row.right() - 2, row.y, ARROW, style, 1);
+    }
+}
+
+/// `text` (one line of words) in lines of at most `width` columns, at
+/// most `DESCRIPTION_ROWS` of them; a word longer than a line is cut by
+/// `put_str`, and words past the last row are left out.
+fn wrap(text: &str, width: usize) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let mut rest = text.trim();
+    while !rest.is_empty() && lines.len() < DESCRIPTION_ROWS {
+        let mut end = rest.len();
+        if display_width(rest) > width {
+            // The last space whose words before it fit, else the first.
+            end = rest
+                .char_indices()
+                .rev()
+                .find(|&(i, c)| c == ' ' && display_width(&rest[..i]) <= width)
+                .map(|(i, _)| i)
+                .or_else(|| rest.find(' '))
+                .unwrap_or(rest.len());
+        }
+        lines.push(&rest[..end]);
+        rest = rest[end..].trim_start();
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::drawn;
+    use super::*;
+    use crate::shell::keys::{Key, MouseEvent};
+
+    /// The text of row `y` from column `x`, `width` columns.
+    fn text_at(grid: &Grid, x: u16, y: u16, width: u16) -> String {
+        (x..x + width)
+            .map(|x| grid.cell(x, y).unwrap().symbol())
+            .collect()
+    }
+
+    /// A live editor on `text` with the menu opened at `cell`, and its
+    /// frame with the menu drawn.
+    fn menu_drawn(text: &str, cell: (u16, u16), width: u16, height: u16) -> (Editor, View, Grid) {
+        let mut ed = Editor::new(text).unwrap();
+        ed.set_live(true);
+        ed.open_menu(0, cell);
+        let mut view = View::live();
+        let mut grid = drawn(&mut ed, &mut view, width, height);
+        view.draw_menu(&mut grid, &ed);
+        (ed, view, grid)
+    }
+
+    #[test]
+    fn the_main_box_opens_at_the_click() {
+        let (_, view, grid) = menu_drawn("a", (3, 2), 60, 20);
+        let width = box_width(&MAIN, true);
+        assert_eq!(width, 14);
+        assert_eq!(text_at(&grid, 3, 2, width), " Heading    ▸ ");
+        assert_eq!(text_at(&grid, 3, 4, width), " Table        ");
+        assert_eq!(text_at(&grid, 3, 9, width), " Divider      ");
+        assert!(
+            grid.cell(3, 2)
+                .unwrap()
+                .style()
+                .mods
+                .contains(Mods::REVERSED)
+        );
+        assert_eq!(grid.cell(3, 3).unwrap().style(), BOX);
+        // The description of the highlighted entry under it.
+        assert_eq!(
+            text_at(&grid, 3, 10, 30).trim_end(),
+            " A section title, six levels"
+        );
+        assert_eq!(text_at(&grid, 3, 11, 30).trim_end(), " deep.");
+        assert_eq!(view.menu_at(3, 2), Some(Hit::Main(0)));
+        assert_eq!(view.menu_at(16, 9), Some(Hit::Main(7)));
+        assert_eq!(view.menu_at(17, 2), None);
+        assert_eq!(view.menu_at(3, 10), None);
+    }
+
+    /// Callout's submenu beside the main box, each type on its tint with
+    /// its icon; near the right edge it goes left of the main box; near
+    /// the bottom both move up.
+    #[test]
+    fn submenus_show_what_they_make() {
+        let (mut ed, mut view, _) = menu_drawn("a", (0, 1), 60, 24);
+        ed.menu_mouse(MouseEvent::Move, Some(Hit::Main(3)));
+        let mut grid = drawn(&mut ed, &mut view, 60, 24);
+        view.draw_menu(&mut grid, &ed);
+        // Its first row level with Callout (row 1 + 3).
+        assert_eq!(text_at(&grid, 14, 4, 12), " ✎ Note     ");
+        assert_eq!(text_at(&grid, 14, 11, 12), " ⚠ Warning  ");
+        let warning = callout::look("warning");
+        assert_eq!(grid.cell(15, 11).unwrap().style().bg, warning.tint());
+        assert_eq!(grid.cell(15, 11).unwrap().style().fg, warning.color);
+        assert_eq!(view.menu_at(14, 11), Some(Hit::Sub(7)));
+        // Headings in their styles.
+        ed.menu_mouse(MouseEvent::Move, Some(Hit::Main(0)));
+        ed.menu_mouse(MouseEvent::Move, Some(Hit::Sub(1)));
+        let mut grid = drawn(&mut ed, &mut view, 60, 24);
+        view.draw_menu(&mut grid, &ed);
+        assert_eq!(text_at(&grid, 14, 2, 14), " ○ H2 heading ");
+        let h2 = grid.cell(16, 2).unwrap().style();
+        assert_eq!(
+            (h2.fg, h2.bg),
+            (heading_mark(HeadingLevel::H2).1.fg, CODE_BG)
+        );
+        assert!(h2.mods.contains(Mods::REVERSED.union(Mods::BOLD)));
+        // The highlighted heading's description under the boxes.
+        assert_eq!(
+            text_at(&grid, 0, 9, 30).trim_end(),
+            " A main section of the note."
+        );
+        // At the right edge, the submenu goes left of the main box.
+        let (mut ed, mut view, _) = menu_drawn("a", (55, 1), 60, 24);
+        ed.menu_mouse(MouseEvent::Move, Some(Hit::Main(1)));
+        let mut grid = drawn(&mut ed, &mut view, 60, 24);
+        view.draw_menu(&mut grid, &ed);
+        let width = box_width(&MAIN, true);
+        assert_eq!(text_at(&grid, 60 - width, 1, 9), " Heading ");
+        let Kind::Sub(lists) = MAIN[1].kind else {
+            panic!("List has a submenu");
+        };
+        let sub = box_width(lists, false);
+        assert_eq!(text_at(&grid, 60 - width - sub, 2, sub), " Bulleted list ");
+        // At the bottom: moved up into the text's rows.
+        let (_, view, _) = menu_drawn("a", (0, 22), 60, 24);
+        let main = view.menu.map(|shown| shown.main).unwrap();
+        assert!(main.y < 22 && main.bottom() <= 23, "{main:?}");
+    }
+
+    /// The submenu too tall for the screen: the rows around the
+    /// highlight; a screen too small for the main box draws nothing.
+    #[test]
+    fn small_screens() {
+        let (mut ed, mut view, _) = menu_drawn("a", (0, 1), 60, 12);
+        ed.menu_key(&Key::Down);
+        ed.menu_key(&Key::Down);
+        ed.menu_key(&Key::Down);
+        ed.menu_key(&Key::Right);
+        for _ in 0..12 {
+            ed.menu_key(&Key::Down);
+        }
+        let mut grid = drawn(&mut ed, &mut view, 60, 12);
+        view.draw_menu(&mut grid, &ed);
+        let Some(Shown {
+            sub: Some((sub, first)),
+            ..
+        }) = view.menu
+        else {
+            panic!("no submenu");
+        };
+        assert_eq!(first + usize::from(sub.height), 13);
+        assert_eq!(
+            view.menu_at(sub.x, sub.bottom() - 1),
+            Some(Hit::Sub(12)),
+            "the highlight on the last row"
+        );
+        let (_, view, grid) = menu_drawn("a", (0, 1), 60, 6);
+        assert_eq!(view.menu, None);
+        assert!(!text_at(&grid, 0, 1, 20).contains("Heading"));
+    }
+
+    #[test]
+    fn descriptions_wrap_by_words() {
+        assert_eq!(wrap("one two three", 7), ["one two", "three"]);
+        assert_eq!(wrap("one two three", 100), ["one two three"]);
+        assert_eq!(wrap("a b c d", 1), ["a", "b", "c"]);
+        assert_eq!(wrap("longword x", 4), ["longword", "x"]);
+        assert!(wrap("", 10).is_empty());
+    }
+}

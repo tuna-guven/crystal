@@ -25,13 +25,15 @@
 //! editor's state and the key and mouse dispatch; `buffer` the text and
 //! its undo log, wiped; `motion` where the cursor and the selection go;
 //! `brackets` the closing pairs; `cells` a table's cells in live mode; `suggest` the link list (`query` what a
-//! typed link matches, `ids` new block ids); `live` live mode's parse and
-//! line layout; `view` the screen.
+//! typed link matches, `ids` new block ids); `menu` the block menu of a
+//! right click in live mode (`place` where a block goes); `live` live
+//! mode's parse and line layout; `view` the screen.
 
 mod brackets;
 pub mod buffer;
 mod cells;
 pub mod live;
+pub mod menu;
 mod motion;
 mod repad;
 pub mod suggest;
@@ -109,6 +111,9 @@ pub struct Editor {
     last_press: Option<(Instant, usize, u8)>,
     /// The open list of link suggestions (`suggest`), if any.
     suggestions: Option<suggest::List>,
+    /// The open block menu (`menu`, decision 0085), if any; never open
+    /// with the list.
+    menu: Option<menu::Menu>,
     /// The headings of the text, scanned for a list of them (`[[#`);
     /// empty otherwise.
     own_headings: Vec<zeroize::Zeroizing<String>>,
@@ -147,6 +152,7 @@ impl Editor {
             pressed: false,
             last_press: None,
             suggestions: None,
+            menu: None,
             own_headings: Vec::new(),
             own_headings_at: None,
             blocks: Vec::new(),
@@ -250,11 +256,13 @@ impl Editor {
     /// key, it ends a run of typing for undo, clears the notice and
     /// disarms Ctrl+Q; it closes the list of link suggestions.
     pub fn mouse(&mut self, event: MouseEvent, at: Option<usize>, now: Instant) {
-        // Only the viewer's mode reports it (decision 0076).
-        if event == MouseEvent::Move {
+        // Only the viewer's mode reports it (decision 0076); a right
+        // click is the block menu's (`open_menu`).
+        if matches!(event, MouseEvent::Move | MouseEvent::RightPress) {
             return;
         }
         self.close_list();
+        self.menu = None;
         self.notice = None;
         self.copied = None;
         self.quit_armed = false;
@@ -300,11 +308,113 @@ impl Editor {
             }
             (MouseEvent::Release, _) => self.pressed = false,
             (
-                MouseEvent::Drag | MouseEvent::Move | MouseEvent::WheelUp | MouseEvent::WheelDown,
+                MouseEvent::Drag
+                | MouseEvent::Move
+                | MouseEvent::WheelUp
+                | MouseEvent::WheelDown
+                | MouseEvent::RightPress,
                 _,
             ) => {}
         }
         self.pad_left(before);
+    }
+
+    /// A right click in live mode on the text at `at` (decision 0085),
+    /// drawn at `cell`: the cursor goes there as a click puts it, and the
+    /// block menu opens at `cell`. The view checked that a block may go
+    /// there (`View::menu_allowed`). Nothing in a plain-text note or the
+    /// plain editor, or at an offset not a char boundary.
+    pub fn open_menu(&mut self, at: usize, cell: (u16, u16)) {
+        if !self.live || !self.markdown || !self.text().is_char_boundary(at) {
+            return;
+        }
+        self.close_list();
+        self.notice = None;
+        self.copied = None;
+        self.quit_armed = false;
+        self.last_press = None;
+        self.pressed = false;
+        self.buffer.commit();
+        let before = self.table_here();
+        let at = self.snap(at);
+        self.move_to(self.clicked(at), false);
+        self.pad_left(before);
+        self.menu = Some(menu::Menu::new(cell));
+    }
+
+    /// The open block menu, for the view.
+    pub fn menu(&self) -> Option<&menu::Menu> {
+        self.menu.as_ref()
+    }
+
+    /// A key while the block menu is open: `None` when the menu passed
+    /// it on (it is closed then, and the key acts as always). A key the
+    /// menu takes ends a typing run, clears the notice and disarms
+    /// Ctrl+Q, like any key that is not typing.
+    fn menu_key(&mut self, key: &Key) -> Option<EditorAction> {
+        let action = self.menu.as_mut()?.key(key);
+        self.menu_did(action).then_some(EditorAction::Stay)
+    }
+
+    /// The mouse while the block menu is open, `hit` where it is over the
+    /// menu as drawn (`View::menu_at`): false when the menu passed it on
+    /// (it is closed then, and the event goes on), or none was open.
+    pub fn menu_mouse(&mut self, event: MouseEvent, hit: Option<menu::Hit>) -> bool {
+        let Some(open) = self.menu.as_mut() else {
+            return false;
+        };
+        let action = open.mouse(event, hit);
+        // Moving the mouse is not a key: the notice stays.
+        if event == MouseEvent::Move && action == menu::Action::Stay {
+            return true;
+        }
+        self.menu_did(action)
+    }
+
+    /// Does what the menu said; false for `Pass`. Cleared first, as
+    /// inserting can leave a notice.
+    fn menu_did(&mut self, action: menu::Action) -> bool {
+        if action == menu::Action::Pass {
+            self.menu = None;
+            return false;
+        }
+        self.notice = None;
+        self.copied = None;
+        self.quit_armed = false;
+        self.last_press = None;
+        self.pressed = false;
+        self.buffer.commit();
+        match action {
+            menu::Action::Stay | menu::Action::Pass => {}
+            menu::Action::Close => self.menu = None,
+            menu::Action::Insert(block) => {
+                self.menu = None;
+                self.insert_block(block);
+            }
+        }
+        true
+    }
+
+    /// Inserts `block` where `menu::place` says, as one undo step, the
+    /// cursor where it says; the text around it is never changed. A note
+    /// at its size limit says so and stays as it was.
+    fn insert_block(&mut self, block: menu::Block) {
+        let placed = menu::place::place(self.text(), self.cursor, block);
+        // Fixed text only, but it becomes the note's: wiped all the same.
+        let mut text = Zeroizing::new(String::with_capacity(placed.len(block)));
+        text.push_str(placed.before);
+        text.push_str(block.text);
+        text.push_str(placed.after);
+        self.buffer.commit();
+        match self.buffer.replace(placed.at..placed.at, &text) {
+            Ok(()) => {
+                self.dirty = true;
+                self.collapse(placed.cursor);
+            }
+            Err(EditError::Full) => self.notice = Some(FULL),
+            Err(EditError::NotABoundary) => {}
+        }
+        self.buffer.commit();
     }
 
     /// Shows `notice` until the next key (the session's save results).
@@ -652,6 +762,66 @@ mod tests {
         keys(&mut ed, &mut clip, [Key::Ctrl('c'), Key::Ctrl('x')]);
         assert_eq!(clip.get(), Some("a"));
         assert_eq!(ed.text(), "lpha betaa");
+    }
+
+    /// The block menu (decision 0085): a right click opens it where the
+    /// cursor goes, only in live mode for Markdown; keys choose, and the
+    /// block goes in as one undo step; a key the menu does not take
+    /// closes it and acts as always; the mouse chooses too.
+    #[test]
+    fn the_block_menu_inserts_blocks() {
+        use menu::Hit;
+        let (mut ed, mut clip) = editor("a\nb");
+        ed.open_menu(0, (1, 1));
+        assert!(ed.menu().is_none(), "not live");
+        ed.set_live(true);
+        ed.set_note(None, false);
+        ed.open_menu(0, (1, 1));
+        assert!(ed.menu().is_none(), "plain text");
+        ed.set_note(None, true);
+        ed.open_menu(0, (1, 1));
+        assert_eq!(ed.menu().map(|m| m.at), Some((1, 1)));
+        assert_eq!(ed.cursor(), 0);
+        // Heading ▸ H2: below the line, a blank line around it.
+        ed.menu_key(&Key::Right);
+        ed.menu_key(&Key::Down);
+        assert_eq!(ed.menu_key(&Key::Enter), Some(EditorAction::Stay));
+        assert!(ed.menu().is_none());
+        assert_eq!((ed.text(), ed.cursor()), ("a\n\n## \n\nb", 6));
+        assert!(ed.is_dirty());
+        typed(&mut ed, &mut clip, "x");
+        ed.key(Key::Ctrl('z'), &mut clip);
+        assert_eq!(ed.text(), "a\n\n## \n\nb");
+        ed.key(Key::Ctrl('z'), &mut clip);
+        assert_eq!(ed.text(), "a\nb", "one undo step");
+        // A key the menu passes on closes it and types.
+        ed.open_menu(3, (0, 0));
+        assert_eq!(ed.cursor(), 3);
+        assert_eq!(ed.menu_key(&Key::Char('z')), None);
+        assert!(ed.menu().is_none());
+        // The mouse: hover Callout, click Warning.
+        ed.open_menu(3, (0, 0));
+        assert!(ed.menu_mouse(MouseEvent::Move, Some(Hit::Main(3))));
+        assert!(ed.menu_mouse(MouseEvent::Press, Some(Hit::Sub(7))));
+        assert_eq!(ed.text(), "a\nb\n\n> [!warning]\n> ");
+        assert_eq!(ed.cursor(), ed.text().len());
+        // A click off it closes it, a right click off it passes.
+        ed.open_menu(0, (0, 0));
+        assert!(ed.menu_mouse(MouseEvent::Press, None));
+        assert!(ed.menu().is_none());
+        ed.open_menu(0, (0, 0));
+        assert!(!ed.menu_mouse(MouseEvent::RightPress, None));
+        assert!(!ed.menu_mouse(MouseEvent::Press, None), "none open");
+        // A full note: nothing goes in.
+        use crate::vault::codec::MAX_BODY_BYTES;
+        let mut full = Editor::new(&"x".repeat(MAX_BODY_BYTES - 1)).unwrap();
+        full.set_live(true);
+        full.open_menu(0, (0, 0));
+        full.menu_key(&Key::Down);
+        full.menu_key(&Key::Down);
+        full.menu_key(&Key::Enter);
+        assert_eq!(full.notice(), Some(FULL));
+        assert_eq!(full.text().len(), MAX_BODY_BYTES - 1);
     }
 
     /// The mouse (decision 0073): a press moves the cursor and drops the
