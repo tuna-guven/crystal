@@ -1,5 +1,6 @@
-//! Search (decision 0087): what `search --text`, `--tags` and `--linked`
-//! find, for the shell's output and the search screen alike. Terminal-free.
+//! Search (decisions 0087, 0092): what `search --text`, `--tags` and
+//! `--linked` find, alone or combined, for the shell's output and the
+//! search panel alike. Terminal-free.
 //! Results are note numbers, tag entries and byte ranges into note bodies,
 //! never copies of note text: the text is cut out only while it is printed
 //! or drawn, into the shell's zeroizing lines or the screen's grid.
@@ -23,7 +24,7 @@ const CONTEXT: usize = 30;
 /// Characters of a matching line shown.
 const SNIPPET: usize = 100;
 
-/// What a search looks for: one kind at a time.
+/// A kind of search: a flag in the shell, a field of the search panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// Names and note text, ignoring case.
@@ -92,6 +93,19 @@ pub struct TextHits {
 pub struct Linked {
     pub to: Vec<usize>,
     pub from: Vec<usize>,
+}
+
+/// A combined search (decision 0092): a note must match every filter
+/// given. `None` filters nothing, and so does an empty needle.
+#[derive(Clone, Copy, Default)]
+pub struct Filter<'q> {
+    /// Its shown name or text holds this.
+    pub text: Option<&'q Needle>,
+    /// It has this tag (with or without `#`, any case) or one below it.
+    pub tag: Option<&'q str>,
+    /// It links to this note or this note links to it (the note itself
+    /// left out).
+    pub linked: Option<usize>,
 }
 
 /// What a search looks for, lowercase, with its Knuth-Morris-Pratt table:
@@ -204,17 +218,16 @@ pub fn note_named(notes: &Notes, name: &str) -> Found {
     }
 }
 
-/// `search --text`: every note whose shown name or text holds `needle`,
-/// in note order, with up to `MAX_LINES_PER_NOTE`
-/// matching lines each and `MAX_LINES` in all. An empty needle finds
-/// nothing.
-pub fn text(notes: &Notes, needle: &Needle) -> TextHits {
+/// The notes `among`, in their order, whose shown name or text holds
+/// `needle`, with up to `MAX_LINES_PER_NOTE` matching lines each and
+/// `MAX_LINES` in all. An empty needle finds nothing.
+fn text_in(notes: &Notes, needle: &Needle, among: impl IntoIterator<Item = usize>) -> TextHits {
     let mut hits = Vec::new();
     let mut lines = 0;
     if needle.is_empty() {
         return TextHits { hits, more: false };
     }
-    for note in 0..notes.len() {
+    for note in among {
         if lines >= MAX_LINES {
             break;
         }
@@ -232,6 +245,50 @@ pub fn text(notes: &Notes, needle: &Needle) -> TextHits {
     TextHits {
         hits,
         more: lines >= MAX_LINES,
+    }
+}
+
+/// A combined search (decision 0092): the notes matching every filter
+/// given, by shown name; with text, its matching lines under the same
+/// bounds as `text`, looked for only in the notes the tag and the link
+/// left. No filter finds nothing.
+pub fn filtered(notes: &Notes, filter: &Filter) -> TextHits {
+    let text = filter.text.filter(|needle| !needle.is_empty());
+    let mut among: Option<Vec<usize>> = filter.tag.map(|tag| notes.tagged(tag).to_vec());
+    if let Some(note) = filter.linked.filter(|&note| note < notes.len()) {
+        let mut near = notes.links_from(note);
+        near.extend(notes.backlinks(note));
+        near.sort_unstable();
+        near.dedup();
+        among = Some(match among {
+            Some(list) => list
+                .into_iter()
+                .filter(|i| near.binary_search(i).is_ok())
+                .collect(),
+            None => near,
+        });
+    } else if filter.linked.is_some() {
+        // A note past the end links nowhere.
+        among = Some(Vec::new());
+    }
+    let mut among = match (among, text) {
+        (Some(list), _) => list,
+        (None, Some(_)) => (0..notes.len()).collect(),
+        (None, None) => Vec::new(),
+    };
+    by_shown_name(notes, &mut among);
+    match text {
+        Some(needle) => text_in(notes, needle, among),
+        None => TextHits {
+            hits: among
+                .into_iter()
+                .map(|note| Hit {
+                    note,
+                    lines: Vec::new(),
+                })
+                .collect(),
+            more: false,
+        },
     }
 }
 
@@ -338,6 +395,17 @@ mod tests {
     use super::*;
     use crate::notes::tests::{note, notes, sample};
 
+    /// Text alone.
+    fn text(n: &Notes, needle: &Needle) -> TextHits {
+        filtered(
+            n,
+            &Filter {
+                text: Some(needle),
+                ..Filter::default()
+            },
+        )
+    }
+
     /// The text a range of note `i` covers.
     fn at<'n>(n: &'n Notes, i: usize, r: &Range<usize>) -> &'n str {
         &n.note(i).body.as_str()[r.clone()]
@@ -431,10 +499,11 @@ mod tests {
         assert_eq!(
             shown,
             [
-                (0, vec!["See [[ideas]]."]),
+                (3, vec!["Other ideas, #Home."]),
                 (2, vec![]),
-                (3, vec!["Other ideas, #Home."])
-            ]
+                (0, vec!["See [[ideas]]."])
+            ],
+            "by shown name"
         );
         assert!(!found.more);
         assert!(
@@ -529,6 +598,88 @@ mod tests {
         assert_eq!(tagged(&n, "#WORK"), [1, 0], "by shown name");
         assert_eq!(tagged(&n, "idea"), [2], "a parent has its children's notes");
         assert!(tagged(&n, "nope").is_empty());
+    }
+
+    /// Every filter given must match; the tag and the link narrow what
+    /// the text looks at, and the results go by shown name.
+    #[test]
+    fn filters_combine() {
+        let n = notes(vec![
+            note(1, "", "hub", "[[a]] #work"),
+            note(2, "", "a", "release #work/q1"),
+            note(3, "", "b", "[[hub]] release #work"),
+            note(4, "", "c", "release #home [[hub]]"),
+            note(5, "", "d", "release #work"),
+        ]);
+        let found = |filter: Filter| -> Vec<(usize, usize)> {
+            filtered(&n, &filter)
+                .hits
+                .iter()
+                .map(|h| (h.note, h.lines.len()))
+                .collect()
+        };
+        let release = Needle::new("RELEASE");
+        assert!(
+            found(Filter::default()).is_empty(),
+            "no filter finds nothing"
+        );
+        assert_eq!(
+            found(Filter {
+                tag: Some("#work"),
+                ..Filter::default()
+            }),
+            [(1, 0), (2, 0), (4, 0), (0, 0)],
+            "by shown name, a tag below counts"
+        );
+        assert_eq!(
+            found(Filter {
+                linked: Some(0),
+                ..Filter::default()
+            }),
+            [(1, 0), (2, 0), (3, 0)],
+            "both ways, the note itself left out"
+        );
+        assert_eq!(
+            found(Filter {
+                text: Some(&release),
+                tag: Some("work"),
+                linked: Some(0),
+            }),
+            [(1, 1), (2, 1)]
+        );
+        assert_eq!(
+            found(Filter {
+                text: Some(&release),
+                ..Filter::default()
+            }),
+            [(1, 1), (2, 1), (3, 1), (4, 1)],
+            "text alone, by shown name"
+        );
+        assert_eq!(
+            found(Filter {
+                text: Some(&Needle::new("")),
+                tag: Some("home"),
+                ..Filter::default()
+            }),
+            [(3, 0)],
+            "an empty needle filters nothing"
+        );
+        assert!(
+            found(Filter {
+                tag: Some("nope"),
+                linked: Some(0),
+                ..Filter::default()
+            })
+            .is_empty()
+        );
+        assert!(
+            found(Filter {
+                linked: Some(99),
+                ..Filter::default()
+            })
+            .is_empty(),
+            "a note past the end links nowhere"
+        );
     }
 
     #[test]

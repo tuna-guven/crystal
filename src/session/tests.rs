@@ -459,9 +459,9 @@ fn in_memory(masked: &[u8]) -> Option<String> {
 /// Crystal's parts, used as a session uses them, in this process: a
 /// vault with a note holding the canary (in its title, its text, a
 /// heading, a tag and a link), saved; the shell's completion names,
-/// `search CANARY` typed into the shell (line, history, output); the
-/// pager's rendering; the search screen (text, tag and links searches
-/// for it); the editor, typed into (its link suggestions
+/// `search --text CANARY` typed into the shell (line, history, output);
+/// the pager's rendering; the search panel (the canary in all three
+/// fields at once); the editor, typed into (its link suggestions
 /// open on the canary's note, its headings and its blocks, drawn and
 /// taken, a new block id saved into that note), and Crystal's clipboard
 /// filled from it. Then what `lock` does (decision 0048), step by step
@@ -509,12 +509,12 @@ fn canary_child_lock_leaves_no_note_text() {
         session.save(new_note(&canary, &body)).unwrap();
 
         // The shell as in crystal::run (src/lib.rs): the names for completion, then
-        // `search CANARY` typed key by key, so the line editor, the
+        // `search --text CANARY` typed key by key, so the line editor, the
         // history and the command's words hold it; Up recalls it into
         // the line again.
         let mut shell = Shell::new(&name());
         shell.set_names(crate::app::names(session.notes()));
-        for c in "search ".chars().chain(canary.chars()) {
+        for c in "search --text ".chars().chain(canary.chars()) {
             shell.key(Key::Char(c));
         }
         let crate::shell::Action::Command(words) = shell.key(Key::Enter) else {
@@ -538,25 +538,34 @@ fn canary_child_lock_leaves_no_note_text() {
             crate::settings::Settings::default(),
         );
 
-        // The search screen as app::run drives it (decision 0087): the
-        // canary typed as a text search, then as a tag (Enter takes
-        // it as the query, listing its note), then as the note's name
-        // for its links; each drawn.
+        // The search panel as app::run drives it (decisions 0087, 0092),
+        // under the shell's output: the canary typed into Text, then
+        // into Tags (Enter picks the tag it names part of, listing its
+        // note), then into Linked as the note's name, so all three
+        // fields hold it at once; each drawn.
         let mut search = crate::search::screen::Screen::new();
         let notes = session.notes();
+        let draw =
+            |search: &mut crate::search::screen::Screen, shell: &mut Shell, grid: &mut Grid| {
+                let area = shell.draw_above(grid, search.height(24));
+                search.draw(grid, area, notes);
+            };
         for c in canary.chars() {
             search.key(Key::Char(c), notes);
         }
-        search.draw(&mut grid, notes);
+        draw(&mut search, &mut shell, &mut grid);
         search.key(Key::Tab, notes);
+        for c in canary.chars() {
+            search.key(Key::Char(c), notes);
+        }
+        draw(&mut search, &mut shell, &mut grid);
         search.key(Key::Enter, notes);
-        search.draw(&mut grid, notes);
+        draw(&mut search, &mut shell, &mut grid);
         search.key(Key::Tab, notes);
-        search.key(Key::Ctrl('u'), notes);
         for c in canary.chars() {
             search.key(Key::Char(c), notes);
         }
-        search.draw(&mut grid, notes);
+        draw(&mut search, &mut shell, &mut grid);
 
         // The editor as app::run drives it, with link suggestions:
         // `[[` and the canary open the list on the canary's note; it is

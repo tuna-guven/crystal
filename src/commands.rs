@@ -1,6 +1,6 @@
-//! The shell's vault commands (decision 0033): `ls`, `search` (decision
-//! 0087), `links`, `set` (the settings, kept in memory, decision 0078),
-//! and the ones that leave the shell: `search` alone (the search screen)
+//! The shell's vault commands (decision 0033): `ls`, `search` (decisions
+//! 0087, 0092), `links`, `set` (the settings, kept in memory, decision 0078),
+//! and the ones that leave the shell: `search` alone (the search panel)
 //! and `edit` (the editor, decision 0045, which also creates a missing
 //! note, decision 0038). Each writes its answer into the shell's
 //! scrollback, which sanitizes it; every line holding note text is built
@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 use crate::md::render::{Kind as Type, shown};
 use crate::model::name::{check_folder, check_segment, unique_key};
 use crate::notes::{Form, Found, Notes, TagEntry, cmp_ci};
-use crate::search::{self, Kind, Needle, Snip, cmp_shown, note_named};
+use crate::search::{self, Filter, Kind, Needle, Snip, TextHits, cmp_shown, note_named};
 use crate::settings::Settings;
 use crate::shell::{ERROR_STYLE, Shell};
 use crate::ui::grid::{Color, Mods, Style};
@@ -23,7 +23,7 @@ const HEADING_STYLE: Style = Style::PLAIN.mods(Mods::BOLD);
 
 /// What a command hands over to, leaving the shell.
 pub enum Open {
-    /// `search` alone: the search screen (decision 0087).
+    /// `search` alone: the search panel (decisions 0087, 0092).
     Search,
     /// `edit NAME`: a Markdown note opens live (decision 0045).
     Edit(usize),
@@ -424,59 +424,145 @@ fn joined(args: &[&str]) -> Zeroizing<String> {
     out
 }
 
-/// `search`: alone, the search screen; `search TEXT` (or `--text
-/// TEXT`), `search --tags [TAG]` and `search --linked NAME` print into the
-/// shell. One kind per search (decision 0087): after `--text` every word
-/// is text, but a flag among the words of another search is refused.
-fn search(notes: &Notes, args: &[&str], shell: &mut Shell) -> Option<Open> {
-    let (kind, explicit, rest) = match args {
-        [] => return Some(Open::Search),
-        [flag, rest @ ..] if flag.starts_with("--") => match Kind::from_flag(flag) {
-            Some(kind) => (kind, true, rest),
-            None => {
+/// What a `search` line asks for (decision 0092): each value as typed.
+#[derive(Default)]
+struct Asked<'a> {
+    text: Option<&'a str>,
+    tags: Option<&'a str>,
+    linked: Option<&'a str>,
+}
+
+/// How a flag of `kind` is used, for a refusal.
+fn usage(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Text => "search --text TEXT",
+        Kind::Tags => "search --tags TAG",
+        Kind::Linked => "search --linked NAME",
+    }
+}
+
+/// Reads a `search` line's flags (decision 0092): each flag at most once,
+/// each with one value, the word after it (quoted when it has spaces)
+/// unless that word is a flag. A word outside a flag, an unknown or
+/// repeated flag, or a missing value is refused in the shell.
+fn asked<'a>(args: &[&'a str], shell: &mut Shell) -> Option<Asked<'a>> {
+    let mut asked = Asked::default();
+    let mut words = args.iter().copied().peekable();
+    let mut first = true;
+    while let Some(word) = words.next() {
+        let Some(kind) = Kind::from_flag(word) else {
+            if word.starts_with("--") {
                 say(
                     shell,
                     &[
                         "unknown option ",
-                        flag,
+                        word,
                         ": search --text, --tags or --linked",
                     ],
                     ERROR_STYLE,
                 );
-                return None;
+            } else if first {
+                shell.print(
+                    "Which kind? search --text TEXT, --tags TAG or --linked NAME",
+                    ERROR_STYLE,
+                );
+            } else {
+                shell.print(
+                    "One word per flag: quote words with spaces (--text \"two words\").",
+                    ERROR_STYLE,
+                );
             }
-        },
-        _ => (Kind::Text, false, args),
-    };
-    let literal = explicit && kind == Kind::Text;
-    if !literal && rest.iter().any(|w| Kind::from_flag(w).is_some()) {
-        shell.print(
-            "One kind per search: --text, --tags or --linked.",
-            ERROR_STYLE,
-        );
+            return None;
+        };
+        first = false;
+        let slot = match kind {
+            Kind::Text => &mut asked.text,
+            Kind::Tags => &mut asked.tags,
+            Kind::Linked => &mut asked.linked,
+        };
+        if slot.is_some() {
+            say(
+                shell,
+                &["Each flag once per search: ", usage(kind)],
+                ERROR_STYLE,
+            );
+            return None;
+        }
+        let value = words
+            .next_if(|w| Kind::from_flag(w).is_none())
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
+        let Some(value) = value else {
+            say(shell, &["A value is missing: ", usage(kind)], ERROR_STYLE);
+            return None;
+        };
+        *slot = Some(value);
+    }
+    Some(asked)
+}
+
+/// `search`: alone, the search panel. `--tags` alone lists the tags,
+/// `--tags TAG` alone and `--linked NAME` alone print as their kind does;
+/// anything else, `--text` among it, is one list of the notes matching
+/// every filter (decision 0092).
+fn search(notes: &Notes, args: &[&str], shell: &mut Shell) -> Option<Open> {
+    if args.is_empty() {
+        return Some(Open::Search);
+    }
+    if args == ["--tags"] {
+        search_tags(notes, "", shell);
         return None;
     }
-    let query = joined(rest);
-    match kind {
-        Kind::Text => search_text(notes, &query, shell),
-        Kind::Tags => search_tags(notes, &query, shell),
-        Kind::Linked => search_linked(notes, &query, shell),
+    let asked = asked(args, shell)?;
+    match asked {
+        Asked {
+            text: None,
+            tags: Some(tag),
+            linked: None,
+        } => search_tags(notes, tag, shell),
+        Asked {
+            text: None,
+            tags: None,
+            linked: Some(name),
+        } => search_linked(notes, name, shell),
+        _ => search_combined(notes, &asked, shell),
     }
     None
 }
 
-/// `search TEXT`: every note whose name or text holds TEXT, ignoring case,
-/// with its matching lines; a line in a `[!secret]` callout is `[secret]`.
-fn search_text(notes: &Notes, query: &str, shell: &mut Shell) {
-    let needle = Needle::new(query.trim());
-    if needle.is_empty() {
-        shell.print("search for what? (search TEXT)", ERROR_STYLE);
+/// Every note matching all the filters asked, by shown name, with its
+/// matching lines when text was asked; a line in a `[!secret]` callout is
+/// `[secret]`.
+fn search_combined(notes: &Notes, asked: &Asked, shell: &mut Shell) {
+    let linked = match asked.linked {
+        Some(name) => match lookup(notes, name, usage(Kind::Linked), shell) {
+            Some(note) => Some(note),
+            None => return,
+        },
+        None => None,
+    };
+    let tag = asked.tags.map(|t| t.strip_prefix('#').unwrap_or(t));
+    if tag.is_some_and(|tag| notes.tagged(tag).is_empty()) {
+        shell.print("No such tag.", QUIET);
         return;
     }
-    let found = search::text(notes, &needle);
+    let needle = asked.text.map(Needle::new);
+    let found = search::filtered(
+        notes,
+        &Filter {
+            text: needle.as_ref(),
+            tag,
+            linked,
+        },
+    );
     if found.hits.is_empty() {
         shell.print("Nothing found.", QUIET);
     }
+    print_hits(notes, &found, shell);
+}
+
+/// Each note found, its matching lines under it.
+fn print_hits(notes: &Notes, found: &TextHits, shell: &mut Shell) {
     for hit in &found.hits {
         named(shell, "", notes.name(hit.note), NAME_STYLE);
         let body = notes.note(hit.note).body.as_str();

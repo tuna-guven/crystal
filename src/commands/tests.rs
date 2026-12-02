@@ -139,45 +139,64 @@ fn search_linked() {
     );
     assert_eq!(
         output(&n, "search --linked"),
-        ["Which note? (search --linked NAME)"]
+        ["A value is missing: search --linked NAME"]
     );
 }
 
-/// `search` alone opens the screen; one kind per search; after
-/// `--text` every word is text.
+/// `search` alone opens the screen; every other search names its kind
+/// with a flag, each flag once with one value (decision 0092).
 #[test]
 fn search_flags() {
     let mut shell = Shell::new(&VaultName::new("diary".into()).unwrap());
     let words = crate::shell::parse::words("search").unwrap();
     let opened = run(&sample(), &words, &mut shell, &mut Settings::default());
     assert!(matches!(opened, Some(Open::Search)));
-    assert_eq!(
-        output(&sample(), "search --frob x"),
-        ["unknown option --frob: search --text, --tags or --linked"]
-    );
-    for line in [
-        "search --tags work --text plan",
-        "search plan --tags work",
-        "search --linked a --tags",
+    for (line, said) in [
+        (
+            "search --frob x",
+            "unknown option --frob: search --text, --tags or --linked",
+        ),
+        (
+            "search plan",
+            "Which kind? search --text TEXT, --tags TAG or --linked NAME",
+        ),
+        (
+            "search plan --tags work",
+            "Which kind? search --text TEXT, --tags TAG or --linked NAME",
+        ),
+        (
+            "search --text plan for",
+            "One word per flag: quote words with spaces (--text \"two words\").",
+        ),
+        (
+            "search --text a --tags work --text b",
+            "Each flag once per search: search --text TEXT",
+        ),
+        ("search --text", "A value is missing: search --text TEXT"),
+        (
+            "search --text \" \"",
+            "A value is missing: search --text TEXT",
+        ),
+        (
+            "search --linked a --tags",
+            "A value is missing: search --tags TAG",
+        ),
+        (
+            "search --tags --text plan",
+            "A value is missing: search --tags TAG",
+        ),
     ] {
-        assert_eq!(
-            output(&sample(), line),
-            ["One kind per search: --text, --tags or --linked."],
-            "{line}"
-        );
+        assert_eq!(output(&sample(), line), [said], "{line}");
     }
     assert_eq!(
-        output(&sample(), "search --text plan --tags"),
+        output(&sample(), "search --text --tags"),
+        ["A value is missing: search --text TEXT"],
+        "a flag is never a value"
+    );
+    assert_eq!(
+        output(&sample(), "search --text --frob"),
         ["Nothing found."],
-        "a literal search"
-    );
-    assert_eq!(
-        output(&sample(), "search --text \"plan FOR\""),
-        output(&sample(), "search \"plan FOR\"")
-    );
-    assert_eq!(
-        output(&sample(), "search --text"),
-        ["search for what? (search TEXT)"]
+        "any other word is"
     );
     for gone in ["find x", "tags", "view roadmap"] {
         assert!(
@@ -187,9 +206,47 @@ fn search_flags() {
     }
 }
 
+/// Every filter given must match (decision 0092): one list by shown
+/// name, matching lines under each note when text was asked.
+#[test]
+fn search_combines_filters() {
+    assert_eq!(
+        output(&sample(), "search --tags work --text plan"),
+        [
+            "work/projects/Roadmap · markdown",
+            "  Plan for #Work and #crystal."
+        ]
+    );
+    assert_eq!(
+        output(&sample(), "search --text \"about #WORK\" --tags #work"),
+        [
+            "work/meeting 2026-11-07 · markdown",
+            "  Notes about #work, #2026 is not a tag."
+        ],
+        "any order, `#` or not"
+    );
+    assert_eq!(
+        output(&sample(), "search --linked ideas --tags work"),
+        ["work/projects/Roadmap · markdown"],
+        "names only without text"
+    );
+    assert_eq!(
+        output(&sample(), "search --linked ideas --tags home"),
+        ["Nothing found."]
+    );
+    assert_eq!(
+        output(&sample(), "search --tags nope --text plan"),
+        ["No such tag."]
+    );
+    assert_eq!(
+        output(&sample(), "search --text plan --linked nope"),
+        ["No note with that name (try search)."]
+    );
+}
+
 #[test]
 fn search_shows_matching_lines() {
-    let found = output(&sample(), "search \"plan FOR\"");
+    let found = output(&sample(), "search --text \"plan FOR\"");
     assert_eq!(
         found,
         [
@@ -197,18 +254,19 @@ fn search_shows_matching_lines() {
             "  Plan for #Work and #crystal."
         ]
     );
-    let found = output(&sample(), "search IDEAS");
+    let found = output(&sample(), "search --text IDEAS");
     assert_eq!(
         found,
         [
-            "work/projects/Roadmap · markdown",
-            "  See [[ideas]].",
-            "ideas · markdown",
             "home/ideas · markdown",
-            "  Other ideas, #Home."
-        ]
+            "  Other ideas, #Home.",
+            "ideas · markdown",
+            "work/projects/Roadmap · markdown",
+            "  See [[ideas]]."
+        ],
+        "by shown name"
     );
-    assert_eq!(output(&sample(), "search qqq"), ["Nothing found."]);
+    assert_eq!(output(&sample(), "search --text qqq"), ["Nothing found."]);
 }
 
 /// A hit in a `[!secret]` callout's body shows as `[secret]` (MD11);
@@ -224,7 +282,7 @@ fn search_hides_hits_in_secrets() {
         ),
         note(2, "", "plain.txt", "> [!secret] x\n> key 9876"),
     ]);
-    let found = output(&n, "search key");
+    let found = output(&n, "search --text key");
     assert_eq!(
         found,
         [
@@ -237,7 +295,21 @@ fn search_hides_hits_in_secrets() {
         ]
     );
     assert!(!found.concat().contains("4321"));
-    assert_eq!(output(&n, "search 4321"), ["bank · markdown", "  [secret]"]);
+    assert_eq!(
+        output(&n, "search --text 4321"),
+        ["bank · markdown", "  [secret]"]
+    );
+    let tagged = notes(vec![note(
+        1,
+        "",
+        "bank",
+        "#money\n> [!secret] pin\n> 4321\n",
+    )]);
+    assert_eq!(
+        output(&tagged, "search --text 4321 --tags money"),
+        ["bank · markdown", "  [secret]"],
+        "combined too"
+    );
 }
 
 #[test]
@@ -254,7 +326,7 @@ fn search_is_bounded_and_snips_long_lines() {
         })
         .collect();
     let mut shell = Shell::new(&VaultName::new("diary".into()).unwrap());
-    let words = crate::shell::parse::words("search needle").unwrap();
+    let words = crate::shell::parse::words("search --text needle").unwrap();
     run(&notes(many), &words, &mut shell, &mut Settings::default());
     // Each note: its name and at most 3 lines; exactly 100 lines in
     // all, then one line saying more were not shown.

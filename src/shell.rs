@@ -19,6 +19,7 @@ use std::collections::VecDeque;
 use zeroize::Zeroizing;
 
 use crate::ui::grid::{Color, Grid, Mods, Style};
+use crate::ui::layout::Rect;
 use crate::vault::VaultName;
 use complete::{Context, Names};
 use keys::Key;
@@ -40,9 +41,9 @@ pub const PASTE_CUT: &str = "The paste was cut: it was longer than the line hold
 pub const HELP: &str = "\
 Commands:
   ls [FOLDER]   notes and folders as a tree
-  search        the search screen: type, Tab switches Text, Tags and Linked,
+  search        the search panel: type in Text, Tags or Linked (Tab moves),
                 Enter opens a note (or picks a tag or name), Esc returns here
-  search TEXT   notes whose name or text holds TEXT, ignoring case (--text)
+  search --text TEXT    notes whose name or text holds TEXT, ignoring case
   search --tags [TAG]   every tag; or the notes with TAG or a tag below it
   search --linked NAME  the notes NAME links to, and those linking to it
   edit NAME     the note in the editor, styled where you are not typing:
@@ -57,7 +58,7 @@ Commands:
   help, clear   this list; clear the screen (Ctrl+L)
   lock          wipe the notes from memory and ask for the passphrase again
   quit          lock the vault and leave (also exit, or Ctrl+D on an empty line)
-Names with spaces go in quotes: search \"two words\".
+Quotes keep spaces; search flags combine: search --text \"a plan\" --tags work
 Keys: Tab completes commands and names; arrows, Home and End move; Ctrl+U, Ctrl+K and Ctrl+W delete; Up and Down
 recall commands; PgUp and PgDn scroll; Ctrl+C clears the line.";
 
@@ -171,6 +172,7 @@ impl Shell {
             Context::Names => {
                 complete::options(&word.text, self.names.notes.iter().map(|n| n.as_str()))
             }
+            Context::Text => Vec::new(),
         };
         let replacement = match options.as_slice() {
             [] => return,
@@ -368,25 +370,39 @@ impl Shell {
             Some(menu) => menu.height(area.width, area.height),
             None => 1,
         };
-        let (output, prompt_row) = area.split_bottom(rows);
-        self.page = usize::from(output.height).saturating_sub(1).max(1);
-        let (scroll, drawn) = self.output.draw(grid, output, self.scroll);
-        self.scroll = scroll;
-        if prompt_row.is_empty() {
+        let (output, drawn, bottom) = self.draw_output(grid, rows);
+        if bottom.is_empty() {
             return;
         }
         if let Some(menu) = &self.menu {
             // The last `rows` rows, whatever the output above fills.
-            menu.draw(grid, prompt_row);
+            menu.draw(grid, bottom);
             return;
         }
         // Right below the output, as in a terminal: the top row in a
         // fresh or cleared shell, the bottom row once the output fills the
         // screen (decision 0049).
         let y = output.y + drawn;
-        let width = prompt_row.width;
+        let width = bottom.width;
         let used = grid.put_str(0, y, &self.prompt, PROMPT_STYLE, width);
         self.line.draw(grid, used, y, width - used);
+    }
+
+    /// The output above a panel of `rows` rows that the caller draws at
+    /// the bottom of the screen, as the question panel is (the search
+    /// panel, decision 0092). Returns the panel's area.
+    pub fn draw_above(&mut self, grid: &mut Grid, rows: u16) -> Rect {
+        self.draw_output(grid, rows).2
+    }
+
+    /// The output in all but the bottom `rows` rows: its area, how many
+    /// rows it filled, and the bottom area left.
+    fn draw_output(&mut self, grid: &mut Grid, rows: u16) -> (Rect, u16, Rect) {
+        let (output, bottom) = grid.area().split_bottom(rows);
+        self.page = usize::from(output.height).saturating_sub(1).max(1);
+        let (scroll, drawn) = self.output.draw(grid, output, self.scroll);
+        self.scroll = scroll;
+        (output, drawn, bottom)
     }
 }
 

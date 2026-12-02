@@ -1,43 +1,58 @@
-//! The search screen (decision 0087): `search` alone, full screen. A
-//! query line, the kind of search (Tab switches), and what it finds, found
-//! again on every change.
+//! The search panel (decisions 0087, 0092): `search` alone, at the
+//! bottom of the shell like the question panel, growing upward with its
+//! results up to the full screen. Three fields, Text, Tags and Linked
+//! (Tab moves between them); a note must match every field filled in,
+//! found again on every change.
 //!
 //! ```text
-//!  Search  Text  Tags  Linked
-//!  ❯ roadm█
 //! ────────────────────────────────────────────
-//!  ❯ work/roadmap · markdown
+//!  Search
+//!  ❯ Text    release█
+//!    Tags    work
+//!    Linked  roadmap
+//! ────────────────────────────────────────────
+//!  ❯ work/q1-plan · markdown
 //!      the release roadmap for Q1 is
-//!    plans/2027 · markdown
 //! ────────────────────────────────────────────
-//!  ↑/↓ choose · Enter opens or picks · Tab kind · Esc back
+//!  ↑/↓ choose · Enter opens or picks · Tab field · Esc back
 //! ```
 //!
-//! Enter on a note opens it in the editor; on a tag or a name it becomes
-//! the query, which then lists that tag's notes or that note's links both
-//! ways. Terminal-free, like the pager: keys go in (`key`), rows come out
-//! (`draw`). The query is the shell's fixed-size zeroizing `Line`, and the
-//! rows hold note numbers, tag numbers and byte ranges, never note text:
-//! names and lines are cut from the notes, sanitized, only while drawing.
-//! Dropping the screen (a lock does) wipes the query.
+//! One field alone behaves as its kind always did: Text lists notes and
+//! their matching lines; Tags the tags holding it and, once it names one,
+//! that tag's notes; Linked the names holding it and, once it names one
+//! note, that note's links both ways. With several fields filled in, a
+//! Tags or Linked field being typed in that names no tag or note yet
+//! lists the ones holding it. Enter on a note opens it in the editor; on
+//! a tag or a name it fills that field. Terminal-free, like the pager:
+//! keys go in (`key`), rows come out (`height`, `draw`). Each field is
+//! the shell's fixed-size zeroizing `Line`, and the rows hold note
+//! numbers, tag numbers and byte ranges, never note text: names and lines
+//! are cut from the notes, sanitized, only while drawing. Dropping the
+//! panel (a lock does) wipes the fields.
 
 use crate::md::render::shown;
 use crate::md::safe::sanitize;
 use crate::notes::{Found, Notes, TagEntry};
-use crate::search::{self, Kind, Needle, Snip};
+use crate::search::{self, Filter, Kind, Needle, Snip};
 use crate::shell::PASTE_CUT;
 use crate::shell::keys::{Key, one_line};
 use crate::shell::line::Line;
 use crate::ui::grid::{Color, Grid, Mods, Style};
+use crate::ui::layout::Rect;
 
 /// Text starts one column in.
 const INDENT: u16 = 1;
 /// A matching line, under its note's name.
 const SNIP_INDENT: &str = "    ";
+/// A field's `❯ `, its name and the spaces after it: `❯ Linked  `.
+const FIELD_START: u16 = 10;
+/// The rows besides the results: a rule, the title, three fields and a
+/// rule above them; a rule and the keys below.
+const FRAME_ROWS: u16 = 8;
 
 const TITLE_STYLE: Style = Style::PLAIN.mods(Mods::BOLD);
-const KIND_STYLE: Style = Style::PLAIN.mods(Mods::DIM);
-const ACTIVE_KIND_STYLE: Style = Style::PLAIN.mods(Mods::REVERSED.union(Mods::BOLD));
+const LABEL_STYLE: Style = Style::PLAIN.mods(Mods::DIM);
+const ACTIVE_LABEL_STYLE: Style = Style::PLAIN.mods(Mods::BOLD);
 const PROMPT_STYLE: Style = Style::PLAIN.fg(Color::Cyan).mods(Mods::BOLD);
 const RULE_STYLE: Style = Style::PLAIN.mods(Mods::DIM);
 const NAME_STYLE: Style = Style::PLAIN.fg(Color::Cyan);
@@ -47,7 +62,10 @@ const MATCH_STYLE: Style = Style::PLAIN.mods(Mods::BOLD.union(Mods::UNDERLINED))
 const HEADING_STYLE: Style = Style::PLAIN.mods(Mods::BOLD);
 const QUIET: Style = Style::PLAIN.mods(Mods::DIM);
 
-const KEYS: &str = "↑/↓ choose · Enter opens or picks · Tab kind · Esc back";
+const KEYS: &str = "↑/↓ choose · Enter opens or picks · Tab field · Esc back";
+const HINT: &str = "Type to search names and note text.";
+const NO_TAG: &str = "No such tag.";
+const NO_NOTE: &str = "No note with that name.";
 
 /// What a key did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,9 +84,9 @@ enum Row {
     Note(usize),
     /// A matching line of the note above it.
     Snip(usize, Snip),
-    /// Tag number `i` of `Notes::tags`: Enter makes it the query.
+    /// Tag number `i` of `Notes::tags`: Enter puts it into Tags.
     Tag(usize),
-    /// A note's name to pick for `Linked`: Enter makes it the query.
+    /// A note's name: Enter puts it into Linked.
     Name(usize),
     /// A group's title and how many notes follow.
     Heading(&'static str, usize),
@@ -83,8 +101,10 @@ impl Row {
 }
 
 pub struct Screen {
-    kind: Kind,
-    query: Line,
+    /// Text, Tags and Linked, in the order of `Kind::ALL`.
+    fields: [Line; 3],
+    /// The field typed in.
+    focus: Kind,
     rows: Vec<Row>,
     selected: usize,
     /// The first row of results shown.
@@ -101,21 +121,28 @@ impl Default for Screen {
     }
 }
 
+/// Where a kind's field is in `Screen::fields`.
+fn slot(kind: Kind) -> usize {
+    match kind {
+        Kind::Text => 0,
+        Kind::Tags => 1,
+        Kind::Linked => 2,
+    }
+}
+
 impl Screen {
-    /// An empty text search.
+    /// Empty fields, Text typed in.
     pub fn new() -> Self {
         let mut screen = Self {
-            kind: Kind::Text,
-            query: Line::new(),
+            fields: [Line::new(), Line::new(), Line::new()],
+            focus: Kind::Text,
             rows: Vec::new(),
             selected: 0,
             top: 0,
             page: 1,
             notice: None,
         };
-        screen
-            .rows
-            .push(Row::Quiet("Type to search names and note text."));
+        screen.rows.push(Row::Quiet(HINT));
         screen
     }
 
@@ -126,35 +153,38 @@ impl Screen {
         }
         self.notice = None;
         let mut changed = true;
+        let field = &mut self.fields[slot(self.focus)];
         match key.without_shift() {
             Key::Char(c) => {
                 let mut buf = [0u8; 4];
-                self.query.insert(c.encode_utf8(&mut buf));
+                field.insert(c.encode_utf8(&mut buf));
             }
             Key::Paste { text, cut, cleaned } => {
-                let fits = self.query.insert(&one_line(&text));
+                let fits = field.insert(&one_line(&text));
                 if cut || !fits {
                     self.notice = Some(PASTE_CUT);
                 } else if cleaned && !text.is_empty() {
                     self.notice = Some(crate::editor::PASTE_CLEANED);
                 }
             }
-            Key::Backspace => self.query.backspace(),
-            Key::Delete | Key::Ctrl('d') => self.query.delete(),
-            Key::Ctrl('u') => self.query.kill_before(),
-            Key::Ctrl('k') => self.query.kill_after(),
-            Key::Ctrl('w') => self.query.kill_word(),
-            Key::Tab => self.kind = next_kind(self.kind, 1),
-            Key::BackTab => self.kind = next_kind(self.kind, Kind::ALL.len() - 1),
+            Key::Backspace => field.backspace(),
+            Key::Delete | Key::Ctrl('d') => field.delete(),
+            Key::Ctrl('u') => field.kill_before(),
+            Key::Ctrl('k') => field.kill_after(),
+            Key::Ctrl('w') => field.kill_word(),
+            // The field typed in decides what an unknown tag or name
+            // lists, so moving finds again.
+            Key::Tab => self.focus = next_kind(self.focus, 1),
+            Key::BackTab => self.focus = next_kind(self.focus, Kind::ALL.len() - 1),
             Key::Enter => return self.enter(notes),
             Key::Esc | Key::Ctrl('c' | 'q') => return Action::Close,
             other => {
                 changed = false;
                 match other {
-                    Key::Left => self.query.left(),
-                    Key::Right => self.query.right(),
-                    Key::Home | Key::Ctrl('a') => self.query.home(),
-                    Key::End | Key::Ctrl('e') => self.query.end(),
+                    Key::Left => field.left(),
+                    Key::Right => field.right(),
+                    Key::Home | Key::Ctrl('a') => field.home(),
+                    Key::End | Key::Ctrl('e') => field.end(),
                     Key::Up => self.step(false, 1),
                     Key::Down => self.step(true, 1),
                     Key::PageUp => self.step(false, self.page),
@@ -169,21 +199,23 @@ impl Screen {
         Action::Stay
     }
 
-    /// Enter: a note opens; a tag or a name becomes the query.
+    /// Enter: a note opens; a tag fills Tags, a name fills Linked.
     fn enter(&mut self, notes: &Notes) -> Action {
         match self.rows.get(self.selected) {
             // Rows name notes as they were when found; nothing saves while
-            // the screen is open, but a row past the end is never used.
+            // the panel is open, but a row past the end is never used.
             Some(Row::Note(note) | Row::Name(note)) if *note >= notes.len() => {
                 return Action::Stay;
             }
             Some(Row::Note(note)) => return Action::Edit(*note),
             Some(Row::Tag(i)) => {
                 if let Some(tag) = notes.tags().get(*i) {
-                    self.query.set(&tag.shown);
+                    self.fields[slot(Kind::Tags)].set(&tag.shown);
                 }
             }
-            Some(Row::Name(note)) => self.query.set(shown(notes.name(*note)).0),
+            Some(Row::Name(note)) => {
+                self.fields[slot(Kind::Linked)].set(shown(notes.name(*note)).0);
+            }
             _ => return Action::Stay,
         }
         self.find(notes);
@@ -208,17 +240,27 @@ impl Screen {
         }
     }
 
-    /// Finds the results again, for the query and kind as they are now;
-    /// the first note (or tag or name) selected.
+    /// Finds the results again, for the fields as they are now; the first
+    /// note (or tag or name) selected.
     fn find(&mut self, notes: &Notes) {
         let mut rows = std::mem::take(&mut self.rows);
         rows.clear();
-        let query = self.query.as_str().trim();
+        let text = self.fields[slot(Kind::Text)].as_str().trim();
+        let tags = self.fields[slot(Kind::Tags)].as_str().trim();
+        let tag = tags.strip_prefix('#').unwrap_or(tags);
+        let name = self.fields[slot(Kind::Linked)].as_str().trim();
+        let filled = [text, tag, name].iter().filter(|f| !f.is_empty()).count();
         // Where the first selectable row is looked for from.
-        let first = match self.kind {
-            Kind::Text => find_text(&mut rows, notes, query),
-            Kind::Tags => find_tags(&mut rows, notes, query),
-            Kind::Linked => find_linked(&mut rows, notes, query),
+        let first = match (filled, self.focus) {
+            (0, Kind::Text) => {
+                rows.push(Row::Quiet(HINT));
+                0
+            }
+            (0, Kind::Tags) => find_tags(&mut rows, notes, ""),
+            (0, Kind::Linked) => find_linked(&mut rows, notes, ""),
+            (1, _) if !tag.is_empty() => find_tags(&mut rows, notes, tag),
+            (1, _) if !name.is_empty() => find_linked(&mut rows, notes, name),
+            _ => find_all(&mut rows, notes, self.focus, text, tag, name),
         };
         self.selected = (first..rows.len())
             .chain(0..first)
@@ -228,29 +270,44 @@ impl Screen {
         self.top = 0;
     }
 
-    /// Draws the whole screen. On fewer than 5 rows only the query and
-    /// the results show.
-    pub fn draw(&mut self, grid: &mut Grid, notes: &Notes) {
-        let area = grid.area();
+    /// The rows the panel takes on a screen `height` rows high: its frame
+    /// and every row of results, up to the whole screen.
+    pub fn height(&self, height: u16) -> u16 {
+        let results = u16::try_from(self.rows.len().max(1)).unwrap_or(u16::MAX);
+        FRAME_ROWS.saturating_add(results).min(height)
+    }
+
+    /// Draws the panel into `area`, the bottom rows of the screen
+    /// (`height` of them). With no room for its frame and one row of
+    /// results, only the field typed in and the results show.
+    pub fn draw(&mut self, grid: &mut Grid, area: Rect, notes: &Notes) {
         let (width, height) = (area.width, area.height);
         if width <= INDENT || height == 0 {
             return;
         }
+        let left = area.x + INDENT;
         let room = width - INDENT;
-        let full = height >= 5;
-        let mut y = 0;
+        let full = height > FRAME_ROWS;
+        let mut y = area.y;
         if full {
-            self.draw_kinds(grid, y, room);
+            rule(grid, area.x, y, width);
+            grid.put_str(left, y + 1, "Search", TITLE_STYLE, room);
+            y += 2;
+            for kind in Kind::ALL {
+                self.draw_field(grid, kind, left, y, room);
+                y += 1;
+            }
+            rule(grid, area.x, y, width);
+            y += 1;
+        } else {
+            self.draw_field(grid, self.focus, left, y, room);
             y += 1;
         }
-        let used = grid.put_str(INDENT, y, "❯ ", PROMPT_STYLE, room);
-        self.query.draw(grid, INDENT + used, y, room - used);
-        y += 1;
-        if full {
-            rule(grid, y, width);
-            y += 1;
-        }
-        let bottom = if full { height - 2 } else { height };
+        let bottom = if full {
+            area.bottom() - 2
+        } else {
+            area.bottom()
+        };
         let page = usize::from(bottom.saturating_sub(y));
         self.page = page.max(1);
         if page > 0 {
@@ -262,32 +319,36 @@ impl Screen {
                 Vec::new()
             };
             for (row, y) in (self.top..self.rows.len()).zip(y..bottom) {
-                self.draw_row(grid, notes, &tags, row, y, room);
+                self.draw_row(grid, notes, &tags, row, Rect::new(left, y, room, 1));
             }
         }
         if full {
-            rule(grid, height - 2, width);
+            rule(grid, area.x, bottom, width);
             let (text, style) = match self.notice {
                 Some(notice) => (notice, Style::PLAIN),
                 None => (KEYS, QUIET),
             };
-            grid.put_str(INDENT, height - 1, text, style, room);
+            grid.put_str(left, bottom + 1, text, style, room);
         }
     }
 
-    /// `Search` and the kinds, the one in use reversed.
-    fn draw_kinds(&self, grid: &mut Grid, y: u16, room: u16) {
-        let mut used = grid.put_str(INDENT, y, "Search ", TITLE_STYLE, room);
-        for kind in Kind::ALL {
-            let style = if kind == self.kind {
-                ACTIVE_KIND_STYLE
-            } else {
-                KIND_STYLE
-            };
-            used += grid.put_str(INDENT + used, y, " ", Style::PLAIN, room - used);
-            for part in [" ", kind.label(), " "] {
-                used += grid.put_str(INDENT + used, y, part, style, room - used);
-            }
+    /// A field: its name, then what was typed; the field typed in marked
+    /// `❯`, with the cursor.
+    fn draw_field(&self, grid: &mut Grid, kind: Kind, x: u16, y: u16, room: u16) {
+        let focused = kind == self.focus;
+        let (mark, style) = if focused {
+            ("❯ ", ACTIVE_LABEL_STYLE)
+        } else {
+            ("  ", LABEL_STYLE)
+        };
+        let used = grid.put_str(x, y, mark, PROMPT_STYLE, room);
+        grid.put_str(x + used, y, kind.label(), style, room - used);
+        let start = FIELD_START.min(room);
+        let field = &self.fields[slot(kind)];
+        if focused {
+            field.draw(grid, x + start, y, room - start);
+        } else {
+            grid.put_str(x + start, y, field.as_str(), Style::PLAIN, room - start);
         }
     }
 
@@ -302,15 +363,8 @@ impl Screen {
         self.top = self.top.min(self.rows.len().saturating_sub(page));
     }
 
-    fn draw_row(
-        &self,
-        grid: &mut Grid,
-        notes: &Notes,
-        tags: &[&TagEntry],
-        row: usize,
-        y: u16,
-        room: u16,
-    ) {
+    /// Result `row` on the one-row `line`.
+    fn draw_row(&self, grid: &mut Grid, notes: &Notes, tags: &[&TagEntry], row: usize, line: Rect) {
         let Some(this) = self.rows.get(row) else {
             return;
         };
@@ -321,11 +375,11 @@ impl Screen {
             return;
         }
         let selected = row == self.selected && this.selectable();
-        let mut x = INDENT;
+        let (mut x, y) = (line.x, line.y);
         // `own`: Crystal's own words, drawn as they are; note text is
         // sanitized.
         let mut put = |grid: &mut Grid, text: &str, style: Style, own: bool| {
-            let max = (INDENT + room).saturating_sub(x);
+            let max = line.right().saturating_sub(x);
             x += if own {
                 grid.put_str(x, y, text, style, max)
             } else {
@@ -389,12 +443,131 @@ impl Screen {
     }
 }
 
-fn find_text(rows: &mut Vec<Row>, notes: &Notes, query: &str) -> usize {
-    if query.is_empty() {
-        rows.push(Row::Quiet("Type to search names and note text."));
+/// The tags holding `query` (without `#`), each a row to pick.
+fn tag_rows(rows: &mut Vec<Row>, notes: &Notes, query: &str) {
+    let needle = Needle::new(query);
+    for (i, tag) in notes.tags().iter().enumerate() {
+        if needle.find(&tag.shown).is_some() {
+            rows.push(Row::Tag(i));
+        }
+    }
+}
+
+/// The names holding `query`, each a row to pick, or a remark that
+/// there are none.
+fn name_rows(rows: &mut Vec<Row>, notes: &Notes, query: &str) {
+    let names = search::names(notes, &Needle::new(query));
+    if names.is_empty() {
+        rows.push(Row::Quiet(NO_NOTE));
+    }
+    rows.extend(names.into_iter().map(Row::Name));
+}
+
+/// Tags alone: the tags holding the query; when it names a tag, its
+/// notes below them, selected first.
+fn find_tags(rows: &mut Vec<Row>, notes: &Notes, query: &str) -> usize {
+    let query = query.strip_prefix('#').unwrap_or(query);
+    tag_rows(rows, notes, query);
+    let tagged = if query.is_empty() {
+        Vec::new()
+    } else {
+        search::tagged(notes, query)
+    };
+    if tagged.is_empty() {
+        if rows.is_empty() {
+            rows.push(Row::Quiet(if notes.tags().is_empty() {
+                "No tags yet."
+            } else {
+                NO_TAG
+            }));
+        }
         return 0;
     }
-    let found = search::text(notes, &Needle::new(query));
+    let first = rows.len();
+    rows.push(Row::Heading("Notes with this tag", tagged.len()));
+    rows.extend(tagged.into_iter().map(Row::Note));
+    first
+}
+
+/// Linked alone: the names holding the query; when it names one note,
+/// that note and its links both ways, the first linked note selected.
+fn find_linked(rows: &mut Vec<Row>, notes: &Notes, query: &str) -> usize {
+    let note = if query.is_empty() {
+        None
+    } else {
+        match search::note_named(notes, query) {
+            Found::One(note) => Some(note),
+            Found::None | Found::Ambiguous(_) => None,
+        }
+    };
+    let Some(note) = note else {
+        name_rows(rows, notes, query);
+        return 0;
+    };
+    let linked = search::linked(notes, note);
+    rows.push(Row::Note(note));
+    for (title, list) in [("Outgoing links", linked.to), ("Backlinks", linked.from)] {
+        rows.push(Row::Heading(title, list.len()));
+        if list.is_empty() {
+            rows.push(Row::Quiet("none"));
+        }
+        rows.extend(list.into_iter().map(Row::Note));
+    }
+    1
+}
+
+/// Text alone, or several fields (decision 0092): every note matching
+/// all the fields filled in, by shown name, with its matching lines when
+/// Text is. While the field typed in is Tags or Linked and names no tag
+/// or note, the ones holding it, to pick; such a field elsewhere finds
+/// nothing.
+fn find_all(
+    rows: &mut Vec<Row>,
+    notes: &Notes,
+    focus: Kind,
+    text: &str,
+    tag: &str,
+    name: &str,
+) -> usize {
+    let tag_known = tag.is_empty() || !notes.tagged(tag).is_empty();
+    let linked = match name {
+        "" => Ok(None),
+        name => match search::note_named(notes, name) {
+            Found::One(note) => Ok(Some(note)),
+            Found::None | Found::Ambiguous(_) => Err(()),
+        },
+    };
+    match focus {
+        Kind::Tags if !tag_known => {
+            tag_rows(rows, notes, tag);
+            if rows.is_empty() {
+                rows.push(Row::Quiet(NO_TAG));
+            }
+            return 0;
+        }
+        Kind::Linked if linked.is_err() => {
+            name_rows(rows, notes, name);
+            return 0;
+        }
+        _ => {}
+    }
+    if !tag_known {
+        rows.push(Row::Quiet(NO_TAG));
+        return 0;
+    }
+    let Ok(linked) = linked else {
+        rows.push(Row::Quiet(NO_NOTE));
+        return 0;
+    };
+    let needle = Needle::new(text);
+    let found = search::filtered(
+        notes,
+        &Filter {
+            text: Some(&needle),
+            tag: (!tag.is_empty()).then_some(tag),
+            linked,
+        },
+    );
     if found.hits.is_empty() {
         rows.push(Row::Quiet("Nothing found."));
     }
@@ -410,77 +583,16 @@ fn find_text(rows: &mut Vec<Row>, notes: &Notes, query: &str) -> usize {
     0
 }
 
-/// The tags holding the query; when it names a tag, its notes below
-/// them, selected first.
-fn find_tags(rows: &mut Vec<Row>, notes: &Notes, query: &str) -> usize {
-    let query = query.strip_prefix('#').unwrap_or(query);
-    let needle = Needle::new(query);
-    for (i, tag) in notes.tags().iter().enumerate() {
-        if needle.find(&tag.shown).is_some() {
-            rows.push(Row::Tag(i));
-        }
-    }
-    let tagged = if query.is_empty() {
-        Vec::new()
-    } else {
-        search::tagged(notes, query)
-    };
-    if tagged.is_empty() {
-        if rows.is_empty() {
-            rows.push(Row::Quiet(if notes.tags().is_empty() {
-                "No tags yet."
-            } else {
-                "No such tag."
-            }));
-        }
-        return 0;
-    }
-    let first = rows.len();
-    rows.push(Row::Heading("Notes with this tag", tagged.len()));
-    rows.extend(tagged.into_iter().map(Row::Note));
-    first
-}
-
-/// The names holding the query; when it names one note, that note and
-/// its links both ways, the first linked note selected.
-fn find_linked(rows: &mut Vec<Row>, notes: &Notes, query: &str) -> usize {
-    let note = if query.is_empty() {
-        None
-    } else {
-        match search::note_named(notes, query) {
-            Found::One(note) => Some(note),
-            Found::None | Found::Ambiguous(_) => None,
-        }
-    };
-    let Some(note) = note else {
-        let names = search::names(notes, &Needle::new(query));
-        if names.is_empty() {
-            rows.push(Row::Quiet("No note with that name."));
-        }
-        rows.extend(names.into_iter().map(Row::Name));
-        return 0;
-    };
-    let linked = search::linked(notes, note);
-    rows.push(Row::Note(note));
-    for (title, list) in [("Outgoing links", linked.to), ("Backlinks", linked.from)] {
-        rows.push(Row::Heading(title, list.len()));
-        if list.is_empty() {
-            rows.push(Row::Quiet("none"));
-        }
-        rows.extend(list.into_iter().map(Row::Note));
-    }
-    1
-}
-
 /// The kind `by` steps after `kind`, wrapping around.
 fn next_kind(kind: Kind, by: usize) -> Kind {
     let at = Kind::ALL.iter().position(|&k| k == kind).unwrap_or(0);
     Kind::ALL[(at + by) % Kind::ALL.len()]
 }
 
-fn rule(grid: &mut Grid, y: u16, width: u16) {
-    for x in 0..width {
-        grid.put_str(x, y, "─", RULE_STYLE, 1);
+/// A rule `width` columns wide from column `x`.
+fn rule(grid: &mut Grid, x: u16, y: u16, width: u16) {
+    for i in 0..width {
+        grid.put_str(x.saturating_add(i), y, "─", RULE_STYLE, 1);
     }
 }
 
@@ -496,225 +608,4 @@ fn put_sanitized(grid: &mut Grid, x: u16, y: u16, raw: &str, style: Style, max: 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::notes::tests::{note, notes, sample};
-
-    fn typed(screen: &mut Screen, n: &Notes, text: &str) {
-        for c in text.chars() {
-            screen.key(Key::Char(c), n);
-        }
-    }
-
-    fn rows(screen: &mut Screen, n: &Notes, width: u16, height: u16) -> Vec<String> {
-        let mut grid = Grid::new(width, height);
-        screen.draw(&mut grid, n);
-        (0..height)
-            .map(|y| {
-                (0..width)
-                    .map(|x| grid.cell(x, y).unwrap().symbol())
-                    .collect::<String>()
-                    .trim_end()
-                    .to_owned()
-            })
-            .collect()
-    }
-
-    #[test]
-    fn text_search_draws_names_and_lines() {
-        let n = sample();
-        let mut s = Screen::new();
-        assert_eq!(
-            rows(&mut s, &n, 60, 6),
-            [
-                " Search   Text   Tags   Linked",
-                " ❯",
-                &"─".repeat(60),
-                "   Type to search names and note text.",
-                &"─".repeat(60),
-                " ↑/↓ choose · Enter opens or picks · Tab kind · Esc back",
-            ]
-        );
-        typed(&mut s, &n, "IDEAS");
-        assert_eq!(
-            rows(&mut s, &n, 60, 12)[1..10],
-            [
-                " ❯ IDEAS",
-                &"─".repeat(60),
-                " ❯ work/projects/Roadmap · markdown",
-                "       See [[ideas]].",
-                "   ideas · markdown",
-                "   home/ideas · markdown",
-                "       Other ideas, #Home.",
-                "",
-                "",
-            ]
-        );
-        // The match is marked, the rest of the line plain.
-        let mut grid = Grid::new(60, 12);
-        s.draw(&mut grid, &n);
-        assert_eq!(grid.cell(13, 4).unwrap().style(), MATCH_STYLE);
-        assert_eq!(grid.cell(12, 4).unwrap().style(), Style::PLAIN);
-        typed(&mut s, &n, "zzz");
-        assert_eq!(rows(&mut s, &n, 60, 12)[3], "   Nothing found.");
-    }
-
-    #[test]
-    fn arrows_choose_and_enter_opens() {
-        let n = sample();
-        let mut s = Screen::new();
-        typed(&mut s, &n, "ideas");
-        assert_eq!(s.key(Key::Up, &n), Action::Stay, "no wrapping");
-        assert_eq!(s.key(Key::Enter, &n), Action::Edit(0));
-        s.key(Key::Down, &n);
-        assert_eq!(s.key(Key::Enter, &n), Action::Edit(2), "lines are skipped");
-        s.key(Key::Down, &n);
-        s.key(Key::Down, &n);
-        assert_eq!(s.key(Key::Enter, &n), Action::Edit(3), "no wrapping");
-        // PgUp moves by the rows last drawn.
-        rows(&mut s, &n, 60, 12);
-        s.key(Key::PageUp, &n);
-        assert_eq!(s.key(Key::Enter, &n), Action::Edit(0));
-        for close in [Key::Esc, Key::Ctrl('c'), Key::Ctrl('q')] {
-            assert_eq!(s.key(close, &n), Action::Close);
-        }
-        // Editing the query keeps it and finds again.
-        s.key(Key::Backspace, &n);
-        assert_eq!(s.query.as_str(), "idea");
-        s.key(Key::Ctrl('u'), &n);
-        assert!(s.query.as_str().is_empty());
-        assert_eq!(s.key(Key::Enter, &n), Action::Stay, "nothing to open");
-    }
-
-    #[test]
-    fn tags_pick_then_list_notes() {
-        let n = sample();
-        let mut s = Screen::new();
-        s.key(Key::Tab, &n);
-        assert_eq!(s.kind, Kind::Tags);
-        let shown = rows(&mut s, &n, 60, 12);
-        assert_eq!(
-            shown[3..8],
-            [
-                " ❯ #crystal  1",
-                "   #Home  1",
-                "   #idea  1",
-                "     #idea/sub  1",
-                "   #Work  2"
-            ]
-        );
-        typed(&mut s, &n, "#wo");
-        assert_eq!(rows(&mut s, &n, 60, 12)[3..5], [" ❯ #Work  2", ""]);
-        // Enter on a tag: it becomes the query, its notes listed and the
-        // first selected.
-        assert_eq!(s.key(Key::Enter, &n), Action::Stay);
-        assert_eq!(s.query.as_str(), "Work");
-        assert_eq!(
-            rows(&mut s, &n, 60, 12)[3..7],
-            [
-                "   #Work  2",
-                "   Notes with this tag  2",
-                " ❯ work/meeting 2026-11-07 · markdown",
-                "   work/projects/Roadmap · markdown",
-            ]
-        );
-        assert_eq!(s.key(Key::Enter, &n), Action::Edit(1));
-        typed(&mut s, &n, "x");
-        assert_eq!(rows(&mut s, &n, 60, 12)[3], "   No such tag.");
-    }
-
-    #[test]
-    fn linked_shows_both_ways() {
-        let n = notes(vec![
-            note(1, "", "hub", "[[a]] [b](b.md) [[gone]]"),
-            note(2, "", "a", "[[hub]]"),
-            note(3, "", "b", ""),
-            note(4, "x", "c", "[back](../hub.md)"),
-        ]);
-        let mut s = Screen::new();
-        s.key(Key::BackTab, &n);
-        assert_eq!(s.kind, Kind::Linked);
-        typed(&mut s, &n, "h");
-        assert_eq!(rows(&mut s, &n, 60, 12)[3], " ❯ hub · markdown");
-        s.key(Key::Enter, &n);
-        assert_eq!(s.query.as_str(), "hub");
-        assert_eq!(
-            rows(&mut s, &n, 60, 12)[3..10],
-            [
-                "   hub · markdown",
-                "   Outgoing links  2",
-                " ❯ a · markdown",
-                "   b · markdown",
-                "   Backlinks  2",
-                "   a · markdown",
-                "   x/c · markdown",
-            ]
-        );
-        s.key(Key::Ctrl('u'), &n);
-        typed(&mut s, &n, "b");
-        let shown = rows(&mut s, &n, 60, 12);
-        assert_eq!(shown[5..7], ["   none", "   Backlinks  1"]);
-        typed(&mut s, &n, "zz");
-        assert_eq!(rows(&mut s, &n, 60, 12)[3], "   No note with that name.");
-    }
-
-    /// The selected row stays on screen; a short screen keeps the query
-    /// and results, a tiny one draws nothing outside the grid.
-    #[test]
-    fn scrolls_and_fits_small_screens() {
-        let many: Vec<_> = (0..30u8)
-            .map(|i| note(i, "", &format!("n{i:02}"), "word"))
-            .collect();
-        let n = notes(many);
-        let mut s = Screen::new();
-        typed(&mut s, &n, "word");
-        for _ in 0..20 {
-            s.key(Key::Down, &n);
-        }
-        let shown = rows(&mut s, &n, 40, 10);
-        assert!(shown.iter().any(|r| r == " ❯ n20 · markdown"), "{shown:?}");
-        s.key(Key::PageDown, &n);
-        s.key(Key::PageDown, &n);
-        let shown = rows(&mut s, &n, 40, 10);
-        assert!(shown.iter().any(|r| r == " ❯ n29 · markdown"), "{shown:?}");
-        assert_eq!(
-            rows(&mut s, &n, 40, 3)[0],
-            " ❯ word",
-            "no title, rules or keys"
-        );
-        for (w, h) in [(0, 0), (1, 5), (2, 1), (5, 5)] {
-            rows(&mut s, &n, w, h);
-        }
-    }
-
-    /// Names, tags and lines with control characters are spelled out,
-    /// never drawn raw; a paste is one line, a long one is cut and said.
-    #[test]
-    fn note_text_is_sanitized() {
-        let n = notes(vec![note(
-            1,
-            "",
-            "a\u{1b}[2Jb",
-            "#t\u{202e}x hit \u{1b}]0;x\u{7} here",
-        )]);
-        let mut s = Screen::new();
-        typed(&mut s, &n, "hit");
-        let shown = rows(&mut s, &n, 80, 8).concat();
-        assert!(!shown.contains('\u{1b}') && !shown.contains('\u{7}'));
-        assert!(shown.contains("a<U+001B>[2Jb"), "{shown}");
-        assert!(shown.contains("<U+001B>]0;x<U+0007> here"), "{shown}");
-        let paste = |text: &str| Key::Paste {
-            text: zeroize::Zeroizing::new(text.to_owned()),
-            cut: false,
-            cleaned: false,
-        };
-        s.key(Key::Ctrl('u'), &n);
-        s.key(paste("hit\nhere"), &n);
-        assert_eq!(s.query.as_str(), "hit here");
-        s.key(paste(&"x".repeat(5000)), &n);
-        assert_eq!(s.notice, Some(PASTE_CUT));
-        assert_eq!(rows(&mut s, &n, 80, 8)[7], format!(" {PASTE_CUT}"));
-        s.key(Key::Left, &n);
-        assert_eq!(s.notice, None, "until the next key");
-    }
-}
+mod tests;

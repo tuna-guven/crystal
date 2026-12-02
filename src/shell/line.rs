@@ -168,7 +168,7 @@ impl Line {
 
     /// Draws the line from (x, y), at most `width` columns, with the
     /// cursor; the text before the cursor is scrolled so the cursor stays
-    /// visible. Used by the shell's prompt and the search screen. The grid
+    /// visible. Used by the shell's prompt and the search panel. The grid
     /// shows a forbidden character as `?`, never raw.
     pub fn draw(&self, grid: &mut Grid, x: u16, y: u16, width: u16) {
         let room = usize::from(width).saturating_sub(1);

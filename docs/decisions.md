@@ -253,7 +253,7 @@ alternate screen, with the prompt `crystal:NAME>` following the output
 note content, so no note text reaches stdout, pipes, logs or the
 terminal's scrollback. The output (at most 10 000 entries) and the
 history (at most 200) live in zeroizing memory, wiped on quit and lock.
-Commands: `ls [FOLDER]`, `search` ([0087](#0087)),
+Commands: `ls [FOLDER]`, `search` ([0087](#0087), [0092](#0092)),
 `links` (broken links), `edit` (creating a missing note after asking),
 `mv` (rewriting links to the note), `rm` (asks first; final), `set`
 (settings, in memory, [0078](#0078)), `help`, `clear`, `lock`, `quit`.
@@ -1314,16 +1314,15 @@ allowed. The plain editor shows the Markdown and is unchanged.
 ## 0087 One `search` command and a search screen {#0087}
 
 *2026-12-01.* `search` replaces `find`, `tags`, `ls #TAG` and `view`:
-`search TEXT` (`--text`), `--tags [TAG]` and `--linked NAME` (links
-both ways, wiki and Markdown, as Obsidian's local graph at depth 1),
-one kind per search; a note is read with `edit` and Ctrl+E. `search`
-alone opens a full-screen search with live results: its query is the
-shell's fixed-size zeroizing line, its rows note numbers and byte
-ranges, and names and lines are sanitized as they are drawn; a lock
-drops it. Matching is linear (Knuth-Morris-Pratt over the lowercase
-characters), so no query stalls the loop or auto-lock. Regular
-expressions were declined (a new engine or crate for
-no security gain).
+`--text TEXT`, `--tags [TAG]` and `--linked NAME` (links both ways,
+wiki and Markdown, as Obsidian's local graph at depth 1); a note is
+read with `edit` and Ctrl+E. `search` alone opens a search with live
+results: its rows are note numbers and byte ranges, and names and lines
+are sanitized as they are drawn; a lock drops it. Matching is linear
+(Knuth-Morris-Pratt over the lowercase characters), so no query stalls
+the loop or auto-lock. Regular expressions were declined (a new engine
+or crate for no security gain). How the flags combine and where the
+search is drawn: [0092](#0092).
 
 ## 0088 Code that reads untrusted bytes cannot panic on an index {#0088}
 
@@ -1367,3 +1366,15 @@ then tied to source that the same hardware keys vouch for, while a
 signature for one namespace still never counts for the other. The key
 that signs everyday commits signs no release tag. Chosen over it: one
 trust root for tags and binaries.
+
+## 0092 Search filters combine; the search panel sits at the bottom {#0092}
+
+*2026-12-03.* `--text`, `--tags` and `--linked` combine, a note
+matching every filter given: one list by shown name, the text looked
+for only in the notes the tag and the link leave. Each flag is given at
+most once with one value, quoted when it has spaces, and `search TEXT`
+without a flag is refused, so no value is read as a flag. `search`
+alone is a panel at the bottom of the shell, like the question panel
+([0033](#0033)), growing upward with its results: three fields, Text,
+Tags and Linked, each a fixed-size zeroizing line wiped on lock; a Tags
+or Linked field naming no tag or note yet lists the ones to pick.

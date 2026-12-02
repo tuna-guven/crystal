@@ -739,6 +739,29 @@ fn after_leaving(output: &str) -> &str {
     output.rfind("\x1b[?1049l").map_or("", |at| &output[at..])
 }
 
+/// Filters combine (decision 0092): the shell prints the one note with
+/// the tag and the link; in the search panel, the same filled into Tags
+/// and Linked finds only that note, and Enter opens it in the editor
+/// (a name still being picked would take Enter instead).
+#[test]
+fn search_combines_in_the_shell_and_the_panel() {
+    let (home, _) = home_with_vault("search_combined");
+    let mut steps = pass_step(&code(&home));
+    steps.push((
+        SHELL_READY,
+        b"search --tags demo --linked docs/guide\r".to_vec(),
+    ));
+    steps.push(("welcome", b"search\r".to_vec()));
+    steps.push(("Linked", b"\tdemo\tdocs/guide\r".to_vec()));
+    steps.push(("Ctrl+S", b"\x11".to_vec()));
+    steps.push((SHELL_READY, b"quit\r".to_vec()));
+    let cmd = format!("stty rows 24 cols 80; exec '{BIN}' unlock --demo-notes-for-test diary");
+    let (ok, output) = dialog(&cmd, &home, &steps);
+    assert!(ok, "{output}");
+    let shown = visible(&output);
+    assert!(shown.contains("welcome"), "{shown:?}");
+}
+
 /// The shell answers help and unknown commands, quits, and leaves nothing
 /// behind on the normal screen.
 #[test]
@@ -961,7 +984,7 @@ fn auto_lock_saves_unsaved_edits_first() {
     ));
     // `search` prints the saved line as written (the editor would draw a
     // cursor into it). The echo holds `draft`, never `draft-`.
-    steps.push(("unlocked.", b"search draft\r".to_vec()));
+    steps.push(("unlocked.", b"search --text draft\r".to_vec()));
     steps.push(("draft-line", b"quit\r".to_vec()));
     let cmd = format!("'{BIN}' unlock --lock-after-for-test 2 diary");
     let (ok, output) = dialog(&cmd, &home, &steps);
@@ -1075,7 +1098,7 @@ fn shell_commands_on_an_empty_vault() {
     // the previous answer did not have in the same place.
     steps.push((SHELL_READY, b"ls\r".to_vec()));
     steps.push(("notes yet.", b"search --tags\r".to_vec()));
-    steps.push(("tags yet.", b"search anything\r".to_vec()));
+    steps.push(("tags yet.", b"search --text anything\r".to_vec()));
     steps.push(("found.", b"links\r".to_vec()));
     steps.push(("broken", b"rm nothing\r".to_vec()));
     steps.push(("search).", b"quit\r".to_vec()));
@@ -1320,8 +1343,8 @@ fn live_edit_styles_and_saves_the_markdown() {
     // As written: the markup kept, the `x` saved.
     let mut steps = pass_step(&code(&home));
     // Words are drawn one by one: the waits are on single words.
-    steps.push((SHELL_READY, b"search Plan\r".to_vec()));
-    steps.push(("x#", b"search qzx\r".to_vec()));
+    steps.push((SHELL_READY, b"search --text Plan\r".to_vec()));
+    steps.push(("x#", b"search --text qzx\r".to_vec()));
     steps.push(("**qzx**", b"quit\r".to_vec()));
     let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
     assert!(ok, "{output}");
@@ -1362,7 +1385,7 @@ fn preview_edits_the_note_a_link_led_to() {
     steps.push(("!zz", b"\x05".to_vec()));
     steps.push(("Ctrl+S save", b"\x11".to_vec()));
     // Saved with the `x`: `search` prints the line as written.
-    steps.push((SHELL_READY, b"search xsee\r".to_vec()));
+    steps.push((SHELL_READY, b"search --text xsee\r".to_vec()));
     steps.push(("[[omega]]", b"quit\r".to_vec()));
     let (ok, output) = dialog(&format!("'{BIN}' unlock diary"), &home, &steps);
     assert!(ok, "{output}");
@@ -1448,7 +1471,7 @@ fn mouse_clicks_and_drags_in_the_editor_only() {
     steps.push((LOCKED, format!("{}\r", code(&home)).into_bytes()));
     // Demo notes are never saved: after unlocking again, the text typed
     // is nowhere.
-    steps.push(("unlocked.", b"search kept\r".to_vec()));
+    steps.push(("unlocked.", b"search --text kept\r".to_vec()));
     steps.push(("found.", b"quit\r".to_vec()));
     let cmd = format!("'{BIN}' unlock --demo-notes-for-test diary");
     let (ok, output) = dialog(&cmd, &home, &steps);
@@ -1651,12 +1674,12 @@ fn live_tables_pick_click_and_guard() {
     ));
     steps.push(("Saved.", b"\x11".to_vec()));
     // `search` shows 3 lines a note: the three typed ones hold a `1`.
-    steps.push((SHELL_READY, b"search 1\r".to_vec()));
+    steps.push((SHELL_READY, b"search --text 1\r".to_vec()));
     steps.push(("markdown", b"quit\r".to_vec()));
     let cmd = format!("stty rows 24 cols 80; exec '{BIN}' unlock diary");
     let (ok, output) = dialog(&cmd, &home, &steps);
     assert!(ok, "{output}");
-    let found = visible(&output[output.find("search 1").unwrap()..]);
+    let found = visible(&output[output.find("search --text 1").unwrap()..]);
     // Each in the first column: the row starts with it.
     for line in ["| Zed1", "| Yak1", "| \\|q1"] {
         assert!(found.contains(line), "{line}: {found:?}");

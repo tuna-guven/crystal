@@ -23,8 +23,8 @@ What runs today: `crystal init NAME` creates a vault in
 (decision 0065), `crystal rm NAME` deletes a vault, and `crystal unlock NAME` unlocks the vault
 into the Crystal shell, which knows `ls`, `search`, `links`, `edit`,
 `mv`, `rm`, `set`, `help`, `clear`, `lock` and `quit` (or `exit`).
-`search` finds notes by text, tag or link, and `search` alone opens a
-full-screen search (decision 0087). Crystal locks by itself after 5 minutes without a key, and when
+`search` finds notes by text, tag and link, combined (decision 0092),
+and `search` alone opens a search panel at the bottom of the shell. Crystal locks by itself after 5 minutes without a key, and when
 suspended.
 `edit` opens the editor (Ctrl+S saves, Ctrl+E shows the
 note rendered in the viewer, the cursor's line where it was, Ctrl+Q saves and closes), creating a missing Markdown note after
@@ -38,6 +38,60 @@ keys never break a live table (decision 0086).
 `edit` shows a Markdown note's Markdown styled on every line but the
 cursor's, as in Obsidian's live preview (live mode); a text note shows
 as written.
+
+## Steps AS0 to AS15 (combined search, a search panel at the bottom)
+
+Asked 2026-12-03. `search --text`, `--tags` and `--linked` combine; a
+note must match every filter given (AND). Decided with the user:
+
+- Shell: `search TEXT` without a flag is refused with a hint
+  (`search --text TEXT`). Each flag takes exactly one value, quoted when
+  it has spaces (`search --text "release plan" --tags work --linked
+  roadmap`), in any order, each flag at most once. A missing value, a
+  repeated flag, an unknown flag or a word outside a flag is refused.
+- Results: one flag alone prints as today (`--tags` alone lists every
+  tag; `--linked NAME` alone shows Outgoing links and Backlinks).
+  Combined: the matching notes in one list, with matching lines under
+  each when `--text` is given. `--linked` counts both directions, the
+  named note itself left out; `--tags` counts tags below the tag (LK7).
+- Screen: three stacked fields, Text, Tags and Linked; Tab and Shift+Tab
+  move between them, ↑/↓ choose a result. An empty field filters
+  nothing. While the focused Tags or Linked field does not name exactly
+  one tag or note, the list suggests the ones holding what was typed
+  (Enter picks one into the field); a field left unresolved elsewhere
+  shows one quiet line and no results. One field alone behaves as its
+  kind does today.
+- Panel: the screen is drawn at the bottom of the shell, like the
+  "Create it?" panel (decision 0033), the shell's output staying
+  visible above. It is as tall as its rows need, growing upward up to
+  the full screen; then the results scroll.
+
+Nothing new crosses a trust boundary: the same `Needle` (linear
+matching), rows of note numbers and byte ranges, each field a
+fixed-size zeroizing `Line`, the panel wiped when dropped or on lock.
+One file per step; AS1 to AS14 run without stopping (asked
+2026-12-03). On the way: `search::text` folded into `filtered` (text
+results by shown name everywhere), AS9 and AS10 done before AS8 so the
+tests compile, and one pty test drives the panel end to end.
+
+| Step | File | What |
+| --- | --- | --- |
+| AS0 (done) | `docs/development/roadmap.md` | This roadmap |
+| AS1 (done) | `src/search.rs` | `Filter` (text needle, tag, linked note) and `search::filtered`: the notes with the tag (or one below it) and linked either way, then the text match over only those, under the same `MAX_LINES` bounds; results by shown name. Tests |
+| AS2 (done) | `src/commands.rs` | The flag parser (one value per flag, each once, no bare words) and printing: one flag as today, combined as one list |
+| AS3 (done) | `src/commands/tests.rs` | Parser refusals, each flag alone, the combinations, the `[secret]` rule under combined text |
+| AS4 (done) | `src/shell/complete.rs` | Flags complete after any finished flag value; tags after `--tags` and names after `--linked` anywhere in the line; nothing after `--text`. Tests |
+| AS5 (done) | `src/shell.rs` | `HELP` for the new syntax; the shell's output drawn above a bottom panel of a given height (shared with the question panel) |
+| AS6 (done) | `src/search/screen.rs` | Three fields and focus; keys (Tab fields, ↑/↓ results, Enter opens or picks); finding: suggestions for the focused unresolved field, else the combined results |
+| AS7 (done) | `src/search/screen.rs` | `height` and `draw` into the bottom area: rule, title, fields, rule, results, rule, keys; a screen with no room for that shows only the field typed in and the results |
+| AS8 (done) | `src/search/screen/tests.rs` (moved out: over 300 lines) | Fields, picks, combinations, heights, small screens, sanitizing |
+| AS9 (done) | `src/app.rs` | `Mode::Search` draws the shell above and the panel below |
+| AS10 (done) | `src/session/tests.rs` | The canary scan types into each of the three fields |
+| AS11 (done) | `tests/vault.rs` | Pty tests use `search --text`; one combined search end to end |
+| AS12 (done) | `docs/decisions.md` | Decision 0092 (combined filters, the bottom panel); 0087 cut to what still holds, naming 0092 |
+| AS13 (done) | `docs/guide/setup.md` | The guide's search examples |
+| AS14 (done) | `docs/design/*.md` | Chapters naming the search syntax or the full-screen search (overview, leakage, dependencies), testing.md; the status above |
+| AS15 (done) | — | Security review of AS1 to AS14: no security findings (per-key work stays linear, no new copies of note text, field text drawn through the grid's filter); fixed on the way: `HELP` kept to its old height (two more lines pushed "Commands:" off a 24-row screen), `draw_row` takes one `Rect`, a doc comment rewrapped |
 
 ## Steps AR0 to AR11 (audit and refactor: no new features)
 

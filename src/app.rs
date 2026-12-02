@@ -1,8 +1,9 @@
-//! The unlocked session's loop: the shell, and the full-screen search and
-//! editor it hands the screen to (decisions 0033, 0045, 0087).
+//! The unlocked session's loop: the shell, the search panel it draws
+//! below its output and the editor it hands the screen to (decisions
+//! 0033, 0045, 0087, 0092).
 //!
 //! Draw, wait, handle keys; a resize or resume redraws everything.
-//! `search` alone opens the search screen until Esc, or Enter on a note
+//! `search` alone opens the search panel until Esc, or Enter on a note
 //! opens it in the editor; `edit` opens the editor until Ctrl+Q. In the
 //! editor, Ctrl+S saves through the session; Ctrl+Q and Ctrl+E save first
 //! too, then close or show the text rendered (the cursor's line on the
@@ -50,8 +51,8 @@ pub const AUTO_LOCK: Duration = Duration::from_secs(5 * 60);
 /// What has the screen.
 enum Mode {
     Shell,
-    /// `search` alone (decision 0087). Dropped on lock, which wipes the
-    /// query.
+    /// `search` alone: the search panel (decisions 0087, 0092). Dropped
+    /// on lock, which wipes its fields.
     Search(Box<SearchScreen>),
     Edit(Box<Editing>),
 }
@@ -250,7 +251,13 @@ fn run_loop(
             let notes = session.notes();
             match &mut mode {
                 Mode::Shell => shell.draw(grid),
-                Mode::Search(search) => search.draw(grid, notes),
+                // At the bottom, the shell's output above it, as the
+                // question panel is (decision 0092).
+                Mode::Search(search) => {
+                    let rows = search.height(grid.area().height);
+                    let area = shell.draw_above(grid, rows);
+                    search.draw(grid, area, notes);
+                }
                 Mode::Edit(e) => match &mut e.preview {
                     Some(pager) => pager.draw(grid, notes, Some(e.editor.text()), settings),
                     None => {

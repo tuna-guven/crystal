@@ -1,9 +1,9 @@
-//! Tab completion for the shell (decision 0033): command
-//! words in the first word, note names and folders after it, ignoring
-//! case; after `search`, its flags, and tags after `search --tags`
-//! (decision 0087). Names complete one folder level at a time (`wo` →
-//! `work/`), and a name with spaces is quoted, the way `parse` reads it
-//! back.
+//! Tab completion for the shell (decision 0033): command words in the
+//! first word, note names and folders after it, ignoring case; in a
+//! `search` line, its flags, tags after `--tags`, names after `--linked`
+//! and nothing after `--text` (decisions 0087, 0092). Names complete one
+//! folder level at a time (`wo` → `work/`), and a name with spaces is
+//! quoted, the way `parse` reads it back.
 
 use zeroize::Zeroizing;
 
@@ -12,7 +12,7 @@ pub const COMMANDS: [&str; 12] = [
     "clear", "edit", "exit", "help", "links", "lock", "ls", "mv", "quit", "rm", "search", "set",
 ];
 
-/// `search`'s flags (decision 0087).
+/// `search`'s flags (decisions 0087, 0092).
 pub const FLAGS: [&str; 3] = ["--linked", "--tags", "--text"];
 
 /// What Tab completes from, besides Crystal's own words: every note's
@@ -28,10 +28,12 @@ pub struct Names {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Context {
     Commands,
-    /// After `search`, a word starting with `-`.
+    /// In a `search` line, a word starting with `-` where a flag goes.
     Flags,
-    /// After `search --tags`.
+    /// Right after `--tags` in a `search` line.
     Tags,
+    /// Right after `--text` in a `search` line: nothing to complete.
+    Text,
     Names,
 }
 
@@ -42,9 +44,16 @@ pub fn context(word: &Word, before: &str) -> Context {
     }
     let words = crate::shell::parse::words(before).unwrap_or_default();
     let words: Vec<&str> = words.iter().map(|w| w.as_str()).collect();
-    match words[..] {
-        ["search"] if word.text.starts_with('-') => Context::Flags,
-        ["search", "--tags"] => Context::Tags,
+    if words.first().copied() != Some("search") {
+        return Context::Names;
+    }
+    // Each flag takes the one word after it (decision 0092), so the word
+    // before the cursor says which value this is, if any.
+    match words.last().copied() {
+        Some("--tags") => Context::Tags,
+        Some("--text") => Context::Text,
+        Some("--linked") => Context::Names,
+        _ if word.text.starts_with('-') => Context::Flags,
         _ => Context::Names,
     }
 }
@@ -240,7 +249,8 @@ mod tests {
         assert_eq!(options("--t", FLAGS.iter().copied()), ["--tags", "--text"]);
     }
 
-    /// Flags after `search`, tags after `search --tags`, names elsewhere.
+    /// In a `search` line: flags where a flag goes, tags after `--tags`,
+    /// nothing after `--text`; names elsewhere.
     #[test]
     fn what_a_word_completes_to() {
         let at = |line: &str| {
@@ -254,7 +264,12 @@ mod tests {
         assert_eq!(at("search --tags wo"), Context::Tags);
         assert_eq!(at("search --tags "), Context::Tags);
         assert_eq!(at("search --linked \"work/a"), Context::Names);
-        assert_eq!(at("search --text a --t"), Context::Names);
+        assert_eq!(at("search --text a --t"), Context::Flags);
+        assert_eq!(at("search --text \"a b\" --linked wo"), Context::Names);
+        assert_eq!(at("search --linked a --tags #w"), Context::Tags);
+        assert_eq!(at("search --text pl"), Context::Text);
+        assert_eq!(at("search --text -"), Context::Text);
+        assert_eq!(at("search --tags work -"), Context::Flags);
         assert_eq!(at("edit --t"), Context::Names);
     }
 
