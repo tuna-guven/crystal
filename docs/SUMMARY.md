@@ -7,6 +7,7 @@
 - [Overview and goals](design/overview.md)
 - [Threat model](design/threat-model.md)
 - [Architecture](design/architecture.md)
+- [Auditing Crystal](design/auditing.md)
 - [Storage: layout, formats and keys](design/storage.md)
 - [Startup order and process hardening](design/startup.md)
 - [Plaintext leakage prevention](design/leakage.md)

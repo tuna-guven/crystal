@@ -1,7 +1,8 @@
 #!/bin/sh
 # Publishes a release (decision 0071; roadmap step P2), run by the
 # maintainer on the tagged commit:
-#   1. the tree is clean, HEAD is TAG, and GitHub's TAG is the same commit;
+#   1. the tree is clean, HEAD is TAG, TAG is signed by a release key
+#      (decision 0091), and GitHub's TAG is the same commit;
 #   2. CI's "Release build" run for TAG finished and printed its hash;
 #   3. this machine builds the same commit (packaging/build-release.sh);
 #   4. both hashes must be equal, or nothing is signed;
@@ -31,6 +32,12 @@ esac
 commit=$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}") ||
     fail "no local tag $tag"
 [ "$(git rev-parse HEAD)" = "$commit" ] || fail "HEAD is not $tag: git checkout $tag"
+# The tag itself is signed by one of the release YubiKeys, so the source a
+# release names is as provable as its binary (namespace "git" in
+# allowed_signers; a commit key does not count).
+git -c gpg.ssh.allowedSignersFile="$repo/packaging/allowed_signers" \
+    verify-tag "$tag" >/dev/null 2>&1 ||
+    fail "$tag is not signed by a release key: git tag -s -u ~/.ssh/crystal-release $tag"
 remote=$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}" |
     awk 'END { print $1 }')
 [ "$remote" = "$commit" ] || fail "GitHub's $tag is not $commit: git push origin $tag"

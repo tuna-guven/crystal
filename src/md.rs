@@ -8,6 +8,21 @@
 //! reader of a
 //! note parses it through `events`.
 
+// Code that reads untrusted text must not panic (decision 0088): every
+// index is checked (`get`) or carries an `expect` saying why it is in
+// bounds.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::cast_possible_truncation
+    )
+)]
+
 use std::ops::Range;
 
 use pulldown_cmark::{CowStr, Event, MetadataBlockKind, Options, Parser, Tag, TagEnd};

@@ -4,6 +4,21 @@
 //! plaintext bytes that `crypto` encrypts (and back), in zeroizing
 //! buffers, and never touches a file.
 
+// Code that handles untrusted bytes must not panic (decision 0088):
+// every index is checked (`get`) or carries an `expect` saying why it is
+// in bounds.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::cast_possible_truncation
+    )
+)]
+
 pub(crate) mod atomic;
 pub(crate) mod codec;
 pub(crate) mod format;

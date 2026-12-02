@@ -1,0 +1,100 @@
+# Auditing Crystal
+
+A starting point for anyone reviewing Crystal's security: where untrusted
+bytes come in, where plaintext goes, which properties the code keeps and
+which test or tool checks each one. Everything here links to the design
+chapters and decisions that explain it; the [threat model](threat-model.md)
+names the attackers (A1 to A9).
+
+## Reading order
+
+1. `src/lib.rs`: the startup order (`run`), from the first line to the
+   shell, and the crate-wide lints (`forbid(unsafe_code)`).
+2. `src/harden.rs` and `src/harden/`: rlimits, non-dumpable, no new
+   privileges, `mlockall`, the environment allowlist, Landlock and seccomp
+   ([Startup](startup.md), [Sandboxing](sandboxing.md)).
+3. `src/age_v1/`, `src/crypto.rs`: Crystal's own age v1 code and the only
+   types that hold keys, passphrases and ciphertext.
+4. `src/vault.rs` and `src/vault/`: the file formats, the atomic writer
+   (the only way Crystal writes a file), rollback and pins.
+5. `src/term.rs` and `src/term/`, `src/shell/keys.rs`: bytes from the
+   terminal.
+6. `src/md/safe.rs`, `src/ui/grid.rs`, `src/ui/frame.rs`: bytes to the
+   terminal.
+7. `src/session.rs`, `src/notes.rs`: the unlocked vault in memory and
+   saving.
+
+Every file starts with a `//!` header saying what it does and which
+decisions it implements, and the files that handle untrusted input say
+what they trust; every file has one job. A module's tests longer than
+about 300 lines are in a `tests.rs` beside it.
+
+## Trust boundaries
+
+| Boundary | Untrusted input | Code | What stops it | Checked by |
+| --- | --- | --- | --- | --- |
+| Files on disk (A1) | `identity.age`, `vault.age`, `VERSION`, `*.gen`, `*.pin` | `vault::public_file::read_bounded`, `age_v1::decrypt`, `vault::padme::unpad`, `vault::codec::decode` | Size caps before reading; no symlinks or FIFOs; the header MAC before the payload; every limit and name rule after decryption; errors are fixed text | `age_v1` vectors (C2SP/CCTV, files the age crate wrote), flipped-bit and truncation tests, `hostile_input::vault_bytes_never_panic`, fuzz targets `age` and `vault` |
+| Note text to the terminal (A3) | Any note: Markdown, HTML, escape sequences, BiDi | `md::safe::sanitize`, `md::render`, `ui::grid::put_str`, `ui::frame::draw` | Three layers each turn a control or BiDi character into visible text; links are clickable only for http, https and mailto ([0037](../decisions.md#0037), [0054](../decisions.md#0054)) | `hostile_input::notes_reach_the_terminal_as_text_only` (parses the bytes of every frame), the grid and frame tests, fuzz targets `render` and `sanitize` |
+| Terminal input (A3) | Keys, pastes, mouse reports, theme replies | `shell::keys::Decoder`, `term::prompt` | Fixed-size zeroizing buffers; a paste is text only, cleaned of controls; escape sequences at a prompt are skipped or cancel ([0047](../decisions.md#0047), [0074](../decisions.md#0074)) | `hostile_input::terminal_input_decodes_to_safe_keys`, `term::prompt` tests, fuzz target `keys` |
+| Arguments and environment | `argv`, `HOME`, `TERM` | `cli`, `harden` (environment allowlist) | Names checked before use; errors never echo arguments | `cli` tests, `tests/startup.rs` |
+| Dependencies (A4) | Every crate in `Cargo.lock` | | Pinned versions, `cargo deny`, `cargo audit`, and the sandbox around all of them ([Dependencies](dependencies.md)) | CI |
+
+## The path of plaintext
+
+Decryption: `crypto::decrypt_with_identity` → `age_v1::decrypt` (header,
+MAC, then STREAM, into a zeroizing buffer of the exact size) →
+`vault::padme::unpad` → `vault::codec::decode` → `model::NoteText`
+(zeroizing; no `Debug`, `Display`, `Clone` or `Serialize`, checked at
+compile time by `assert_not_impl!`).
+
+Display: `notes` (indexes, zeroizing) → `md::safe::SafeText` (the only
+input the renderer draws) → `ui::grid` → `ui::frame` → `/dev/tty`. Note
+text never reaches stdout, stderr, a log, an error or a panic message.
+
+Saving: the editor's `editor::buffer` (grown by hand, the old copy wiped)
+→ `session::save` → `vault::codec::encode` → Padmé → `age_v1::encrypt` →
+`crypto::Ciphertext` → `vault::atomic_write`, which takes only
+`Ciphertext` or `PublicBytes`: no other type can be written, and only
+`crypto` can make a `Ciphertext`.
+
+Wiping: every freed allocation is zeroed by `zalloc`, the global
+allocator; secrets also live in `Zeroizing` buffers sized once so they
+never reallocate; all memory is locked (`mlockall`), core dumps are off
+and the process is non-dumpable. Checked by the canary scan
+(`no_note_text_in_memory_after_lock`, [Testing](../development/testing.md)).
+
+## Where `unsafe` is
+
+Only in `crates/zalloc` (the wiping allocator, about 90 lines). Every
+block has a `SAFETY` comment (`deny(clippy::undocumented_unsafe_blocks)`);
+its tests ran clean under Miri, with tree borrows and strict provenance,
+on 2026-12-02. The `crystal` crate is `forbid(unsafe_code)` in every
+non-test build; a test may use `unsafe` only to read memory it checks for
+wiping. Dependencies that use `unsafe` (rustix, landlock, seccompiler,
+signal-hook, the RustCrypto and dalek crates) are listed, with why each
+is needed, in [Dependencies](dependencies.md); they run inside the
+sandbox like the rest of Crystal.
+
+## Invariants and their checks
+
+| Invariant | Where it is kept | Checked by |
+| --- | --- | --- |
+| Only ciphertext and three fixed public formats are ever written | `vault::atomic::Payload` | The type system; `strace_shows_only_ciphertext_written` (ignored: it needs ptrace capabilities; last passed 2026-11-14, [Testing](../development/testing.md)) |
+| Code that reads untrusted bytes cannot panic on an index | Lints denied in `age_v1`, `crypto`, `vault`, `md`, `shell::keys` ([0088](../decisions.md#0088)) | Clippy in CI; each remaining index carries its reason |
+| Nothing a note contains acts on the terminal | Three sanitizing layers | `hostile_input`, fuzzing |
+| Parsing time is linear in the input | `md` passes, search (KMP) ([0080](../decisions.md#0080), [0087](../decisions.md#0087)) | Timing tests on hostile shapes in `md::render` |
+| No executable memory, no network, no new processes after startup step 9 | seccomp allowlist, Landlock ([0059](../decisions.md#0059), [0089](../decisions.md#0089)) | `tests/sandbox.rs`, run by `cargo test` before every commit (not in CI, whose kernel lacks Landlock ABI 10, [0070](../decisions.md#0070)) |
+| A release binary is exactly what the source builds | `packaging/build-release.sh` ([0067](../decisions.md#0067), [0071](../decisions.md#0071)) | Two builders compare hashes before a release is signed ([0069](../decisions.md#0069)) |
+
+## Tools
+
+Run by every commit (CLAUDE.md): `cargo fmt`, `cargo clippy -D warnings`,
+`cargo test`, `cargo deny`, `cargo audit`, `cargo vet`, the fuzz build. Run by hand
+when the code they cover changes: `scripts/check-go-age.sh` (Go age
+round trips), `scripts/long-tests.sh` (property tests at a million
+cases), fuzz campaigns (fuzz/), coverage (`cargo llvm-cov`) and mutation
+testing (`cargo mutants`) on `age_v1`, `crypto` and `vault`, and Miri on
+`zalloc` (`cargo +nightly miri test` in `crates/zalloc`).
+
+Reporting a vulnerability: see `SECURITY.md` at the top of the
+repository.

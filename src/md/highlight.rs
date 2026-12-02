@@ -119,6 +119,10 @@ fn inline_tag(tag: &Tag<'_>) -> Option<bool> {
 
 /// The marks in the text event at `range`, at element depth `depth`,
 /// none in the bare links `bare`.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "at < range.end, a range of text from the parser; start >= 1 before start - 1"
+)]
 fn runs(
     text: &str,
     range: Range<usize>,

@@ -32,6 +32,10 @@ const ENCRYPTED_FILE_KEY_BYTES: usize = FILE_KEY_BYTES + TAG_LEN;
 /// scrypt with r = 8 and p = 1 to 32 bytes (the output's length), over
 /// the labelled salt. None for a work factor scrypt refuses (64 and up;
 /// "0" is refused earlier, by the argument parser).
+#[expect(
+    clippy::indexing_slicing,
+    reason = "the array is exactly the label's length plus SALT_LEN"
+)]
 fn wrapping_key(
     salt: &[u8; SALT_LEN],
     log_n: u8,

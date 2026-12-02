@@ -36,8 +36,8 @@ impl std::fmt::Display for ReadError {
 /// refuses a symlink, `O_NONBLOCK` keeps a FIFO from blocking the open, and
 /// `fstat` refuses anything that is not a regular file. The buffer is sized
 /// from the file's size once, capped at the limit. Used for the small
-/// plaintext files and for ciphertext (`config.age`, `identity.age`,
-/// `vault.age`), which is not secret.
+/// plaintext files and for ciphertext (`identity.age`, `vault.age`),
+/// which is not secret.
 pub fn read_bounded(
     dir: &OwnedFd,
     name: &str,
@@ -111,7 +111,11 @@ pub fn read_bounded_with_stamp(
             // The file grew since fstat: grow up to the limit.
             buf.resize((buf.len() * 2).clamp(1, limit), 0);
         }
-        match read(&file, &mut buf[filled..]) {
+        // `filled < buf.len()`: a full buffer was grown or left above.
+        let Some(free) = buf.get_mut(filled..) else {
+            break;
+        };
+        match read(&file, free) {
             Ok(0) => break,
             Ok(n) => filled += n,
             Err(Errno::INTR) => {}
@@ -145,7 +149,7 @@ pub fn parse_decimal_line(bytes: &[u8]) -> Option<u64> {
     let digits = bytes
         .strip_suffix(b"\n")
         .filter(|d| !d.is_empty() && d.iter().all(u8::is_ascii_digit))
-        .filter(|d| d.len() == 1 || d[0] != b'0')?;
+        .filter(|d| d.len() == 1 || d.first() != Some(&b'0'))?;
     std::str::from_utf8(digits).ok()?.parse().ok()
 }
 

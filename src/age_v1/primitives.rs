@@ -63,6 +63,10 @@ pub(super) fn aead_decrypt(
 }
 
 /// `HKDF[salt, label](ikm, 32)`: HKDF from RFC 5869 with SHA-256.
+#[expect(
+    clippy::expect_used,
+    reason = "32 bytes is always a valid output length"
+)]
 pub(super) fn hkdf(salt: &[u8], label: &[u8], ikm: &[u8]) -> Zeroizing<[u8; 32]> {
     let mut okm = Zeroizing::new([0; 32]);
     Hkdf::<Sha256>::new(Some(salt), ikm)

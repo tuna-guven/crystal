@@ -21,6 +21,10 @@ use super::events;
 
 /// The comments in `text`, a Markdown note, in order: each from its
 /// opening `%%` to past its closing one, or to the note's end.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "at < range.end, a range of text from the parser; start <= at; chunks(2) is never empty"
+)]
 pub fn comments(text: &str) -> Vec<Range<usize>> {
     // Most notes have none: no parse for them.
     if !text.contains("%%") {

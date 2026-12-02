@@ -12,6 +12,7 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_DENY_VERSION: 0.20.2
   CARGO_AUDIT_VERSION: 0.22.2
+  CARGO_VET_VERSION: 0.10.3
 
 jobs:
   check:
@@ -50,16 +51,23 @@ jobs:
           # The release build too: optimized code, the same tests.
           cargo test --release --locked --workspace --lib
 
-      - name: Install cargo-deny and cargo-audit
+      - name: Install cargo-deny, cargo-audit and cargo-vet
         run: |
           cargo install --locked cargo-deny --version "$CARGO_DENY_VERSION"
           cargo install --locked cargo-audit --version "$CARGO_AUDIT_VERSION"
+          cargo install --locked cargo-vet --version "$CARGO_VET_VERSION"
 
       - name: cargo deny
         run: cargo deny check
 
       - name: cargo audit
         run: cargo audit
+
+      # Every crate is audited (supply-chain/, imported audits) or listed
+      # as an exemption (decision 0090). --locked: the imported audits come
+      # from supply-chain/imports.lock, never fetched in CI.
+      - name: cargo vet
+        run: cargo vet --locked
 
       - name: Release build
         run: cargo build --locked --release

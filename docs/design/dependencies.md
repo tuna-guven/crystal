@@ -27,6 +27,8 @@ As few direct dependencies as possible (Crystal is meant to be minimal and audit
 
 **Test-only dependencies:** `proptest` =1.12.0 (property tests); `miniz_oxide` =0.8.9 (no default features, `with-alloc`; brings `adler2`) to inflate the C2SP/CCTV age vectors CCTV ships compressed. None of them is in the binary. The `age` crate was one until step C3; files it wrote are kept in `tests/corpus/age-rage/` instead ([decision 0043](../decisions.md#0043)). `Cargo.lock` holds 79 crates (75 before decision 0060, 78 before decision 0051, 160 before C3).
 
+**Audits:** `cargo vet` (CI, `supply-chain/`) checks that every crate in `Cargo.lock` is either audited, by Crystal or by an imported audit set (Mozilla, Google, the Bytecode Alliance, Zcash, ISRG), or listed as an exemption. At the start (2026-12-02) 20 crates were covered by imported audits and 57 were exemptions: the list of crates still waiting for a review. A new or updated crate fails CI until it is audited or exempted on purpose ([decision 0090](../decisions.md#0090)).
+
 **Fuzzing-only dependencies:** `libfuzzer-sys` =0.4.13 (libFuzzer's driver; brings `arbitrary`, and `cc`, `jobserver`, `shlex` and `find-msvc-tools` at build time to compile libFuzzer's C++; license `(MIT OR Apache-2.0) AND NCSA`) lives in `fuzz/`, a separate workspace with its own `Cargo.lock` and `deny.toml` (the only place NCSA is allowed). Crystal's lock file, its `cargo deny` check and its binary never contain it ([decision 0062](../decisions.md#0062)). `fuzz/Cargo.lock` started from the root lock file, so every crate Crystal ships is fuzzed at the version it ships.
 
 **Release build:** no build tool beyond the pinned toolchain: `packaging/build-release.sh` is a plain `cargo build`, with no wrapper, since Cargo hashes a wrapper's install path into Crystal's crate hashes. A release's dependency list is the `Cargo.lock` of its commit ([decision 0072](../decisions.md#0072)).
@@ -45,7 +47,7 @@ Reuse anything that is hard to get right and well reviewed (crypto, parsing, ter
 | age v1 format | Port (age 0.12.1, MIT) | 1,200 lines | The published format, not a construction of our own; two recipient types instead of the `age` crate's hundred crates; CCTV vectors and files age wrote ([decisions 0042](../decisions.md#0042) and [0043](../decisions.md#0043)) |
 | Markdown parsing | Reuse `pulldown-cmark` | n/a | Parsers are where bugs live |
 | Unicode width and graphemes | Reuse `unicode-width` + `unicode-segmentation` | n/a | Unicode tables change with each release |
-| Grid, wrapping and widgets | Build | 600 lines | Crystal uses a grid, a diff and four widgets; ratatui would bring 28 crates (decision 0031) |
+| Grid, wrapping and widgets | Build | 600 lines | Crystal uses a grid, a diff and a status line; ratatui would bring 28 crates (decision 0031) |
 | Terminal output | Build | 150 lines | Crystal already owns the tty; every byte to the terminal passes through its code (decision 0031) |
 | Sandbox plumbing | Reuse `landlock` + `seccompiler` | n/a | Kernel ABI details are easy to get wrong |
 | Vault format | Build | 600 lines | Defines integrity, rollback and metadata hiding |

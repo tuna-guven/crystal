@@ -1,13 +1,13 @@
 # Roadmap
 
-## Status (2026-12-01)
+## Status (2026-12-02)
 
 | Phase | State |
 | --- | --- |
 | 0 Skeleton and policy | Done |
 | 1 Hardening bootstrap and terminal guard | Done |
 | 2 Crypto and vault format | Done (#3 to #15); redesigned in step L1 (decision 0032, now 0078): fixed vault location, no config file, `rm`, `check-code`, pins |
-| 3 Shell and viewer | Done: the Crystal shell with `ls`, `tags`, `find`, `search`, `view`, `links`, `copy` and completion; renderer, sanitizer, pager, Crystal's own clipboard (decisions 0031 to 0041); code on a gray background since steps G1 to G5 |
+| 3 Shell and viewer | Done: the Crystal shell with `ls`, `tags`, `find`, `search`, `view`, `links`, `copy` and completion (`tags`, `find` and `view` folded into `search` since decision 0087); renderer, sanitizer, pager, Crystal's own clipboard (decisions 0031 to 0041); code on a gray background since steps G1 to G5 |
 | C Own age code | Done: Crystal encrypts and decrypts with `src/age_v1/`, its own implementation of the age v1 format (decision 0042); the `age` crate is removed, and files it wrote check the code instead (decision 0043) |
 | 4 Editor | Done (E0 to E7): the editor (decision 0045; brackets close as you type since steps B1 to B6, notes suggested after `[[` since steps W1 to W6, their headings and blocks after `#` and `^` since steps J0 to J8), `edit`, `new` (since folded into `edit`, steps N1 to N5), `mv` with link rewriting, `rm`, saving; the mouse since steps X0 to X6 (decisions 0073, 0074), in the viewer too since steps Q0 to Q5 (decision 0076). Both acceptance checks pass: kill -9 during saves, and the strace check in CI (2026-11-14) |
 | P Paste report | Done: a changed paste is reported; pastes stay plain text (decision 0047). Steps P0 to P5 below |
@@ -15,17 +15,19 @@
 | 6 Sandbox | Done (S1 to S12; decisions 0059 to 0063; Landlock ABI 10 since LL1 to LL3, decision 0077): Landlock and seccomp entered before the first passphrase prompt, also for `recover` and `check-code`; the section 9 checks as tests, run locally; the SELinux domain `crystal_t`; four fuzz targets, an hour clean; the optional bubblewrap launcher. Skipped by the user: CI (S0) and the `crystal_t` check through the launcher |
 | 7 | Dropped (decision 0036) |
 | 8 Keys and release | In progress: K0, K1, K4 and R1 to R4 done (decisions 0064 to 0069); both acceptance checks pass (identical hashes, the signature verifies). Next: H0, the hardware-key unlock decision |
+| AR Audit and refactor | In progress (steps AR0 to AR11 below): no new features; code made easy to audit, hostile-input tests, hardening |
 
 What runs today: `crystal init NAME` creates a vault in
 `~/.local/share/crystal/NAME` (a passphrase and no recovery code, decision
 0064), `crystal passwd NAME` changes the passphrase and the vault key
 (decision 0065), `crystal rm NAME` deletes a vault, and `crystal unlock NAME` unlocks the vault
-into the Crystal shell, which knows `ls`, `tags`, `find`, `search`,
-`view`, `links`, `edit`, `mv`, `rm`, `help`, `clear`, `lock` and
-`quit`. Crystal locks by itself after 5 minutes without a key, and when
+into the Crystal shell, which knows `ls`, `search`, `links`, `edit`,
+`mv`, `rm`, `set`, `help`, `clear`, `lock` and `quit` (or `exit`).
+`search` finds notes by text, tag or link, and `search` alone opens a
+full-screen search (decision 0087). Crystal locks by itself after 5 minutes without a key, and when
 suspended.
-`edit` opens the editor (Ctrl+S saves, Ctrl+E saves and shows the
-note rendered, the cursor's line where it was, Ctrl+Q saves and closes), creating a missing Markdown note after
+`edit` opens the editor (Ctrl+S saves, Ctrl+E shows the
+note rendered in the viewer, the cursor's line where it was, Ctrl+Q saves and closes), creating a missing Markdown note after
 "Create it?" in a panel below the output (`rm` asks there too); a note's
 type is shown dimmed after every name. In the editor the
 mouse places the cursor, selects (drag, double and triple click) and
@@ -36,6 +38,60 @@ keys never break a live table (decision 0086).
 `edit` shows a Markdown note's Markdown styled on every line but the
 cursor's, as in Obsidian's live preview (live mode); a text note shows
 as written.
+
+## Steps AR0 to AR11 (audit and refactor: no new features)
+
+Asked 2026-12-02: a pause in features for bug fixing, tests, small
+usability fixes and a refactor that makes Crystal easy to audit and to
+extend. Each file does one job (at most about 600 lines besides its
+tests; a test block over about 300 lines moves to a `tests.rs` beside
+it), says in its header what it does, which input it trusts and which
+invariants it keeps, and names things plainly. Design patterns only
+where they make the code easier to check: newtypes and typestate at
+trust boundaries (as `md::safe::SafeText` already is), enums as state
+machines, small pure functions for parsers. One step per turn, approved
+before the next; refactor steps change no behaviour (function bodies
+compared with `HEAD`, tests moved unchanged, the same `#[test]` count,
+`PROPTEST_CASES=5000`). A bug found on the way is fixed in a step of its
+own.
+
+| Step | What | Why |
+| --- | --- | --- |
+| AR0 (done) | This roadmap; stale text fixed: the status above (commands removed by 0087), the viewer's module header (`view NAME`) | Start from documents that match the code |
+| AR1 (done) | Remove the nine module-wide `expect(dead_code)` attributes left from Phases 2 and 3 (`model`, `vault/format`, `md/safe`, `ui/grid`, `ui/screen`, `ui/widgets`, `ui/layout`, `ui/frame`, `ui/wrap`) and the 12 unused items they hid, or mark test-only ones `cfg(test)` | Unused code is attack surface and reading time; whole-module silencing hides it |
+| AR2 | One-off checks, nothing committed: coverage (`cargo llvm-cov`) and mutants (`cargo-mutants`) on `age_v1`, `vault` and `crypto`; Miri on `zalloc`'s tests with a local nightly toolchain | A map of untested branches and undefined behaviour before the code moves; tests are added later only for real gaps |
+| AR3 (done: `term` and `notes` split, stale comments fixed; `age_v1`, `vault`, `crypto`, `harden` headers checked and kept) | The security core, one part per step: a `age_v1`; b `vault`; c `crypto`, `unlock`, `passwd`, `init`, `rm`; d `harden`; e `term.rs` split (guard, panic and signals, prompt input); f the input and sanitizing boundary (`shell/keys`, `md/safe`, the `ui/grid` checks); g `session`, and `notes.rs` split (names, links and backlinks, tags, renaming) | What auditors read first: headers, invariants, why-comments, clear names |
+| AR4 (done) | Restriction lints, one module per step: `unwrap_used`, `expect_used`, `indexing_slicing`, `arithmetic_side_effects`, `cast_possible_truncation` in `age_v1`, `vault`, `md` and `shell/keys`; `undocumented_unsafe_blocks` in `zalloc`; a decision | A parser fed hostile bytes cannot panic; every failure is a typed error |
+| AR5 (done) | Property tests kept, one per trust boundary (about 200 to 400 lines): a pastes into the shell and the editor; b note text with raw HTML and escape sequences through the renderer and live mode (no control byte Crystal did not write reaches the terminal); c terminal replies (OSC 11, mouse reports); d vault and age bytes (an error, never a panic, never note text in it) | No paste or note can run anything, crash Crystal or leak text |
+| AR6 (done: not needed, decision 0089) | `PR_SET_MDWE` in `harden.rs`, `syscalls.md`, the sandboxing chapter, a decision | No memory both writable and executable: closes a code-injection path |
+| AR7 (done) | Signed commits and tags with the YubiKey SSH keys of 0069; `publish-release.sh` checks the tag with `git verify-tag`; `releasing.md`, a decision | The source's origin is checked, not only the binary's |
+| AR8 (done) | `cargo vet` in CI, importing published audits; a `supply-chain/` folder; the dependencies chapter, a decision | Records who reviewed each dependency version |
+| AR9 (done) | `SECURITY.md` and an "Auditing Crystal" chapter: trust boundaries, the path of plaintext from decryption to the screen and its wiping, where `unsafe` is, the invariants and the tests that check them | A starting point for peer audits |
+| AR10 (done; `live::parse` and `app::run_loop` stay long single functions, for a step of their own) | The large UI files, one per step: `md/render.rs`, `editor/view.rs` (tests out), `editor/live.rs`, `editor/live/layout.rs`, `editor/view/look.rs`, `app.rs`, `pager.rs`, `editor.rs`; `architecture.md` | Maintainability, with the same no-behaviour-change method |
+| AR11 (done; mutants still running) | Security review of everything changed; coverage and mutants once more | Closes the roadmap |
+
+AR11 review notes (2026-12-03). Checked: every function moved in AR3 and
+AR10 identical to `HEAD` (only rustfmt re-wrapped signatures); `cfg(test)`,
+`cfg(debug_assertions)` and `unsafe` unchanged except the test-only
+accessors of AR1 and the new test modules; no new `derive`, `Display`,
+`Serialize`, `Clone` or print macro; widened visibility only `pub(super)`
+inside the split modules; each AR4 rewrite equivalent (`.get()` in
+functions that already return `Option`, or on ranges always in bounds;
+`Page::link_target` gives `""` past the end, which no caller reaches); the
+CI step and the tag check. Fixed: a function-wide `#[expect]` on the four
+longest functions (`render::blocks::start` and `end`, `tex::pieces`,
+`keys::feed`) would have hidden later indexing there, so their indexes are
+`get` now; moved test files had no header; the auditing chapter said the
+sandbox tests run by hand and omitted `cargo vet`. Mutants: a real gap at
+`decrypt`'s size limit and a `normalized` test whose inputs were refused for
+the wrong reason, both fixed and mutation-checked. Accepted: equivalent
+mutants (`encrypt`'s recipient cap, also refused by the header writer;
+`fitting_log_n` at 2 KiB; `crypto::decrypt`'s size check, repeated in
+`age_v1`), `MAX_CIPHERTEXT`'s arithmetic (its 32 MiB test runs in release
+builds only), `VaultRecipient`'s wipe on drop (`zalloc` wipes every freed
+block anyway), and the flags of the short-lived `HOME` fd in
+`open_home_subdir`. Left for a step of their own: `live::parse` (508 lines)
+and `app::run_loop` (363), each one long function.
 
 ## Steps TF0 to TF14 (live tables: clicks in the right cell, guards, a size picker; done)
 

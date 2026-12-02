@@ -8,8 +8,6 @@
 //! ways out are the renderer, the editor and the vault codec, which
 //! borrows `as_str()` straight into the buffer that gets encrypted.
 
-#![expect(dead_code, reason = "used by the vault codec and unlock (#10, #15)")]
-
 use std::fmt;
 
 use rustix::io::Errno;
@@ -72,15 +70,6 @@ impl NoteText {
     pub fn as_str(&self) -> &str {
         &self.0
     }
-
-    /// Length in bytes.
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
 }
 
 /// Wipes the text in place: the whole allocation, not only the bytes in use.
@@ -130,7 +119,8 @@ pub struct Note {
 }
 
 /// The vault's id: 32 random bytes, embedded in vault.age and pinned in
-/// config.age, so a vault swapped in from elsewhere is refused.
+/// `NAME.pin` (`vault::pin`, decision 0078), so another vault swapped in
+/// under the same name is refused.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct VaultId([u8; 32]);
 
@@ -179,9 +169,7 @@ mod tests {
     fn note_text_accessors() {
         let t = text("hello");
         assert_eq!(t.as_str(), "hello");
-        assert_eq!(t.len(), 5);
-        assert!(!t.is_empty());
-        assert!(text("").is_empty());
+        assert_eq!(text("").as_str(), "");
     }
 
     #[test]
@@ -238,7 +226,7 @@ mod tests {
         let mut t = roomy_text("hunter2 is my secret");
         let before = (t.as_str().as_ptr(), t.0.capacity());
         t.zeroize();
-        assert!(t.is_empty());
+        assert!(t.as_str().is_empty());
         assert_eq!(
             (t.as_str().as_ptr(), t.0.capacity()),
             before,
@@ -264,7 +252,7 @@ mod tests {
         };
         note.zeroize();
         for t in [&mut note.folder, &mut note.title, &mut note.body] {
-            assert!(t.is_empty());
+            assert!(t.as_str().is_empty());
             assert!(wiped_allocation(t).iter().all(|&b| b == 0));
         }
         assert_eq!(note.id.as_bytes(), &[0; 16]);

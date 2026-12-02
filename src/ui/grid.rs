@@ -20,11 +20,6 @@
 //!
 //! Not `Debug`: cells hold note text (docs/design/leakage.md).
 
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the viewer loop (Phase 3, V6)")
-)]
-
 use std::ops::BitOr;
 
 use unicode_segmentation::UnicodeSegmentation;
@@ -138,28 +133,18 @@ pub fn is_pictographic(c: char) -> bool {
     )
 }
 
-/// A terminal color: the default, one of the 16 named ones, or one of the
-/// 256 indexed ones.
+/// A terminal color: the default, one of the six named ones Crystal
+/// uses, or one of the 256 indexed ones.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Color {
     #[default]
     Default,
-    Black,
     Red,
     Green,
     Yellow,
     Blue,
     Magenta,
     Cyan,
-    Gray,
-    DarkGray,
-    LightRed,
-    LightGreen,
-    LightYellow,
-    LightBlue,
-    LightMagenta,
-    LightCyan,
-    White,
     Indexed(u8),
 }
 
@@ -351,6 +336,7 @@ impl Grid {
         self.width
     }
 
+    #[cfg(test)]
     pub fn height(&self) -> u16 {
         self.height
     }

@@ -109,6 +109,10 @@ fn value(c: u8) -> Option<u8> {
 /// `data` as a lowercase Bech32 string with human-readable part `hrp`
 /// (a lowercase constant: `age` or `age-secret-key-`). An identity is
 /// shown in upper case; the caller uppercases the result in place.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "5-bit values index the 32-letter charset"
+)]
 pub(super) fn encode(hrp: &str, data: &[u8]) -> Zeroizing<String> {
     debug_assert!(
         !hrp.is_empty()
@@ -158,7 +162,7 @@ pub(super) fn encode(hrp: &str, data: &[u8]) -> Zeroizing<String> {
 pub(super) fn decode(s: &str) -> Option<(String, Zeroizing<Vec<u8>>)> {
     let bytes = s.as_bytes();
     let sep = bytes.iter().rposition(|&b| b == b'1')?;
-    let (hrp, rest) = (&bytes[..sep], &bytes[sep + 1..]);
+    let (hrp, rest) = (bytes.get(..sep)?, bytes.get(sep + 1..)?);
     if hrp.is_empty() || hrp.len() > MAX_HRP_LEN || rest.len() < CHECKSUM_LEN {
         return None;
     }
@@ -184,7 +188,9 @@ pub(super) fn decode(s: &str) -> Option<(String, Zeroizing<Vec<u8>>)> {
             bits += 5;
             if bits >= 8 {
                 bits -= 8;
-                out.push((acc >> bits) as u8);
+                // The byte is the low 8 bits.
+                let [byte, ..] = (acc >> bits).to_le_bytes();
+                out.push(byte);
             }
         }
     }

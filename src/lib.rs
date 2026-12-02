@@ -19,6 +19,9 @@ mod commands;
 mod crypto;
 mod editor;
 mod harden;
+/// Property tests at every trust boundary (step AR5).
+#[cfg(test)]
+mod hostile_input;
 mod init;
 mod md;
 mod model;

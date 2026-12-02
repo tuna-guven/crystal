@@ -66,7 +66,8 @@ The editor's code is split so each file does one job and can be audited alone (s
 
 | Module | Its one job | What it keeps |
 | --- | --- | --- |
-| `editor.rs` | The editor's state; keys and mouse to actions | Terminal-free: keys in, an action out |
+| `editor.rs` | The editor's state; keys to actions | Terminal-free: keys in, an action out |
+| `editor/mouse.rs`, `block_menu.rs`, `edits.rs` | The mouse; the block menu's keys and clicks; every change to the text | Changes go through the buffer; none breaks a live table ([0086](../decisions.md#0086)) |
 | `editor/buffer.rs` | The text and its undo log | Grown by hand, so no copy of note text is left unwiped |
 | `editor/motion.rs` | Where the cursor and the selection go | Always on a grapheme boundary |
 | `editor/brackets.rs` | `()`, `[]`, `{}` closing as you type | Both brackets go in or neither |
@@ -75,12 +76,34 @@ The editor's code is split so each file does one job and can be audited alone (s
 | `editor/suggest/query.rs` | The typed link and what it matches | Pure; at most `MAX_MATCHES` entries |
 | `editor/suggest/ids.rs` | New `^id`s and the request to save one into another note | Unbiased random ids; a refusal changes nothing |
 | `editor/live.rs`, `live/layout.rs` | Live mode's parse: runs, elements, each line's prefix | Ranges of the text only |
-| `editor/view.rs` | `View`: state between frames, drawing, scrolling, the mouse | No map of cells: the mouse walks the rows again |
+| `live/runs.rs`, `pieces.rs`, `measure.rs`, `layout/containers.rs`, `layout/rows.rs` | The run list; text, comments, footnotes and properties; widths; containers; each line's prefix | Ranges of the text only |
+| `editor/view.rs` | `View`: state between frames | No map of cells: the mouse walks the rows again |
+| `editor/view/draw.rs`, `mouse.rs`, `scroll.rs` | Drawing a frame; the mouse; scrolling | Every grapheme through `glyph` |
 | `editor/view/glyph.rs` | One grapheme: its width and how it is drawn | Decision 0037: nothing hidden reaches the terminal |
 | `editor/view/rows.rs` | The row walk, for drawing, scrolling, clicks | One walk for all, so they never disagree |
-| `editor/view/look.rs` | Live mode's look of one frame | Whatever the cursor or the selection touches is drawn as written |
+| `editor/view/look.rs`, `look/steps.rs` | Live mode's look of one frame, and the steps that build it | Whatever the cursor or the selection touches is drawn as written |
 | `editor/view/fold.rs` | Folded sections | Kept as offsets, moved by every edit; the cursor never in a fold |
 | `editor/view/table.rs` | Boxed tables | A boxed line holds no cursor position |
 | `editor/view/suggestions.rs` | Drawing the link list | Names through the grid's checks |
+
+Outside the editor, the files that were split the same way (step AR3, AR10):
+
+| Module | Its one job | What it keeps |
+| --- | --- | --- |
+| `term.rs` | The terminal guard: raw mode and the alternate screen, restored on drop, panic and suspend | Note text never reaches the main screen |
+| `term/signals.rs` | Signals as bytes on self-pipes | Every signal that would kill Crystal ends it through the normal exit path |
+| `term/wait.rs` | The main loop's wait, the idle clocks, the window size | Sleep counts toward auto-lock ([0050](../decisions.md#0050)) |
+| `term/prompt.rs` | Passphrase and public-line prompts | Fixed, zeroizing buffers; escape sequences skipped or cancel |
+| `notes.rs` | The index's types, built at unlock | Zeroizing names, tags and links |
+| `notes/scan.rs`, `lookup.rs`, `links.rs`, `relink.rs` | Reading a note for the index; finding notes by name; following links; rewriting links on a rename | Links only where the parser reads them, never inside code |
+| `md/render.rs` | The renderer's types and entry points | Everything drawn is `SafeText` or fixed text |
+| `md/render/builder.rs`, `inline.rs`, `blocks.rs`, `table.rs`, `layout.rs`, `page.rs` | The event loop; inline pieces; block starts and ends; boxed tables; line layout; the finished page | No recursion: containers are a stack |
+| `pager.rs`, `pager/draw.rs`, `scroll.rs`, `links.rs` | The viewer's state and keys; drawing; scrolling and folds; links and the mouse | Never opens a web link itself ([0076](../decisions.md#0076)) |
+| `app.rs`, `app/editing.rs`, `app/names.rs` | The session loop; opening, saving and following for the editor; names for completion | A save failure never loses the editor's text |
+| `hostile_input.rs` | Property tests at every trust boundary (tests only) | See [Auditing Crystal](auditing.md) |
+
+A test block longer than about 300 lines lives in a `tests.rs` beside its
+module (`editor/view/tests.rs` for `editor/view.rs`), so each file of code
+stays short; its proptest seeds move with it (`proptest-regressions/`).
 
 The vault identity is held in a `Box` and wiped on drop by its own key type, not in a `secrecy::SecretBox` as first planned; see [decision 0013](../decisions.md#0013).

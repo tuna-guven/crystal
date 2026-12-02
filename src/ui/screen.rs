@@ -11,11 +11,6 @@
 //!
 //! Both grids hold note text; they are wiped on every reset and on drop.
 
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the viewer loop (Phase 3, V6)")
-)]
-
 use std::io::{self, Write};
 use std::mem;
 
@@ -89,6 +84,7 @@ impl Screen {
     }
 
     /// The size widgets draw into, as (columns, rows).
+    #[cfg(test)]
     pub fn size(&self) -> (u16, u16) {
         (self.next.width(), self.next.height())
     }

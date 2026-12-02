@@ -168,7 +168,7 @@ impl Numbers {
             .numbers
             .binary_search_by(|(k, _)| k.as_str().cmp(key.as_str()))
             .ok()?;
-        Some(self.numbers[i].1)
+        self.numbers.get(i).map(|n| n.1)
     }
 
     /// Whether a reference names footnote `number`, or it is inline.
@@ -193,6 +193,10 @@ fn key(label: &str) -> Zeroizing<String> {
 }
 
 /// `number` in superscript digits (`¹²`), as a footnote is drawn.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a usize prints as ASCII digits only, each 0 to 9"
+)]
 pub fn superscript(number: usize) -> String {
     const DIGITS: [char; 10] = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
     number

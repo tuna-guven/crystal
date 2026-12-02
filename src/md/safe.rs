@@ -23,11 +23,6 @@
 //! (L5 on) cannot be handed raw note text. It holds note text: zeroizing,
 //! and no Debug, Display, Clone or Serialize.
 
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the renderer and the shell (L4b, L5)")
-)]
-
 use std::fmt::Write;
 use std::ops::Range;
 
@@ -127,7 +122,7 @@ impl SafeText {
         let dim = style.mods(style.mods | Mods::DIM);
         let mut at = range.start;
         let first = self.escapes.partition_point(|e| e.end <= range.start);
-        for escape in &self.escapes[first..] {
+        for escape in self.escapes.get(first..).unwrap_or_default() {
             if escape.start >= range.end {
                 break;
             }

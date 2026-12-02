@@ -3,11 +3,6 @@
 //! holds the format number in plain text so an unknown format is refused
 //! before anything is decrypted.
 
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "`crystal init` (#14) and unlock (#15)")
-)]
-
 use std::fmt;
 use std::os::fd::OwnedFd;
 

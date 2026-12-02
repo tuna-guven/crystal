@@ -909,9 +909,10 @@ YubiKeys (`crystal-release-1` and `-2`): the private key never leaves
 the YubiKey, every signature needs a touch, so malware or a stolen
 laptop cannot sign, and the second key keeps releases possible if one
 YubiKey is lost. `packaging/allowed_signers` lists both under the
-principal `crystal-release`, limited to the namespace `crystal-release`,
-so a signature made for anything else (a git commit) is never a release
-signature. The script refuses uncommitted changes, so every release is
+principal `crystal-release`, limited to the namespace `crystal-release`
+and, for release tags, `git` ([0091](#0091)); a signature counts only in
+its own namespace, so a signature made for anything else (a git commit
+or tag) is never a release signature. The script refuses uncommitted changes, so every release is
 a commit that rebuilds to the same hash, and verifies its signature
 before it ends. Checked 2026-11-16 with both keys: genuine files verify;
 a changed `SHA256SUMS`, a changed binary and the wrong namespace are
@@ -1323,3 +1324,46 @@ drops it. Matching is linear (Knuth-Morris-Pratt over the lowercase
 characters), so no query stalls the loop or auto-lock. Regular
 expressions were declined (a new engine or crate for
 no security gain).
+
+## 0088 Code that reads untrusted bytes cannot panic on an index {#0088}
+
+*2026-12-02.* `age_v1`, `crypto`, `vault`, `md` and `shell::keys` deny
+clippy's `indexing_slicing`, `unwrap_used`, `expect_used`, `panic`,
+`unreachable` and `cast_possible_truncation` in every non-test build:
+each index is a checked `get`, or carries an `#[expect]` whose reason
+says why it is in bounds, so an auditor reads the proof where the index
+is. `arithmetic_side_effects` was left out: lengths there are bounded by
+the input limits, release builds keep `overflow-checks` (a panic, never
+a wrap), and checked arithmetic on every `+ 1` would hide the code.
+
+## 0089 No `PR_SET_MDWE`: seccomp already forbids executable memory {#0089}
+
+*2026-12-02.* Memory-deny-write-execute was considered (step AR6) and
+left out. From startup step 9, before the first passphrase prompt, the
+seccomp filter allows `mmap` only without `PROT_EXEC` and no `mprotect`
+or `mremap` at all ([0059](#0059)), so no page can become executable,
+which is more than MDWE promises; before step 9 Crystal reads only its
+arguments and environment. rustix has no wrapper for it, and calling
+`prctl` directly would need `unsafe` outside `zalloc`.
+
+## 0090 `cargo vet` records who reviewed each dependency {#0090}
+
+*2026-12-02.* CI runs `cargo vet --locked` (0.10.3) beside `cargo deny`
+and `cargo audit`. `supply-chain/` imports the published audits of
+Mozilla, Google, the Bytecode Alliance, Zcash and ISRG and lists every
+other crate as an exemption (57 of 77 at the start), so a new crate or a
+version bump fails CI until someone audits or exempts it on purpose.
+`--locked` reads the imported audits from `imports.lock`; refreshing them
+(`cargo vet` without it) is a deliberate step, like a dependency update.
+A tool, not a dependency: nothing enters `Cargo.lock` or the binary.
+
+## 0091 Release tags are signed with the release YubiKeys {#0091}
+
+*2026-12-03.* A release tag is made with `git tag -s` and one of the two
+release keys of [0069](#0069), which `packaging/allowed_signers` now also
+allows for the namespace `git`; `publish-release.sh` refuses a tag that
+`git verify-tag` does not accept against that file. The signed binary is
+then tied to source that the same hardware keys vouch for, while a
+signature for one namespace still never counts for the other. The key
+that signs everyday commits signs no release tag. Chosen over it: one
+trust root for tags and binaries.

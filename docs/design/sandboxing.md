@@ -119,7 +119,7 @@ Module: `src/harden/seccomp.rs`. Crate: `seccompiler`.
 - `kill`: own pid only and `SIGSTOP` only (suspend on `SIGTSTP`; Ctrl+Z is a key since [decision 0045](../decisions.md#0045): Crystal restores the terminal, then stops itself). `getpid` is allowed for the same reason.
 - `fcntl`: only `F_DUPFD_CLOEXEC` (a second terminal fd on resume, std's `File::try_clone`) and `F_SETFD` with exactly `FD_CLOEXEC` (musl's `fcntl()` sets it once more after the duplicate, for old kernels, and ignores the result); debug builds also allow `F_GETFD` (std's `debug_assert_fd_is_open` on every close), release builds never.
 - `prlimit64`: only reading `RLIMIT_MEMLOCK` of this process (`crypto::scrypt_policy`); the new-limit pointer must be NULL, so no limit can be raised or lowered.
-- `mmap`: never with `PROT_EXEC`; `mprotect` is not allowed at all, so no memory can become executable.
+- `mmap`: never with `PROT_EXEC`; `mprotect` is not allowed at all, so no memory can become executable (which is why `PR_SET_MDWE` is not used, [decision 0089](../decisions.md#0089)).
 - *As built (step S5):* the rules above, in `src/harden/seccomp.rs`; 23 syscalls in all ([Syscalls, The allowlist](../reference/syscalls.md#the-allowlist)). Mutation-checked: without `TCFLSH` every prompt dies, and `kill` limited to another signal kills the suspend.
 - `clone` and `clone3`: denied. Crystal is single-threaded.
 - Apply with `apply_filter_all_threads` even though no threads exist.

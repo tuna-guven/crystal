@@ -69,7 +69,12 @@ pub fn links(text: &str) -> Vec<Bare> {
                 // into one.
                 let mut at = range.start;
                 let i = comments.partition_point(|c| c.end <= at);
-                for c in comments[i..].iter().take_while(|c| c.start < range.end) {
+                for c in comments
+                    .get(i..)
+                    .unwrap_or_default()
+                    .iter()
+                    .take_while(|c| c.start < range.end)
+                {
                     scan(text, at..c.start.max(at), &mut found);
                     at = c.end.max(at);
                 }
@@ -89,7 +94,9 @@ fn scan(text: &str, range: Range<usize>, found: &mut Vec<Bare>) {
     while at < range.end {
         let rest = &text[at..range.end];
         let head = ["https://", "http://", "www."].into_iter().find(|h| {
-            rest.len() >= h.len() && rest.as_bytes()[..h.len()].eq_ignore_ascii_case(h.as_bytes())
+            rest.as_bytes()
+                .get(..h.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(h.as_bytes()))
         });
         let before = text[..at].chars().next_back();
         let starts = before.is_none_or(|c| c.is_whitespace() || "*_~(".contains(c));
@@ -114,6 +121,10 @@ fn scan(text: &str, range: Range<usize>, found: &mut Vec<Bare>) {
 
 /// Where a link starting at `start` with `head` ends, GitHub's way;
 /// `None` if its domain is not valid.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "end < limit <= text.len(); parts has at least 2 entries; amp >= 1 before amp - 1"
+)]
 fn link_end(text: &str, start: usize, head: &str, limit: usize) -> Option<usize> {
     let bytes = text.as_bytes();
     let domain_start = if head == "www." {

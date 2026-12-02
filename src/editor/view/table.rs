@@ -22,10 +22,10 @@ use std::ops::Range;
 use pulldown_cmark::Alignment;
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::draw::{drawn_style, put_grapheme};
 use super::glyph::{Shape, shape};
 use super::look::{BORDER, BOTTOM, CONTINUED, Drawn, Editing, Hiding, Look};
 use super::rows::{Row, RowStart};
-use super::{drawn_style, put_grapheme};
 use crate::editor::Editor;
 use crate::editor::live::layout::{Layout, Piece, Table, on};
 use crate::editor::live::{self, Run, Show, cell_reach, line_end};

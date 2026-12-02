@@ -326,12 +326,12 @@ const SUB: &[(char, &str)] = &[
 
 fn symbol(name: &str) -> Option<&'static str> {
     let i = COMMANDS.binary_search_by(|(n, _)| (*n).cmp(name)).ok()?;
-    Some(COMMANDS[i].1)
+    COMMANDS.get(i).map(|c| c.1)
 }
 
 fn script(table: &[(char, &'static str)], c: char) -> Option<&'static str> {
     let i = table.binary_search_by(|(k, _)| k.cmp(&c)).ok()?;
-    Some(table[i].1)
+    table.get(i).map(|t| t.1)
 }
 
 /// The pieces of the TeX at `range` in `text`, in order, covering it.
@@ -398,7 +398,7 @@ pub fn pieces(text: &str, range: Range<usize>) -> Vec<Piece> {
                 // One character, or a braced group with no group in it.
                 let (inner, after) = if bytes.get(next) == Some(&b'{') {
                     match text[next + 1..end].find(['{', '}']) {
-                        Some(i) if text.as_bytes()[next + 1 + i] == b'}' => {
+                        Some(i) if text.as_bytes().get(next + 1 + i) == Some(&b'}') => {
                             (next + 1..next + 1 + i, next + 2 + i)
                         }
                         _ => (next..next, next),

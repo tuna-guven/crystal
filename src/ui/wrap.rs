@@ -14,11 +14,6 @@
 //! - A grapheme wider than the whole width (a wide one in a 1-column
 //!   pane) gets a line of its own; the grid draws it as a space.
 
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the viewer loop (Phase 3, V6)")
-)]
-
 use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
@@ -51,6 +46,7 @@ struct Pos {
 
 /// Wraps `spans` to `width` columns. Empty input is one empty line; a
 /// width of 0 gives no lines. Collects `wrap_each`.
+#[cfg(test)]
 pub fn wrap(spans: &[Span], width: u16) -> Vec<Line> {
     let mut lines = Vec::new();
     wrap_each(spans, width, |line| lines.push(line.to_vec()));

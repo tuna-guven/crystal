@@ -159,10 +159,17 @@ gh run watch               # CI on that commit must pass before the tag
 ## 5. Tag and push
 
 ```sh
-git tag -a v0.1.0 -m "Crystal 0.1.0"
+git tag -s -u ~/.ssh/crystal-release v0.1.0 -m "Crystal 0.1.0"   # touch the YubiKey
+git -c gpg.ssh.allowedSignersFile=packaging/allowed_signers \
+    verify-tag v0.1.0           # Good "git" signature for crystal-release
 git show v0.1.0 --no-patch      # the right commit and message
 git push origin main v0.1.0
 ```
+
+The tag is signed with a release key, not the key that signs commits:
+`publish-release.sh` refuses a tag that no key in
+`packaging/allowed_signers` signed for the namespace `git`
+([decision 0091](../decisions.md#0091)).
 
 The push starts the "Release build" workflow: CI builds the tag with
 `packaging/build-release.sh` and prints `release <tag> <commit> sha256
@@ -186,8 +193,8 @@ git switch main
 
 The script stops at the first problem:
 
-1. The tree is clean, `HEAD` is the tag, and the tag on GitHub is the
-   same commit.
+1. The tree is clean, `HEAD` is the tag, the tag is signed by a release
+   key, and the tag on GitHub is the same commit.
 2. CI's run for the tag succeeded; the script reads CI's hash from its
    log.
 3. It builds the commit here and prints `commit`, `CI` and `here`. If the
@@ -255,7 +262,8 @@ Release vX.Y.Z
 [ ] Manual check of the release binary, and a vault from the previous release opens
 [ ] The book matches the release
 [ ] Cargo.toml and Cargo.lock bumped, committed, pushed, CI green   (not for 0.1.0)
-[ ] git tag -a vX.Y.Z -m "Crystal X.Y.Z" && git push origin main vX.Y.Z
+[ ] git tag -s -u ~/.ssh/crystal-release vX.Y.Z -m "Crystal X.Y.Z"   (touch the YubiKey)
+[ ] git push origin main vX.Y.Z
 [ ] Release build run: success
 [ ] git checkout vX.Y.Z
 [ ] packaging/publish-release.sh vX.Y.Z ~/.ssh/crystal-release

@@ -3,11 +3,6 @@
 //! solver. All arithmetic saturates; an area can be empty but never
 //! reaches outside its parent.
 
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the viewer loop (Phase 3, V6)")
-)]
-
 /// A rectangle of cells: columns `x..x + width`, rows `y..y + height`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Rect {
@@ -57,17 +52,6 @@ impl Rect {
         let right = self.right().min(other.right()).max(x);
         let bottom = self.bottom().min(other.bottom()).max(y);
         Self::new(x, y, right - x, bottom - y)
-    }
-
-    /// `self` shrunk by `margin` on every side.
-    pub fn inner(self, margin: u16) -> Self {
-        let twice = margin.saturating_mul(2);
-        Self::new(
-            self.x.saturating_add(margin).min(self.right()),
-            self.y.saturating_add(margin).min(self.bottom()),
-            self.width.saturating_sub(twice),
-            self.height.saturating_sub(twice),
-        )
     }
 
     /// The first `columns` columns (at most all), and the rest.
@@ -128,8 +112,6 @@ mod tests {
             (Rect::new(2, 1, 80, 23), Rect::new(2, 24, 80, 1))
         );
         assert_eq!(area.split_top(99).1, Rect::new(2, 25, 80, 0));
-        assert_eq!(area.inner(1), Rect::new(3, 2, 78, 22));
-        assert!(Rect::new(0, 0, 1, 5).inner(1).is_empty());
     }
 
     #[test]
@@ -166,7 +148,6 @@ mod tests {
             prop_assert_eq!(u32::from(a.height) + u32::from(b.height), u32::from(area.height));
             let (a, b) = area.split_bottom(n);
             prop_assert!(contains(area, a) && contains(area, b));
-            prop_assert!(contains(area, area.inner(n)));
             let mid = area.centered(n);
             prop_assert!(contains(area, mid));
             prop_assert_eq!(mid.width, n.min(area.width));

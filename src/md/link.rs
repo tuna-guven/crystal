@@ -33,7 +33,7 @@ pub fn clickable(target: &str) -> bool {
         let Some(rest) = bytes
             .get(..scheme.len())
             .filter(|head| head.eq_ignore_ascii_case(scheme.as_bytes()))
-            .map(|_| &bytes[scheme.len()..])
+            .and_then(|_| bytes.get(scheme.len()..))
         else {
             return false;
         };

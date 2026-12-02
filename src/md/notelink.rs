@@ -56,7 +56,7 @@ pub fn note_link(dest: &str) -> Option<NoteLink> {
 fn has_scheme(dest: &str) -> bool {
     let end = dest.find([':', '/', '#', '?']);
     match end {
-        Some(i) if dest.as_bytes()[i] == b':' => {
+        Some(i) if dest.as_bytes().get(i) == Some(&b':') => {
             let scheme = &dest[..i];
             scheme.starts_with(|c: char| c.is_ascii_alphabetic())
                 && scheme
@@ -69,6 +69,10 @@ fn has_scheme(dest: &str) -> bool {
 
 /// `dest` with each `%XX` decoded, into zeroizing memory; `None` if the
 /// result is not UTF-8.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "at < bytes.len() by the loop condition"
+)]
 fn decoded(dest: &str) -> Option<Zeroizing<String>> {
     let bytes = dest.as_bytes();
     let mut out = Zeroizing::new(Vec::with_capacity(bytes.len()));

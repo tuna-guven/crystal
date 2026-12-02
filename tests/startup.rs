@@ -686,7 +686,7 @@ fn kill_9_leaves_no_new_files() {
     assert_eq!(before, std::fs::read_to_string(&after).unwrap());
 }
 
-/// Every catchable signal that would kill Crystal (term::EXIT_SIGNALS and
+/// Every catchable signal that would kill Crystal (term::signals::EXIT_SIGNALS and
 /// the real-time signals) instead ends it through the normal path: exit 0
 /// and a restored terminal, not death by signal (128 + signal number) with
 /// the terminal left raw. Real-time signals are given by number, since the

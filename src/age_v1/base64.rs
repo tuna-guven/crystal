@@ -11,11 +11,16 @@ const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwx
 
 /// The length of `encode` for `n` bytes: 4 characters per 3 bytes, and 2
 /// or 3 for a final 1 or 2 bytes. No overflow for any slice length.
+#[expect(clippy::indexing_slicing, reason = "n % 3 indexes a 3-entry table")]
 pub(super) fn encoded_len(n: usize) -> usize {
     n / 3 * 4 + [0, 2, 3][n % 3]
 }
 
 /// `bytes` as unpadded base64.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "chunks(3) is never empty; a 6-bit index into the 64-letter alphabet"
+)]
 pub(super) fn encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(encoded_len(bytes.len()));
     for chunk in bytes.chunks(3) {
@@ -73,7 +78,8 @@ pub(super) fn decode(text: &[u8]) -> Option<Vec<u8>> {
         if leftover != 0 {
             return None;
         }
-        out.extend_from_slice(&bytes[1..=whole]);
+        // `whole` is 1 to 3: a chunk of 2 to 4 characters (4k + 1 refused).
+        out.extend_from_slice(bytes.get(1..=whole)?);
     }
     Some(out)
 }

@@ -115,6 +115,7 @@ impl std::hash::Hash for KeyText {
 }
 
 impl NameKey {
+    #[cfg(test)]
     pub fn as_str(&self) -> &str {
         &self.0.0
     }

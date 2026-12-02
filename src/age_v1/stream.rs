@@ -45,6 +45,10 @@ pub(super) fn payload_key(
 
 /// The nonce of chunk `counter`: 11 bytes of big-endian counter (a u64
 /// fills the low 8; a 32 MiB payload has 512 chunks), then the last flag.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "fixed offsets in the 12-byte nonce"
+)]
 fn chunk_nonce(counter: u64, last: bool) -> Nonce {
     let mut nonce = Nonce::default();
     nonce[3..11].copy_from_slice(&counter.to_be_bytes());
@@ -75,7 +79,7 @@ pub(super) fn encrypt(key: &[u8; 32], plaintext: &[u8]) -> Option<Vec<u8>> {
         out.extend_from_slice(chunk);
         let nonce = chunk_nonce(u64::try_from(i).ok()?, last);
         let tag = cipher
-            .encrypt_inout_detached(&nonce, b"", (&mut out[start..]).into())
+            .encrypt_inout_detached(&nonce, b"", out.get_mut(start..)?.into())
             .ok()?;
         out.extend_from_slice(&tag);
     }
@@ -118,7 +122,7 @@ pub(super) fn decrypt(key: &[u8; 32], ciphertext: &[u8]) -> Option<Zeroizing<Vec
         let tag = <&Tag>::try_from(tag).ok()?;
         // The tag is checked before anything is decrypted.
         cipher
-            .decrypt_inout_detached(&nonce, b"", (&mut out[start..]).into(), tag)
+            .decrypt_inout_detached(&nonce, b"", out.get_mut(start..)?.into(), tag)
             .ok()?;
     }
     Some(out)
