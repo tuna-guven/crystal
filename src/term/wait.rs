@@ -9,6 +9,8 @@ use std::io::{ErrorKind, Read};
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::io::Errno;
 use rustix::termios::tcgetwinsize;
+// Only `run_until_exit` uses it, a debug-build test hook.
+#[cfg(debug_assertions)]
 use zeroize::Zeroizing;
 
 use super::signals::{Signals, drain};
