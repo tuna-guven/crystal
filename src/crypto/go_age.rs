@@ -55,8 +55,9 @@ const SIZES: [usize; 8] = [
 const FAST_LOG_N: u8 = 10;
 const REAL_LOG_N: u8 = 20;
 
-/// The passphrase for every scrypt file here.
-const PASS: &str = "a throwaway test passphrase";
+/// The passphrase for every scrypt file here, in the form Crystal
+/// generates (decision 0097): 10 BIP39 words, as `age -p` makes them.
+const PASS: &str = "orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel";
 
 /// Go age's default largest work factor, accepted here too, so files at
 /// Crystal's real factor open in test builds (whose own policy stops at

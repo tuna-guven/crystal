@@ -60,18 +60,46 @@ pub fn fill_random(buf: &mut [u8]) -> Result<(), Errno> {
     Ok(())
 }
 
-/// Crockford's base32 alphabet: digits and capitals without I, L, O and
-/// U, so nothing reads as another symbol (decision 0083).
-const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+/// The BIP39 English word list, as age 0.13.0 ships it for its own
+/// generated passphrases (decision 0097): 2048 sorted lower-case words of 3
+/// to 8 letters, one per line. SHA-256
+/// 2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda, the
+/// published list; `crypto::tests` checks its shape.
+const WORD_LIST: &str = include_str!("crypto/bip39-english.txt");
 
-/// Symbols in a generated passphrase: 20 of 5 bits, 100 bits in all.
-pub const CODE_SYMBOLS: usize = 20;
+/// Words in a generated passphrase: 10 of 11 bits, 110 bits in all, as age.
+pub const WORD_COUNT: usize = 10;
 
-/// Symbols between two hyphens.
-const CODE_GROUP: usize = 4;
+/// Bits that pick one word: 2048 = 2^11 words.
+const WORD_BITS: usize = 11;
 
-/// A code's length as shown: the symbols and a hyphen between groups.
-const CODE_LEN: usize = CODE_SYMBOLS + CODE_SYMBOLS / CODE_GROUP - 1;
+/// The longest word in the list.
+const MAX_WORD_LEN: usize = 8;
+
+/// Random bytes drawn for one passphrase: 112 bits, of which 110 are used.
+const RANDOM_BYTES: usize = (WORD_COUNT * WORD_BITS).div_ceil(8);
+
+/// The longest passphrase: 10 words of 8 letters and 9 hyphens.
+const MAX_LEN: usize = WORD_COUNT * MAX_WORD_LEN + WORD_COUNT - 1;
+
+/// The word at `index` in the list; None past its end.
+fn word(index: usize) -> Option<&'static str> {
+    WORD_LIST.lines().nth(index)
+}
+
+/// Whether `bytes` is a word of the list, exactly (lower case).
+fn is_word(bytes: &[u8]) -> bool {
+    WORD_LIST.lines().any(|w| w.as_bytes() == bytes)
+}
+
+/// The 11 bits starting at bit `start` of `bytes`, read as one big-endian
+/// bit string: a word index below 2048. Bytes past the end read as zero;
+/// `generate` never reaches them (the last word ends at bit 110 of 112).
+fn eleven_bits(bytes: &[u8; RANDOM_BYTES], start: usize) -> usize {
+    let at = |k: usize| usize::from(bytes.get(start / 8 + k).copied().unwrap_or(0));
+    let window = (at(0) << 16) | (at(1) << 8) | at(2);
+    (window >> (24 - WORD_BITS - start % 8)) & ((1 << WORD_BITS) - 1)
+}
 
 /// The largest plaintext Crystal encrypts: 32 MiB, far beyond any text
 /// vault, and well inside the 2 GiB locked-memory minimum
@@ -336,68 +364,65 @@ impl Passphrase {
         Some(SecretString::from(text.to_owned()))
     }
 
-    /// A new passphrase (decision 0083): `CODE_SYMBOLS` Crockford base32
-    /// symbols from the kernel's generator, 5 bits each (100 bits), shown
-    /// and sealed in groups of four, `7KQM-3XHV-R9TD-2BWN-QF8A`. Each
-    /// random byte gives one symbol through its low 5 bits: 32 is a power
-    /// of two, so every symbol is equally likely. Both buffers are wiped.
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "a 5-bit index into the 32-symbol alphabet"
-    )]
+    /// A new passphrase in age's format (decision 0097): `WORD_COUNT`
+    /// words of the BIP39 English list, lower case, joined by `-`, such as
+    /// `orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel`.
+    /// 14 bytes from the kernel's generator are read as a bit string, 11
+    /// bits a word: 2048 is a power of two, so every word is equally
+    /// likely. Both buffers are wiped; the output is sized for the longest
+    /// passphrase up front, so no reallocation leaves a copy behind.
     pub fn generate() -> Result<Self, Errno> {
-        let mut random = Zeroizing::new([0u8; CODE_SYMBOLS]);
+        let mut random = Zeroizing::new([0u8; RANDOM_BYTES]);
         fill_random(&mut random[..])?;
-        let mut code = Zeroizing::new(Vec::with_capacity(CODE_LEN));
-        for (i, byte) in random.iter().enumerate() {
-            if i > 0 && i % CODE_GROUP == 0 {
-                code.push(b'-');
+        let mut words = Zeroizing::new(Vec::with_capacity(MAX_LEN));
+        for i in 0..WORD_COUNT {
+            if i > 0 {
+                words.push(b'-');
             }
-            code.push(CROCKFORD[usize::from(byte & 31)]);
+            // Never None: the index is below 2048, the list's length.
+            let picked = word(eleven_bits(&random, i * WORD_BITS)).ok_or(Errno::INVAL)?;
+            words.extend_from_slice(picked.as_bytes());
         }
-        Ok(Self(code))
+        Ok(Self(words))
     }
 
-    /// The code as shown, when this input is a code typed another way
-    /// (decision 0083): lower case, spaces or hyphens anywhere, O for 0,
-    /// I or L for 1. None when the input is no code, or is already as
-    /// shown, so unlock tries it as typed. The output has its full
-    /// capacity up front: no reallocation leaves a copy behind.
+    /// The passphrase as generated, when this input is one typed another
+    /// way (decision 0097): any case, and any run of spaces or hyphens
+    /// between and around the 10 words. None when the input is not 10
+    /// list words, or is already as generated, so unlock tries it as
+    /// typed. The output has its full capacity up front: no reallocation
+    /// leaves a copy behind.
     pub fn normalized(&self) -> Option<Self> {
-        let mut code = Zeroizing::new(Vec::with_capacity(CODE_LEN));
-        let mut symbols = 0;
-        for &byte in self.0.iter() {
-            let symbol = match byte.to_ascii_uppercase() {
-                b' ' | b'-' => continue,
-                b'O' => b'0',
-                b'I' | b'L' => b'1',
-                other if CROCKFORD.contains(&other) => other,
-                _ => return None,
-            };
-            if symbols == CODE_SYMBOLS {
+        let mut words = Zeroizing::new(Vec::with_capacity(MAX_LEN));
+        let mut count = 0;
+        let typed = self.0.split(|b| *b == b' ' || *b == b'-');
+        for typed_word in typed.filter(|w| !w.is_empty()) {
+            if count == WORD_COUNT || typed_word.len() > MAX_WORD_LEN {
                 return None;
             }
-            if symbols > 0 && symbols % CODE_GROUP == 0 {
-                code.push(b'-');
+            if count > 0 {
+                words.push(b'-');
             }
-            code.push(symbol);
-            symbols += 1;
+            let start = words.len();
+            words.extend(typed_word.iter().map(u8::to_ascii_lowercase));
+            if !words.get(start..).is_some_and(is_word) {
+                return None;
+            }
+            count += 1;
         }
-        (symbols == CODE_SYMBOLS && *code != *self.0).then_some(Self(code))
+        (count == WORD_COUNT && *words != *self.0).then_some(Self(words))
     }
 
-    /// The bytes to show, only for a code in its shown form (symbols and
-    /// hyphens in their places): a typed passphrase can never reach the
-    /// screen through this, and nothing shown can be a terminal control.
+    /// The bytes to show, only for a passphrase as generated (10 list
+    /// words joined by single hyphens): a typed passphrase can never reach
+    /// the screen through this, and nothing shown can be a terminal
+    /// control.
     pub fn shown_code(&self) -> Option<&[u8]> {
-        let shown = self.0.len() == CODE_LEN
-            && self.0.iter().enumerate().all(|(i, b)| {
-                if i % (CODE_GROUP + 1) == CODE_GROUP {
-                    *b == b'-'
-                } else {
-                    CROCKFORD.contains(b)
-                }
-            });
+        let mut parts = 0;
+        let shown = self.0.split(|b| *b == b'-').all(|w| {
+            parts += 1;
+            is_word(w)
+        }) && parts == WORD_COUNT;
         shown.then_some(&self.0[..])
     }
 

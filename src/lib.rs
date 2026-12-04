@@ -398,14 +398,14 @@ fn run_unlocked(
 }
 
 const PROMPT: &str = "Passphrase: ";
-/// The screen around a new passphrase (decision 0083).
+/// The screen around a new passphrase (decision 0097).
 const NEW_CODE_BEFORE: &str = "The passphrase for this vault, made by Crystal:\r\n\r\n    ";
 const NEW_CODE_AFTER: &str = "\r\n\r\nStore it in your password manager now: it is the only \
-                              way into the vault,\r\nand it is not shown again. Case, spaces and \
-                              hyphens do not matter when typed.\r\n\r\nEnter continues; Esc \
+                              way into the vault,\r\nand it is not shown again. When typed, case \
+                              does not matter and spaces may replace hyphens.\r\n\r\nEnter continues; Esc \
                               cancels and changes nothing.";
 
-/// A new passphrase (decision 0083): generated, then shown until Enter,
+/// A new passphrase (decision 0097): generated, then shown until Enter,
 /// for at most the auto-lock time. Esc, or no Enter in time, ends the
 /// command before anything is written.
 fn new_passphrase(
@@ -466,7 +466,7 @@ fn init_vault(tty: term::Tty, name: &vault::VaultName) -> Result<(), Box<dyn Err
 }
 
 /// `crystal passwd NAME` (decision 0065): a new passphrase and a new vault
-/// key. The current passphrase is asked and checked (decision 0083) and
+/// key. The current passphrase is asked and checked (decision 0097) and
 /// the new one shown first, inside the sandbox, so no decrypted vault
 /// waits on a prompt and no new one is shown for a wrong one; then the
 /// vault is unlocked as at `crystal unlock` (pin, counter, and the

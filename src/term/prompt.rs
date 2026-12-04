@@ -1,6 +1,6 @@
 //! Prompts on the alternate screen, read straight from the terminal:
 //! the passphrase prompt (nothing echoed), the screen that shows a newly
-//! generated passphrase (decision 0083), and the public-line prompt (the
+//! generated passphrase (decision 0097), and the public-line prompt (the
 //! `restore` question, echoed). Escape sequences are skipped whole or
 //! cancel (decision 0074), so no arrow key, paste marker or mouse report
 //! becomes a typed byte. Every buffer is fixed in size and zeroizing, so
@@ -255,13 +255,13 @@ impl TerminalGuard {
         result
     }
 
-    /// For `crystal init` and `passwd` (decision 0083): shows the new
-    /// passphrase, a generated code, between `before` and `after` on the
+    /// For `crystal init` and `passwd` (decision 0097): shows the new
+    /// passphrase, 10 generated words on one line, between `before` and `after` on the
     /// alternate screen (never in the scrollback) and waits. Enter returns;
     /// Ctrl+C, Esc or an exit signal cancels; other keys and a resize
     /// change nothing. After `limit` on screen, `TimedOut`, so the code
     /// does not stay on an unattended screen. The screen is cleared every
-    /// way out. Only a code in its shown form is written: anything else
+    /// way out. Only a passphrase as generated is written: anything else
     /// is `NotACode`, before the screen changes.
     pub fn show_new_passphrase(
         &mut self,

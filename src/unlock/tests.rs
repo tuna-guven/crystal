@@ -119,34 +119,46 @@ fn refuses_wrong_passphrase_and_unknown_name() {
     );
 }
 
-// decision 0083: a generated code opens as shown and typed another
-// way; a wrong code is still refused.
+// decision 0097: a generated passphrase opens as shown and typed another
+// way; a wrong one is still refused.
 #[test]
-fn a_code_opens_however_it_is_typed() {
+fn a_generated_passphrase_opens_however_it_is_typed() {
     let world = World::new("code");
-    world.init_with("diary", &pass("7KQM-3XHV-R9TD-2BWN-QF8A"));
+    let shown = "orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel";
+    world.init_with("diary", &pass(shown));
     for typed in [
-        "7KQM-3XHV-R9TD-2BWN-QF8A",
-        "7kqm3xhvr9td2bwnqf8a",
-        " 7kqm 3xhv r9td 2bwn qf8a",
+        shown,
+        "ORBIT VELVET CABLE PLUNGE MIXED SUGAR VACANT ROOKIE GLOVE TUNNEL",
+        " orbit velvet-cable plunge mixed sugar vacant rookie glove tunnel ",
     ] {
         assert!(world.unlock("diary", typed).is_ok(), "{typed}");
     }
     assert_eq!(
-        world.unlock("diary", "7KQM-3XHV-R9TD-2BWN-QF8B").err(),
+        world
+            .unlock(
+                "diary",
+                "orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-zoo"
+            )
+            .err(),
         Some(UnlockError::Identity(CryptoError::WrongPassphrase))
     );
 }
 
-// A passphrase chosen by hand that happens to read as a code opens as
-// typed, after the code fails.
+// A passphrase chosen by hand that happens to read as generated words
+// (only spaces) opens as typed, after the generated form fails.
 #[test]
 fn a_hand_chosen_passphrase_that_reads_as_a_code_opens() {
     let world = World::new("old");
-    world.init_with("diary", &pass("abcd efgh jkmn pqrs tvwx"));
-    assert!(world.unlock("diary", "abcd efgh jkmn pqrs tvwx").is_ok());
+    let chosen = "orbit velvet cable plunge mixed sugar vacant rookie glove tunnel";
+    world.init_with("diary", &pass(chosen));
+    assert!(world.unlock("diary", chosen).is_ok());
     assert_eq!(
-        world.unlock("diary", "ABCD-EFGH-JKMN-PQRS-TVWX").err(),
+        world
+            .unlock(
+                "diary",
+                "orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel"
+            )
+            .err(),
         Some(UnlockError::Identity(CryptoError::WrongPassphrase))
     );
 }
@@ -156,10 +168,16 @@ fn a_hand_chosen_passphrase_that_reads_as_a_code_opens() {
 #[test]
 fn check_passphrase_before_passwd() {
     let world = World::new("check");
-    world.init_with("diary", &pass("7KQM-3XHV-R9TD-2BWN-QF8A"));
+    world.init_with(
+        "diary",
+        &pass("orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel"),
+    );
     let dir = open_vault_dir(&world.data, &name("diary")).unwrap();
     assert_eq!(
-        check_passphrase(&dir, &pass("7kqm 3xhv r9td 2bwn qf8a")),
+        check_passphrase(
+            &dir,
+            &pass("Orbit Velvet Cable Plunge Mixed Sugar Vacant Rookie Glove Tunnel")
+        ),
         Ok(())
     );
     assert_eq!(

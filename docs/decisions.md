@@ -129,7 +129,7 @@ itself becomes the `Passphrase`. Keys typed before the prompt appeared
 are discarded (`tcflush`), since the terminal already echoed them. Ctrl+C,
 Esc or an exit signal cancels; arrow and function keys are skipped
 ([0074](#0074)). A new passphrase is
-generated, not typed ([0083](#0083)). `rpassword` was rejected for
+generated, not typed ([0097](#0097)). `rpassword` was rejected for
 giving less control over buffers and echo.
 
 ## 0017 Documentation as an mdBook from docs/ {#0017}
@@ -163,7 +163,7 @@ the passphrase anyway.
 
 *2026-11-06.* `crystal init NAME` checks that the vault directory
 ([0078](#0078)) does not exist and shows the new passphrase
-([0083](#0083)) before it creates anything, so Esc there leaves nothing
+([0097](#0097)) before it creates anything, so Esc there leaves nothing
 behind. It then
 writes `VERSION`, a new identity and random `vault_id`, `identity.age`
 and an empty `vault.age` at generation 1, each through the atomic writer,
@@ -210,7 +210,7 @@ timed factor was dropped because a fast machine wrote files that smaller
 devices refused. Unit tests use log N 10; integration tests run the real
 binary at the real factor, with the scrypt crates optimized in debug
 builds; no binary can lower the factor. Guessing resistance comes from
-this factor plus a generated 100-bit passphrase ([0083](#0083)).
+this factor plus a generated 110-bit passphrase ([0097](#0097)).
 
 ## 0031 Own screen grid and terminal backend, no ratatui {#0031}
 
@@ -778,7 +778,7 @@ backup, so with a new passphrase alone every older copy would still
 open with the old one and give the same identity, which opens every
 later `vault.age`; a user cannot know whether such a copy is out there.
 Inside the sandbox ([0059](#0059)) it asks for the current passphrase
-checks it and shows the generated new one ([0083](#0083)) before
+checks it and shows the generated new one ([0097](#0097)) before
 anything is decrypted, so no decrypted vault waits on a prompt; then it
 unlocks as `crystal unlock` does (pin, counter, the `restore` question)
 and writes three files in an order that leaves a vault opening with the
@@ -802,7 +802,7 @@ commands for one need; the extra cost is one more `vault.age` write).
 *2026-11-16.* Every passphrase file is written at scrypt log N 20 (1 GiB,
 about 2 s on a fast desktop), four times the work per guess of the
 earlier log N 18, so a passphrase chosen by hand before
-[0083](#0083) resists offline guessing of a copied `identity.age`
+generated passphrases ([0097](#0097)) resists offline guessing of a copied `identity.age`
 longer. It stays one fixed factor for every vault and device
 ([0027](#0027)), chosen by the user over a per-vault setting, which
 would have had to travel with the vault and could be refused on a
@@ -1206,21 +1206,6 @@ parent, a parent's count its notes and its children's, and
 `search --tags a` finds it. As
 [0080](#0080) asks, each takes time linear in the note.
 
-## 0083 Crystal generates every new passphrase {#0083}
-
-*2026-11-30.* Attempt limits cannot stop guessing of a copied
-`identity.age`, so `init` and `passwd` make the passphrase instead of
-asking: 20 Crockford base32 symbols from `getrandom` (100 bits), shown
-once as `XXXX-XXXX-XXXX-XXXX-XXXX` until Enter, for at most 5 minutes
-(Esc or the limit writes nothing), with no type-back. `passwd` checks the
-current passphrase before showing one, and a later failure says the new
-one was not set, so it is never stored in place of the old. That exact
-text is sealed, so age and rage open the file too. Unlock reads case,
-spaces, hyphens, O as 0 and I or L as 1, and on a wrong passphrase also
-tries the input as typed, so older vaults with a chosen passphrase still
-open. This replaces the 20-character minimum
-(0028, deleted).
-
 ## 0084 A wrong passphrase at start asks again {#0084}
 
 *2026-11-30.* `crystal unlock` asks again after a wrong passphrase, under
@@ -1384,3 +1369,21 @@ could carry runtime data. Distinct messages are no oracle: age's AEAD
 and header MAC are secure against an attacker who sees which check
 failed. Nothing catches a panic, and no error is dropped unseen
 ([0093](#0093)).
+
+## 0097 Crystal generates every new passphrase, in age's format {#0097}
+
+*2026-12-04.* Replaces 0083. Attempt limits cannot stop guessing of a
+copied `identity.age`, so `init` and `passwd` make the passphrase
+instead of asking: age's format (what `age -p` offers), 10 words from
+the BIP39 English list, lower case, joined by `-` (110 bits). The list
+is embedded (SHA-256 `2f5eed53…b24dbda`, the published list), each word
+drawn from 11 bits of 14 `getrandom` bytes, without bias; age's
+`cli-common` feature, which has a generator, is not used, as it brings
+pinentry (a spawned process) and a second prompt. The passphrase is
+shown once on one line until Enter, for at most 5 minutes (Esc or the
+limit writes nothing), with no type-back. `passwd` checks the current
+passphrase before showing one, and a later failure says the new one was
+not set, so it is never stored in place of the old. That exact text is
+sealed, so age and rage open the file too. Unlock reads case and spaces
+or hyphens between words, and on a wrong passphrase also tries the
+input as typed, so older vaults with another passphrase still open.

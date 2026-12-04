@@ -29,92 +29,151 @@ fn text(p: &Passphrase) -> &str {
     std::str::from_utf8(bytes(p)).unwrap()
 }
 
-// decision 0083: 20 symbols from the alphabet in groups of four.
+// decision 0097: the embedded list is the BIP39 English list: 2048 sorted,
+// unique lower-case words of 3 to 8 letters, unique in their first four
+// letters, from "abandon" to "zoo", and no other bytes.
 #[test]
-fn generated_code_has_the_shown_form() {
+fn word_list_has_the_bip39_shape() {
+    let words: Vec<&str> = WORD_LIST.lines().collect();
+    assert_eq!(words.len(), 1 << WORD_BITS);
+    assert_eq!(WORD_LIST.len(), 13_116);
+    assert!(WORD_LIST.ends_with("zoo\n"));
+    assert_eq!(words.first(), Some(&"abandon"));
+    assert!(words.windows(2).all(|w| w[0] < w[1]), "sorted and unique");
+    for w in &words {
+        assert!((3..=MAX_WORD_LEN).contains(&w.len()), "{w}");
+        assert!(w.bytes().all(|b| b.is_ascii_lowercase()), "{w}");
+    }
+    let prefixes: std::collections::HashSet<&str> =
+        words.iter().map(|w| &w[..w.len().min(4)]).collect();
+    assert_eq!(prefixes.len(), words.len());
+}
+
+// decision 0097: age's format, 10 list words joined by hyphens.
+#[test]
+fn generated_passphrase_has_ages_form() {
     let code = Passphrase::generate().unwrap();
     let shown = text(&code);
-    assert_eq!(shown.len(), CODE_LEN);
-    let groups: Vec<&str> = shown.split('-').collect();
-    assert_eq!(groups.len(), CODE_SYMBOLS / CODE_GROUP);
-    for group in groups {
-        assert_eq!(group.len(), CODE_GROUP);
-        assert!(group.bytes().all(|b| CROCKFORD.contains(&b)), "{shown}");
-    }
-    // 2^-100 chance of a false failure.
+    let words: Vec<&str> = shown.split('-').collect();
+    assert_eq!(words.len(), WORD_COUNT);
+    assert!(words.iter().all(|w| is_word(w.as_bytes())), "{shown}");
+    assert!(shown.len() <= MAX_LEN);
+    // 2^-110 chance of a false failure.
     assert_ne!(bytes(&code), bytes(&Passphrase::generate().unwrap()));
 }
 
-// Over many codes every symbol turns up: the low 5 bits reach all 32.
+// The bit split: 11 bits a word, big-endian, every bit used once, so
+// indices 0 and 2047 are reachable at every position and no bit is
+// shared between two words.
 #[test]
-fn generated_codes_use_the_whole_alphabet() {
-    let mut seen = [false; 32];
-    for _ in 0..200 {
-        for b in bytes(&Passphrase::generate().unwrap()) {
-            if let Some(i) = CROCKFORD.iter().position(|c| c == b) {
-                seen[i] = true;
-            }
+fn eleven_bits_split_the_draw_exactly() {
+    assert_eq!(RANDOM_BYTES, 14);
+    for i in 0..WORD_COUNT {
+        assert_eq!(eleven_bits(&[0; RANDOM_BYTES], i * WORD_BITS), 0);
+        assert_eq!(eleven_bits(&[0xff; RANDOM_BYTES], i * WORD_BITS), 2047);
+    }
+    // Setting one bit of the 110 changes exactly one word, by the bit's
+    // weight within it.
+    for bit in 0..WORD_COUNT * WORD_BITS {
+        let mut bytes = [0u8; RANDOM_BYTES];
+        bytes[bit / 8] = 0x80 >> (bit % 8);
+        for i in 0..WORD_COUNT {
+            let want = if bit / WORD_BITS == i {
+                1 << (WORD_BITS - 1 - bit % WORD_BITS)
+            } else {
+                0
+            };
+            assert_eq!(
+                eleven_bits(&bytes, i * WORD_BITS),
+                want,
+                "bit {bit}, word {i}"
+            );
         }
     }
-    assert!(seen.iter().all(|&s| s), "{seen:?}");
+    assert_eq!(word(2047), Some("zoo"));
+    assert_eq!(word(2048), None);
 }
 
-// Only a code as shown can be shown.
+// Only a passphrase as generated can be shown.
 #[test]
-fn only_a_code_as_shown_is_shown() {
+fn only_a_generated_passphrase_is_shown() {
     let code = Passphrase::generate().unwrap();
     assert_eq!(code.shown_code(), Some(bytes(&code)));
+    let shown = "orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel";
+    assert_eq!(pass(shown).shown_code(), Some(shown.as_bytes()));
     for typed in [
-        "7kqm-3xhv-r9td-2bwn-qf8a",
-        "7KQM3XHVR9TD2BWNQF8A1234",
-        "7KQM-3XHV-R9TD-2BWN-QF8",
-        "7KQM-3XHV-R9TD-2BWN-QF8\x1b",
-        "correct horse battery staple",
+        "Orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel",
+        "orbit velvet cable plunge mixed sugar vacant rookie glove tunnel",
+        "orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove",
+        "orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel-zoo",
+        "orbit--velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel",
+        "orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel-",
+        "orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunne\x1b",
+        "orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnelx",
+        "7KQM-3XHV-R9TD-2BWN-QF8A",
     ] {
         assert_eq!(pass(typed).shown_code(), None, "{typed}");
     }
 }
 
 #[test]
-fn normalized_reads_a_code_typed_another_way() {
-    let shown = "7KQM-3XHV-R9TD-2BWN-QF8A";
+fn normalized_reads_words_typed_another_way() {
+    let shown = "orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel";
     let typed = |s: &str| pass(s).normalized().map(|p| text(&p).to_owned());
-    assert_eq!(typed(shown), None, "already as shown");
-    assert_eq!(typed("7kqm-3xhv-r9td-2bwn-qf8a").as_deref(), Some(shown));
-    assert_eq!(typed("7KQM3XHVR9TD2BWNQF8A").as_deref(), Some(shown));
-    assert_eq!(typed("7kqm 3xhv r9td 2bwn qf8a ").as_deref(), Some(shown));
-    assert_eq!(typed("7K-QM3XH-VR9TD2BWNQF8A").as_deref(), Some(shown));
-    // O reads as 0, I and L as 1.
-    assert_eq!(
-        typed("OIL0-0000-0000-0000-0000").as_deref(),
-        Some("0110-0000-0000-0000-0000")
-    );
-    // No code: too few or too many symbols, U, or anything else.
-    assert_eq!(typed("7KQM-3XHV-R9TD-2BWN-QF8"), None);
-    assert_eq!(typed("7KQM-3XHV-R9TD-2BWN-QF8AB"), None);
-    // Each with 20 symbols and not in the shown form, so only the foreign
-    // symbol refuses it (found by mutation testing, step AR2).
-    assert_eq!(typed("ukqm-3xhv-r9td-2bwn-qf8a"), None);
-    assert_eq!(typed("7kq_3xhvr9td2bwnqf8a"), None);
-    assert_eq!(typed("correct horse battery staple"), None);
-    assert_eq!(typed("ÄKQM-3XHV-R9TD-2BWN-QF8A"), None);
+    assert_eq!(typed(shown), None, "already as generated");
+    for other in [
+        "ORBIT-VELVET-CABLE-PLUNGE-MIXED-SUGAR-VACANT-ROOKIE-GLOVE-TUNNEL",
+        "orbit velvet cable plunge mixed sugar vacant rookie glove tunnel",
+        "  Orbit  Velvet - cable plunge-mixed sugar vacant rookie glove tunnel -",
+        "orbit--velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel",
+    ] {
+        assert_eq!(typed(other).as_deref(), Some(shown), "{other}");
+    }
+    // Not 10 list words: tried as typed only.
+    for other in [
+        "orbit velvet cable plunge mixed sugar vacant rookie glove",
+        "orbit velvet cable plunge mixed sugar vacant rookie glove tunnel zoo",
+        "orbit velvet cable plunge mixed sugar vacant rookie glove tunnelx",
+        "orbitvelvet cable plunge mixed sugar vacant rookie glove tunnel",
+        "orbit_velvet cable plunge mixed sugar vacant rookie glove tunnel",
+        "orbit\tvelvet cable plunge mixed sugar vacant rookie glove tunnel",
+        "orbi velvet cable plunge mixed sugar vacant rookie glove tunnel",
+        "Ärbit velvet cable plunge mixed sugar vacant rookie glove tunnel",
+        "7KQM-3XHV-R9TD-2BWN-QF8A",
+        "7kqm 3xhv r9td 2bwn qf8a",
+        "correct horse battery staple",
+    ] {
+        assert_eq!(typed(other), None, "{other}");
+    }
 }
 
 proptest! {
-    // A generated code, typed in lower case without hyphens, reads
-    // back as itself; as shown, it needs no normalizing.
+    // A generated passphrase, typed in any case with spaces or hyphens
+    // between its words, reads back as itself; as generated, it needs no
+    // normalizing.
     #[test]
-    fn generated_codes_normalize_to_themselves(lower in any::<bool>(), spaced in any::<bool>()) {
+    fn generated_passphrases_normalize_to_themselves(
+        upper in proptest::collection::vec(any::<bool>(), WORD_COUNT),
+        separators in proptest::collection::vec("[ -]{1,3}", WORD_COUNT - 1),
+    ) {
         let code = Passphrase::generate().unwrap();
         prop_assert!(code.normalized().is_none());
-        let mut typed = text(&code).replace('-', if spaced { " " } else { "" });
-        if lower {
-            typed = typed.to_lowercase();
+        let mut typed = String::new();
+        for (i, w) in text(&code).split('-').enumerate() {
+            if i > 0 {
+                typed.push_str(&separators[i - 1]);
+            }
+            typed.push_str(&if upper[i] { w.to_uppercase() } else { w.to_owned() });
         }
-        let Some(back) = pass(&typed).normalized() else {
-            return Err(TestCaseError::fail(format!("no code: {typed}")));
-        };
-        prop_assert_eq!(bytes(&back), bytes(&code));
+        let back = pass(&typed).normalized();
+        if typed == text(&code) {
+            prop_assert!(back.is_none());
+        } else {
+            let Some(back) = back else {
+                return Err(TestCaseError::fail(format!("not read: {typed}")));
+            };
+            prop_assert_eq!(bytes(&back), bytes(&code));
+        }
     }
 }
 

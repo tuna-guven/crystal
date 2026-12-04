@@ -570,10 +570,10 @@ fn a_vault_copied_to_another_device_opens_there() {
 
 // ---- crystal init ----
 
-/// decision 0083: init shows a generated passphrase and asks nothing
-/// else: no choice, no repeat, no recovery code (roadmap K0), and no
-/// `identity.backup.age`. The code unlocks, also typed in lower case
-/// without hyphens.
+/// decision 0097: init shows a generated passphrase, 10 words in age's
+/// format, and asks nothing else: no choice, no repeat, no recovery code
+/// (roadmap K0), and no `identity.backup.age`. It unlocks, also typed in
+/// upper case with spaces between the words.
 #[test]
 fn init_shows_a_generated_passphrase() {
     let home = private_home("init_code");
@@ -582,7 +582,7 @@ fn init_shows_a_generated_passphrase() {
     assert!(!dir.join("identity.backup.age").exists());
     let output = unlock_ok(&home, "diary", &pass);
     assert!(!output.contains(&pass), "{output}");
-    let typed = pass.replace('-', "").to_lowercase();
+    let typed = pass.replace('-', " ").to_uppercase();
     unlock_ok(&home, "diary", &typed);
 }
 
@@ -610,7 +610,7 @@ fn passwd_steps(old: &str) -> Vec<(&'static str, Vec<u8>)> {
 }
 
 /// The main story (decision 0065): the new passphrase, generated and
-/// shown (decision 0083), unlocks the vault, the old one does not, and
+/// shown (decision 0097), unlocks the vault, the old one does not, and
 /// the old one is never shown. identity.age and vault.age both change.
 #[test]
 fn passwd_changes_the_passphrase() {
@@ -653,7 +653,7 @@ fn passwd_refusals_change_nothing() {
     };
 
     // A wrong current passphrase ends passwd before a new one is shown
-    // (decision 0083), so none can be stored in place of the old.
+    // (decision 0097), so none can be stored in place of the old.
     let steps = vec![(PROMPT, b"not-the-passphrase\r".to_vec())];
     let (ok, output) = dialog(&format!("'{BIN}' passwd diary"), &home, &steps);
     assert!(

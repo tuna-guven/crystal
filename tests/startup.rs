@@ -343,7 +343,7 @@ fn refuses_missing_or_relative_home() {
 }
 
 /// End to end: `crystal init` creates the documented layout, the vault
-/// unlocks with the passphrase it showed (decision 0083), and `crystal
+/// unlocks with the passphrase it showed (decision 0097), and `crystal
 /// rm` deletes it after its name is typed again.
 #[test]
 fn init_then_rm_end_to_end() {

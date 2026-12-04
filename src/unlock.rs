@@ -183,7 +183,7 @@ pub fn unlock(
 /// Whether `pass` opens this vault's `identity.age`, which is wiped again
 /// at once. For `crystal passwd`, before it shows the new passphrase: a
 /// wrong current one then ends it before a new one is seen, and so before
-/// it can be stored in place of the old (decision 0083). Nothing
+/// it can be stored in place of the old (decision 0097). Nothing
 /// decrypted waits on a prompt.
 pub fn check_passphrase(vault_dir: &VaultDir, pass: &Passphrase) -> Result<(), UnlockError> {
     let file = read(vault_dir, IDENTITY_FILE, MAX_IDENTITY_FILE)?.0;
@@ -208,11 +208,11 @@ fn read(
     Ok((bytes, stamp))
 }
 
-/// Opens `identity.age` with `pass` (decision 0083). A code
-/// typed another way (lower case, other separators, O for 0) is tried as
-/// shown first; on a wrong passphrase the input as typed is tried too, so a
-/// passphrase chosen by hand before generated codes still opens its vault.
-/// The second scrypt runs only then.
+/// Opens `identity.age` with `pass` (decision 0097). Generated words
+/// typed another way (other case, spaces or hyphens) are tried as
+/// generated first; on a wrong passphrase the input as typed is tried too,
+/// so any other passphrase (chosen by hand, or an older generated code)
+/// still opens its vault. The second scrypt runs only then.
 fn open_identity(file: &[u8], pass: &Passphrase) -> Result<VaultIdentity, CryptoError> {
     if let Some(code) = pass.normalized() {
         match VaultIdentity::open_with_passphrase(file, &code) {

@@ -123,7 +123,7 @@ pub fn pty_dialog(cmd: &str, home: &Path, steps: &[(&str, &[u8])]) -> (bool, Str
 pub const PROMPT: &str = "Passphrase: ";
 
 /// The end of the screen that shows a new passphrase, at `crystal init`
-/// and `passwd` (decision 0083).
+/// and `passwd` (decision 0097).
 pub const NEW_CODE: &str = "Esc cancels and changes nothing.";
 
 /// The confirmation prompt of `crystal rm` (src/rm.rs, CONFIRM_PROMPT).
@@ -150,21 +150,16 @@ pub fn init_steps() -> Vec<(&'static str, Vec<u8>)> {
     vec![(NEW_CODE, b"\r".to_vec())]
 }
 
-/// The new passphrase in `output`: the first 20 Crockford base32 symbols
-/// in groups of four (decision 0083).
+/// The new passphrase in `output`: the first run of 10 lower-case words
+/// of 3 to 8 letters joined by hyphens, age's format (decision 0097).
 pub fn shown_code(output: &str) -> String {
-    const SYMBOLS: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-    let is_code = |w: &[u8]| {
-        w.iter().enumerate().all(|(i, b)| {
-            if i % 5 == 4 {
-                *b == b'-'
-            } else {
-                SYMBOLS.contains(b)
-            }
-        })
-    };
-    let found = output.as_bytes().windows(24).find(|w| is_code(w));
-    text(found.unwrap_or_else(|| panic!("no passphrase shown: {output:?}")))
+    let is_word = |w: &str| (3..=8).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_lowercase());
+    let found = output
+        .split(|c: char| !(c.is_ascii_lowercase() || c == '-'))
+        .find(|run| run.split('-').count() == 10 && run.split('-').all(is_word));
+    found
+        .unwrap_or_else(|| panic!("no passphrase shown: {output:?}"))
+        .to_owned()
 }
 
 /// Runs `crystal init NAME` in `home` and returns the passphrase it

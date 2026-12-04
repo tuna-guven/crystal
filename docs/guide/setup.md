@@ -150,17 +150,19 @@ crystal init diary
 
 `crystal init` first checks that `~/.crystal/diary` does not
 exist yet. Then it shows **the vault's passphrase**, made by Crystal
-([decision 0083](../decisions.md#0083)): 20 symbols in groups of four,
-such as `7KQM-3XHV-R9TD-2BWN-QF8A`. It protects this vault's
+([decision 0097](../decisions.md#0097)): ten words, in the format age
+itself generates, such as
+`orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel`. It
+protects this vault's
 `identity.age`, which travels with the vault, so anyone with a copy can
-guess offline; 100 random bits put that out of reach. Each vault gets its
+guess offline; 110 random bits put that out of reach. Each vault gets its
 own. It is shown once, until you press Enter, for at most 5 minutes;
 Esc, or the time running out, creates nothing. It is drawn on the
 terminal's alternate screen, which stays out of the scrollback, though
 a multiplexer such as tmux may keep a copy in its own history.
 
-When you type it, case, spaces and hyphens do not matter, and O reads
-as 0, I and L as 1. To open `identity.age` with age or rage, type it
+When you type it, case does not matter, and the words may be separated
+by spaces or hyphens. To open `identity.age` with age or rage, type it
 exactly as shown.
 
 **Keep the passphrase in your password manager.** It is the only way into
