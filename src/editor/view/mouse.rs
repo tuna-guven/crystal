@@ -54,10 +54,7 @@ impl View {
                 true
             }
             (MouseEvent::Drag, _, Some(grab), Some(bar)) => {
-                // At the track's bottom: the text's end, however many
-                // bytes the last screen holds.
-                let at = bar.first_at(row, grab);
-                self.scroll_to(text, if bar.at_end(at) { text.len() } else { at });
+                self.scroll_to(bar.first_at(row, grab));
                 true
             }
             (MouseEvent::Release, _, Some(_), _) => {

@@ -42,9 +42,14 @@
 //!
 //! The last column holds a scrollbar (`widgets::Bar`) while the text is
 //! longer than the screen, kept free while it is not. It measures in
-//! bytes: where the top row starts, how many the rows shown hold, the
-//! text's length. Exact at both ends and near in between; rows would be
-//! exact but cost a walk over the whole text on every frame.
+//! rows, as the viewer does, so the thumb keeps its length and stays
+//! under the mouse while the screen scrolls (bytes did not: each screen
+//! holds a different number, and the thumb shook). The rows' starts are
+//! walked once per layout and kept (`scroll::Measure`): again after an
+//! edit or a new width, and in live mode after the cursor moves, about
+//! 50 ms per MiB in a release build (on top of live mode's parse). A note
+//! over `LIVE_MAX` gets no bar: walking it after every edit would cost
+//! too much.
 //!
 //! Scrolling works from the first row shown, so a key costs the rows on
 //! screen and the logical line around the cursor, not the whole note. The
@@ -78,6 +83,7 @@ pub(super) use table::measurable;
 use fold::shift;
 use look::{Drawn, Editing, Look};
 use rows::{Row, RowStart, line_start, row_start, rows, top_for};
+use scroll::{Layout, Measure};
 use table::draw_boxed;
 
 use crate::ui::grid::{Color, Mods, Style};
@@ -205,11 +211,13 @@ pub struct View {
     /// the cursor moves. Columns only: the rows are the selection's ends',
     /// as live mode may lay the rows out anew after the press.
     pointer: Option<(u16, u16, Option<usize>)>,
-    /// The scrollbar as last drawn, in bytes of the text, for the mouse;
+    /// The scrollbar as last drawn, in rows of the text, for the mouse;
     /// `None` when not drawn.
     bar: Option<Bar>,
     /// A drag of the scrollbar's thumb: the row of the thumb it holds.
     grab: Option<u16>,
+    /// The bar's measure: every row's start, kept while the layout holds.
+    measure: Measure,
 }
 
 impl View {

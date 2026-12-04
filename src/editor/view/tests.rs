@@ -2787,7 +2787,7 @@ fn bar(grid: &Grid) -> String {
 }
 
 /// In both modes: a text longer than the screen shows a scrollbar in
-/// the last column, measured in bytes; a shorter one none. A press on
+/// the last column, measured in rows; a shorter one none. A press on
 /// an arrow scrolls as the wheel, on the track a screen; a drag of the
 /// thumb moves the screen with it, until the release; the cursor stays
 /// where it is all along.
@@ -2833,12 +2833,14 @@ fn the_scrollbar_shows_and_scrolls_the_screen_not_the_cursor() {
         assert_eq!(top(&mut ed, &mut view), "01", "{live}");
         press(&mut view, &ed, MouseEvent::Release, 0);
         assert_eq!(view.mouse(&ed, MouseEvent::Drag, 29, 9), Click::Editor);
-        // Halfway down the 6 rows the thumb moves on: halfway down.
+        // Halfway down the 6 rows the thumb moves on: halfway down the
+        // 31 rows the top can be on (41 rows, the last one empty, less
+        // a screen of 10), rounded up: row 16, `line 17`.
         top(&mut ed, &mut view);
         press(&mut view, &ed, MouseEvent::Press, 2);
         press(&mut view, &ed, MouseEvent::Drag, 5);
         press(&mut view, &ed, MouseEvent::Release, 5);
-        assert_eq!(top(&mut ed, &mut view), "16", "{live}");
+        assert_eq!(top(&mut ed, &mut view), "17", "{live}");
         assert_eq!((ed.cursor(), ed.selection()), (0, None), "{live}");
         // The thumb held, its release lost: a press on an arrow lets it
         // go, so the next drag is the editor's.
@@ -2852,5 +2854,107 @@ fn the_scrollbar_shows_and_scrolls_the_screen_not_the_cursor() {
         );
         press(&mut view, &ed, MouseEvent::Press, 10);
         assert_eq!(view.mouse(&ed, MouseEvent::Drag, 29, 2), Click::Editor);
+    }
+}
+
+/// A note of every kind of row: headings (the viewer's blank row before
+/// them in live mode), long wrapped lines, short ones, boxed tables (drawn
+/// border rows) and a callout.
+fn mixed_note() -> String {
+    let mut text = String::new();
+    for i in 0..60 {
+        if i % 7 == 0 {
+            text.push_str(&format!("## Heading {i}\n\n"));
+        }
+        if i % 5 == 0 {
+            text.push_str(&"long words here ".repeat(12));
+            text.push('\n');
+        } else {
+            text.push_str(&format!("short {i}\n"));
+        }
+        if i % 11 == 0 {
+            text.push_str("| a | b |\n|---|---|\n| 1 | 2 |\n\n");
+        }
+        if i % 13 == 0 {
+            text.push_str("> [!note] Title\n> body\n\n");
+        }
+    }
+    text
+}
+
+/// The thumb dragged slowly, a row at a time, down the whole track and
+/// back, in both modes, on rows of every kind: it keeps its length, is
+/// drawn where the mouse holds it, and the screen only moves the way the
+/// mouse does, never back (no shaking).
+#[test]
+fn a_slow_drag_keeps_the_thumb_under_the_mouse() {
+    let text = mixed_note();
+    for live in [false, true] {
+        let mut ed = Editor::new(&text).unwrap();
+        let mut view = if live { View::live() } else { View::default() };
+        let thumb = |grid: &Grid| -> (usize, usize) {
+            let shown = bar(grid);
+            let at = shown.chars().position(|c| c == '┃').unwrap();
+            (at, shown.chars().filter(|&c| c == '┃').count())
+        };
+        let grid = drawn(&mut ed, &mut view, 60, 22);
+        let (at, len) = thumb(&grid);
+        assert_eq!(at, 1, "{live}");
+        let press = u16::try_from(at).unwrap() + 1;
+        assert_eq!(view.mouse(&ed, MouseEvent::Press, 59, press), Click::Taken);
+        let mut last = view.measure.index(view.top);
+        let down = press..21;
+        let up = (2..21).rev();
+        for (row, forward) in down.map(|r| (r, true)).chain(up.map(|r| (r, false))) {
+            assert_eq!(view.mouse(&ed, MouseEvent::Drag, 59, row), Click::Taken);
+            let grid = drawn(&mut ed, &mut view, 60, 22);
+            let (at, shown_len) = thumb(&grid);
+            assert_eq!(shown_len, len, "{live}: the length at row {row}");
+            // On the track (rows 2 to 19 of the screen, the thumb's top
+            // at most 20 - len), held by its first row.
+            let expected = usize::from(row).clamp(2, 20 - len) - 1;
+            assert_eq!(at, expected, "{live}: under the mouse at row {row}");
+            let now = view.measure.index(view.top);
+            assert!(
+                if forward { now >= last } else { now <= last },
+                "{live}: row {row} moved the screen back ({last} to {now})"
+            );
+            last = now;
+        }
+        assert_eq!(view.mouse(&ed, MouseEvent::Release, 59, 2), Click::Taken);
+        assert_eq!((ed.cursor(), ed.selection()), (0, None), "{live}");
+    }
+}
+
+proptest! {
+    /// The bar's measure is the rows a walk from the first row finds, in
+    /// the order `index` assumes; `index` finds each of them, and the
+    /// measure is the same however the screen was scrolled first.
+    #[test]
+    fn the_measure_is_the_walk(
+        text in "([ab \t日]{0,30}\n|## h\n|\\| a \\| b \\|\n\\|---\\|---\\|\n|> \\[!note\\] t\n|\n){0,25}",
+        width in 3u16..40,
+        live in any::<bool>(),
+        downs in 0usize..30,
+    ) {
+        let mut ed = Editor::new(&text).unwrap();
+        let mut clip = Clipboard::default();
+        for _ in 0..downs {
+            ed.key(Key::Down, &mut clip);
+        }
+        let mut view = if live { View::live() } else { View::default() };
+        drawn(&mut ed, &mut view, width, 8);
+        let Some(area) = view.area else { return Ok(()) };
+        let measure = &view.measure;
+        let starts: Vec<RowStart> = (0..measure.rows()).filter_map(|i| measure.start(i)).collect();
+        let first = measure.start(0).unwrap();
+        let walk: Vec<RowStart> = super::rows::rows(&text, first, usize::from(area.width), &view.look)
+            .map(|(start, _)| start)
+            .collect();
+        prop_assert_eq!(&starts, &walk);
+        for (i, &start) in walk.iter().enumerate() {
+            prop_assert_eq!(view.measure.index(start), i);
+        }
+        prop_assert!(walk.contains(&view.top), "{:?}", view.top);
     }
 }

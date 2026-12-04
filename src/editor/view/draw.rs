@@ -216,6 +216,10 @@ impl View {
             shift(&mut self.folds, change);
             edited = true;
         }
+        // The bar's rows are walked again for the new text.
+        if edited {
+            self.measure.clear();
+        }
         // Scrolled away: until the cursor, the selection or the text
         // changes.
         if let Some((cursor, selection)) = &self.free
@@ -337,12 +341,8 @@ impl View {
         self.heading_rows.clear();
         // Where each text row's text ends, for the selection's band.
         let mut ends = Vec::new();
-        // The scrollbar's measure: the bytes before the row after the
-        // last one shown (line breaks included).
-        let mut end = self.top.line();
         let shown = self::rows(text, self.top, width, &self.look);
         for (y, (next, row)) in (area.y..area.bottom()).zip(shown) {
-            end = end.max(row.next.map_or(text.len(), RowStart::line));
             // The viewer's added blank row: nothing to draw; a table's
             // border: its pieces.
             if let Some(&Drawn::Cells { boxed, row }) = self.look.drawn_row(next) {
@@ -416,8 +416,23 @@ impl View {
             pointer => pointer.filter(|_| editor.selection().is_some()),
         };
         self.band(grid, editor, area, width, &ends);
-        let first = self.top.line().min(text.len());
-        self.bar = Bar::new(bar_area, first, end.saturating_sub(first), text.len());
+        // The scrollbar, in rows of the whole text, laid out as this
+        // frame; none for a note over `LIVE_MAX` (see `view.rs`).
+        if text.len() > LIVE_MAX {
+            self.measure.clear();
+            return;
+        }
+        let layout = Layout {
+            len: text.len(),
+            width,
+            live,
+            indented,
+            folds: self.folds.clone(),
+            cursor: live.then(|| (editor.cursor(), editor.selection())),
+        };
+        self.measure.update(layout, text, &self.look);
+        let first = self.measure.index(self.top);
+        self.bar = Bar::new(bar_area, first, rows, self.measure.rows());
         if let Some(bar) = self.bar {
             bar.draw(grid);
         }

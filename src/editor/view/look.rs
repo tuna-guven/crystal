@@ -157,11 +157,20 @@ pub struct Hiding<'a> {
     secrets: &'a [Range<usize>],
 }
 
+/// The skipped lines starting at `at`, if any. A search: skips are one
+/// per line, in order (`steps::skipped`); a scan per line would make
+/// walking every row (the scrollbar's measure) take the lines times the
+/// fences.
+fn skip_from(skips: &[Range<usize>], at: usize) -> Option<&Range<usize>> {
+    let i = skips.partition_point(|r| r.start < at);
+    skips.get(i).filter(|r| r.start == at)
+}
+
 impl Hiding<'_> {
     /// The first line drawn from `at` on: past any skipped lines (a fence)
     /// starting there.
     pub fn past_skipped(&self, mut at: usize) -> usize {
-        while let Some(skip) = self.skips.iter().find(|r| r.start == at) {
+        while let Some(skip) = skip_from(self.skips, at) {
             at = skip.end;
         }
         at
@@ -306,7 +315,7 @@ impl Look {
             if let Some(end) = self.skip(at) {
                 at = end;
                 folded = true;
-            } else if let Some(range) = self.skips.iter().find(|r| r.start == at) {
+            } else if let Some(range) = skip_from(&self.skips, at) {
                 at = range.end;
                 folded = false;
             } else {

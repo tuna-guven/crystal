@@ -14,7 +14,7 @@ const THUMB: Style = Style::PLAIN;
 
 /// A scrollbar, one column: `↑` on its first row, `↓` on its last, a thin
 /// track between them and a thick thumb on it. Positions are in the
-/// caller's units (the viewer's shown lines, the editor's bytes): `first`
+/// caller's units (the viewer's shown lines, the editor's rows): `first`
 /// is the first one on screen, `shown` how many are, `total` how many
 /// there are.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -123,19 +123,11 @@ impl Bar {
 
     /// The `first` that puts the thumb's top at `row`, less `grab` rows
     /// (a drag holding it `grab` rows below its top): from 0 with the
-    /// thumb at the track's top to `total - shown` at its bottom, and at
-    /// its bottom only (`at_end`).
+    /// thumb at the track's top to `total - shown` at its bottom.
     pub fn first_at(self, row: u16, grab: u16) -> usize {
         let room = self.area.height - 2 - self.len;
         let top = row.saturating_sub(self.track_y()).saturating_sub(grab);
         scale(usize::from(top.min(room)), self.span, usize::from(room))
-    }
-
-    /// Whether `first` (from `first_at`) is the thumb at the track's
-    /// bottom: the end, also where the last screen holds fewer units than
-    /// this one (the editor's bytes).
-    pub const fn at_end(self, first: usize) -> bool {
-        first >= self.span
     }
 }
 
@@ -245,7 +237,6 @@ mod tests {
         assert_eq!(bar.first_at(0, 1), 0);
         assert_eq!(bar.first_at(11, 1), 40);
         assert_eq!(bar.first_at(u16::MAX, 0), 40);
-        assert!(bar.at_end(40) && !bar.at_end(39));
         // Halfway down the 8 rows it moves on: halfway.
         assert_eq!(bar.first_at(6, 0), 20);
     }
