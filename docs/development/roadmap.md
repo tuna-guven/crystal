@@ -17,6 +17,7 @@
 | 8 Keys and release | In progress: K0, K1, K4 and R1 to R4 done (decisions 0064 to 0069); both acceptance checks pass (identical hashes, the signature verifies). Next: H0, the hardware-key unlock decision |
 | AR Audit and refactor | In progress (steps AR0 to AR11 below): no new features; code made easy to audit, hostile-input tests, hardening |
 | PQ age crate, post-quantum vault | Done (steps PQ0 to PQ27 below, decision 0093): the `age` crate 0.13.0 replaces `src/age_v1/`; the vault key is a hybrid ML-KEM-768 + X25519 identity; Go age v1.4.0 opens Crystal's files and Crystal opens Go age's, both ways |
+| DH Vaults in `~/.crystal` | In progress (steps DH0 to DH7 below; DH0 to DH2 done): vaults move from `~/.local/share/crystal` to `~/.crystal`; the state stays in `~/.local/state/crystal` |
 
 What runs today: `crystal init NAME` creates a vault in
 `~/.local/share/crystal/NAME` (a passphrase and no recovery code, decision
@@ -39,6 +40,52 @@ keys never break a live table (decision 0086).
 `edit` shows a Markdown note's Markdown styled on every line but the
 cursor's, as in Obsidian's live preview (live mode); a text note shows
 as written.
+
+## Steps DH0 to DH7 (vaults in `~/.crystal`)
+
+Asked 2026-12-04: vaults live in `~/.crystal/NAME` instead of
+`~/.local/share/crystal/NAME` (decision 0078). Decided with the user:
+
+- Vaults only. The state (`NAME.pin`, `<vault_id>.gen`) stays in
+  `~/.local/state/crystal`: it must never be synced, or whoever controls
+  the sync could roll a vault back together with its counter. So syncing
+  or backing up all of `~/.crystal` stays safe.
+- No migration, and no code or message about the old folder. Every vault
+  there predates the post-quantum key (decision 0093) and is refused
+  anyway; it is left alone for the user to delete by hand.
+
+What stays as it is:
+
+- Landlock is unaffected: its rules hold the opened directory fds, not
+  paths.
+- The walk keeps its checks. `HOME` → `.crystal` is opened with
+  `O_NOFOLLOW` and must be the user's with mode 0700; `init` creates it
+  with mode 0700. There is one level fewer: `.local` and `share` were
+  checked as parents (the user's, not group- or world-writable), and now
+  there is no parent between `HOME` and the leaf. `HOME` itself was never
+  checked, and whoever can write to it could already rename `.local`, so
+  this weakens nothing.
+- `XDG_DATA_HOME` is still not read; the location stays fixed.
+
+What changes outside the code: the SELinux policy needs one new
+permission. `crystal init` creates `~/.crystal` directly in the home
+folder, so `crystal_t` gets `write` and `add_name` on the home directory
+(`user_home_dir_t`), with a name-based type transition that gives
+`.crystal` the label `crystal_vault_t`. It can create nothing else there:
+creating needs the `create` permission on the new entry's type, which
+`crystal_t` has only for its own two types. The rule for `.local/share`
+(`data_home_t`) goes; `.local` and `.local/state` stay for the state.
+
+| Step | Files | What |
+| --- | --- | --- |
+| DH0 (done) | `docs/development/roadmap.md` | This roadmap |
+| DH1 (done) | `docs/decisions.md` | Decision 0095: vaults in `~/.crystal/NAME`, the state where it is, no migration; 0078 cut to what still holds and naming 0095 |
+| DH2 (done) | `src/vault.rs` | `DATA_DIR` is `~/.crystal`; `DataDir` walks `HOME` → `.crystal` with no parents; doc comments and its tests (the levels `init` creates) |
+| DH3 | `src/cli.rs`, `src/init.rs`, `src/lib.rs`, `src/rm.rs`, `src/vault/vault_dir.rs`, `src/passwd.rs`, `src/session/tests.rs`, `src/unlock/tests.rs` | The help text, messages and comments; unit-test homes |
+| DH4 | `tests/common/mod.rs`, `tests/sandbox.rs`, `tests/startup.rs`, `tests/vault.rs` | The test homes and the paths they check |
+| DH5 | `packaging/crystal-sandboxed.sh`, `packaging/selinux/crystal.fc`, `packaging/selinux/crystal.te` | The bwrap binds; the label for `~/.crystal`, the home-directory transition above, the `data_home_t` rule gone |
+| DH6 | `docs/` (storage, setup guide, sandboxing, startup, syscalls, threat model, leakage, overview, architecture, backups; this file's status) | Every path; a note in the setup guide that the old folder can be deleted |
+| DH7 | — | Security review (the walk, SELinux, bwrap, a symlink or a group-writable `~/.crystal` refused); every check in CLAUDE.md; `git grep '\.local/share'` empty except the decision history |
 
 ## Steps PQ0 to PQ27 (the age crate and a post-quantum vault key)
 

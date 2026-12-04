@@ -1099,11 +1099,9 @@ and it is in the roadmap as future work.
 
 ## 0078 Fixed locations, one `rm`, settings inside the vault {#0078}
 
-*2026-11-21.* Replaces 0032. Vaults live only in
-`~/.local/share/crystal/NAME` (`XDG_DATA_HOME` is not read), reached from
-`HOME` one component at a time with `O_NOFOLLOW`: `.local` and `share`
-must be the user's and not group- or world-writable, `crystal` and each
-vault the user's with mode 0700. Each vault has its own passphrase.
+*2026-11-21.* Replaces 0032; where vaults live is replaced by
+[0095](#0095). Vaults live in one fixed place, each in its own directory
+with its own passphrase.
 `~/.local/state/crystal/NAME.pin` holds the vault's `vault_id`, set at
 `init` or the first unlock on a device, so a vault swapped in under
 another name is refused. The first word is a command ([0058](#0058)):
@@ -1362,3 +1360,16 @@ backtrace. Errors are fixed text and never carry another crate's error
 text (age, Landlock and seccomp failures included); they name only what
 the user can act on: the vault file, an errno, the memlock limit,
 inherited fd numbers.
+
+## 0095 Vaults live in `~/.crystal` {#0095}
+
+*2026-12-04.* Replaces the location part of [0078](#0078). Vaults live
+only in `~/.crystal/NAME` (no environment variable moves it), reached
+from `HOME` with `O_NOFOLLOW`: `.crystal` and each vault must be the
+user's with mode 0700, and `crystal init` creates `.crystal` so. The
+state (`NAME.pin`, the `.gen` counters) stays in `~/.local/state/crystal`,
+apart from the vaults, so syncing or backing up all of `~/.crystal` never
+carries the rollback counters with it. Nothing reads the old
+`~/.local/share/crystal`; its vaults predate [0093](#0093) and are
+refused anyway. The SELinux domain may add `.crystal`, labeled as a
+vault, to the home directory, and nothing else.

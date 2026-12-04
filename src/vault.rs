@@ -46,7 +46,7 @@ pub(crate) const OPEN_DIR_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 
-/// HOME and the directories on the way down (`.local`, `share`, `state`)
+/// HOME and the directories on the way down (`.local` and `state`)
 /// are only walked through and checked with fstat, never listed: an
 /// `O_PATH` fd needs no read permission, so the SELinux domain grants
 /// none there (packaging/selinux/crystal.te). The vault and state
@@ -57,8 +57,8 @@ const WALK_DIR_FLAGS: OFlags = OFlags::PATH
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 
-/// A vault name: the directory name under ~/.local/share/crystal
-/// (decision 0078). 1 to 64 characters
+/// A vault name: the directory name under ~/.crystal (decisions 0078,
+/// 0095). 1 to 64 characters
 /// from `A-Z a-z 0-9 - _`, starting with a letter or digit, and not a
 /// command word. No `/`, `..`, hidden names or option look-alikes can
 /// exist as a value.
@@ -111,7 +111,7 @@ pub struct PrivateDirError {
 enum Problem {
     NoHome,
     Missing,
-    /// `~/.local/share/crystal` does not exist: no vault was created yet.
+    /// `~/.crystal` does not exist: no vault was created yet.
     NoVaults,
     Create(Errno),
     NotARealDirectory,
@@ -151,7 +151,7 @@ impl fmt::Display for PrivateDirError {
 impl std::error::Error for PrivateDirError {}
 
 const STATE_DIR: &str = "~/.local/state/crystal";
-const DATA_DIR: &str = "~/.local/share/crystal";
+const DATA_DIR: &str = "~/.crystal";
 
 /// HOME as an absolute path, or NoHome for `dir`.
 fn home_dir(home: Option<&OsStr>, dir: &'static str) -> Result<PathBuf, PrivateDirError> {
@@ -241,9 +241,11 @@ impl StateDir {
     }
 }
 
-/// ~/.local/share/crystal: every vault, one directory each
-/// (decision 0078). Must be ours and mode 0700,
-/// and reached without a symlink. A normal run only opens it, so a
+/// ~/.crystal: every vault, one directory each (decisions 0078, 0095).
+/// Must be ours and mode 0700, and reached without a symlink; it sits
+/// directly in HOME, so no parent lies between them. The state stays in
+/// ~/.local/state/crystal, apart from the vaults, so syncing ~/.crystal
+/// never carries the rollback counters. A normal run only opens it, so a
 /// mistyped command creates nothing; only `crystal init` creates it.
 pub struct DataDir {
     fd: OwnedFd,
@@ -256,13 +258,15 @@ impl DataDir {
 
     /// Startup step 7. A missing directory means no vault exists yet.
     pub fn open(home: Option<&OsStr>) -> Result<Self, PrivateDirError> {
-        let fd = open_home_subdir(home, DATA_DIR, &[".local", "share"], "crystal", Create::No)
-            .map_err(|e| match e.problem {
-                Problem::Missing => PrivateDirError {
-                    problem: Problem::NoVaults,
-                    ..e
-                },
-                _ => e,
+        let fd =
+            open_home_subdir(home, DATA_DIR, &[], ".crystal", Create::No).map_err(|e| {
+                match e.problem {
+                    Problem::Missing => PrivateDirError {
+                        problem: Problem::NoVaults,
+                        ..e
+                    },
+                    _ => e,
+                }
             })?;
         Ok(Self { fd })
     }
@@ -271,7 +275,7 @@ impl DataDir {
     /// then applies the same checks as `open`.
     pub fn create(home: Option<&OsStr>) -> Result<Self, PrivateDirError> {
         Ok(Self {
-            fd: open_home_subdir(home, DATA_DIR, &[".local", "share"], "crystal", Create::Yes)?,
+            fd: open_home_subdir(home, DATA_DIR, &[], ".crystal", Create::Yes)?,
         })
     }
 }
@@ -396,27 +400,57 @@ mod tests {
         std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
     }
 
-    // Only `crystal init` creates the data directory, every level 0700;
-    // a second create accepts what the first one made.
+    // Only `crystal init` creates the data directory, ~/.crystal, mode
+    // 0700 and nothing else; a second create accepts what the first one
+    // made.
     #[test]
-    fn data_dir_create_makes_every_level_0700() {
+    fn data_dir_create_makes_dot_crystal_0700() {
         let home = fresh_home("data_create");
         DataDir::create(Some(home.as_os_str())).unwrap();
-        for dir in [".local", ".local/share", ".local/share/crystal"] {
-            assert_eq!(mode(&home.join(dir)), 0o700, "{dir}");
-        }
+        assert_eq!(mode(&home.join(".crystal")), 0o700);
+        let made: Vec<_> = std::fs::read_dir(&home)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(made, [".crystal"]);
         DataDir::create(Some(home.as_os_str())).unwrap();
         DataDir::open(Some(home.as_os_str())).unwrap();
     }
 
-    // A normal run never creates it, not even ~/.local.
+    // A normal run never creates it.
     #[test]
     fn data_dir_open_creates_nothing() {
         let home = fresh_home("data_open_missing");
         let err = DataDir::open(Some(home.as_os_str())).err().unwrap();
         assert!(matches!(err.problem, Problem::NoVaults), "{err:?}");
         assert!(err.to_string().contains("there is no vault yet"));
-        assert!(!home.join(".local").exists());
+        assert!(!home.join(".crystal").exists());
+    }
+
+    // ~/.crystal must be a real directory, ours, mode 0700: a symlink or
+    // a group-readable one is refused, and nothing is created through it.
+    #[test]
+    fn dot_crystal_symlink_or_open_mode_is_refused() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let home = fresh_home("data_symlink");
+        let elsewhere = home.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o700)).unwrap();
+        symlink(&elsewhere, home.join(".crystal")).unwrap();
+        let err = DataDir::open(Some(home.as_os_str())).err().unwrap();
+        assert!(matches!(err.problem, Problem::NotARealDirectory), "{err:?}");
+        let err = DataDir::create(Some(home.as_os_str())).err().unwrap();
+        assert!(matches!(err.problem, Problem::NotARealDirectory), "{err:?}");
+
+        std::fs::remove_file(home.join(".crystal")).unwrap();
+        std::fs::create_dir(home.join(".crystal")).unwrap();
+        std::fs::set_permissions(
+            home.join(".crystal"),
+            std::fs::Permissions::from_mode(0o750),
+        )
+        .unwrap();
+        let err = DataDir::open(Some(home.as_os_str())).err().unwrap();
+        assert!(matches!(err.problem, Problem::BadMode(0o750)), "{err:?}");
     }
 
     // Directories owned by someone else are refused, at the last level and
