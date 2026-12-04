@@ -1,4 +1,8 @@
 
 # cargo-vet audits file
 
-[audits]
+[[audits.rand]]
+who = "tuna-guven"
+criteria = "safe-to-deploy"
+delta = "0.10.3 -> 0.10.4"
+notes = "Diff read in full: a validating Deserialize for UniformDuration (serde feature only, off here), Uniform<u64> to UniformInt<u64> inside UniformDuration (the type Uniform<u64> wraps), a renamed type alias in StdRng, doc comments, changelog and the crate's own Cargo.lock. No unsafe added or changed, no new dependency, no build script change."
