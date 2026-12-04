@@ -9,7 +9,7 @@ use seccompiler::{
     SeccompFilter, SeccompRule, TargetArch,
 };
 
-use super::HardenError;
+use super::{HardenError, errno_of};
 
 /// What happens on a syscall not allowed below: the whole process dies at
 /// once (`SIGSYS`), with no handler and no chance to go on.
@@ -156,8 +156,28 @@ fn program(own_pid: u32) -> Result<BpfProgram, BackendError> {
 /// Builds the filter and applies it to every thread, for good.
 pub fn restrict() -> Result<(), HardenError> {
     let own_pid = rustix::process::getpid().as_raw_pid().unsigned_abs();
-    let program = program(own_pid).map_err(|_| HardenError::Seccomp)?;
-    seccompiler::apply_filter_all_threads(&program).map_err(|_| HardenError::Seccomp)
+    let program = program(own_pid).map_err(|_| BUILD_FAILED)?;
+    seccompiler::apply_filter_all_threads(&program).map_err(|e| install_failed(&e))
+}
+
+/// Building the filter failed (seccompiler's compiler refused a rule).
+const BUILD_FAILED: HardenError = HardenError::Seccomp {
+    stage: "building the filter",
+    errno: None,
+};
+
+/// The stage installing the filter failed at, and the kernel's errno if
+/// there is one (decision 0096); seccompiler's text is never read.
+fn install_failed(e: &seccompiler::Error) -> HardenError {
+    use seccompiler::Error as E;
+    let (stage, errno) = match e {
+        E::Prctl(io) => ("prctl(PR_SET_NO_NEW_PRIVS)", errno_of(io)),
+        E::Seccomp(io) => ("installing the filter", errno_of(io)),
+        E::ThreadSync(_) => ("giving the filter to every thread", None),
+        E::EmptyFilter => ("installing an empty filter", None),
+        E::Backend(_) => ("building the filter", None),
+    };
+    HardenError::Seccomp { stage, errno }
 }
 
 /// Debug builds only: make the kernel look as if it had no Landlock, for
@@ -172,13 +192,37 @@ pub fn hide_landlock_for_test() -> Result<(), HardenError> {
         .into_iter()
         .collect();
     let filter = SeccompFilter::new(rules, SeccompAction::Allow, enosys, TargetArch::x86_64)
-        .map_err(|_| HardenError::Seccomp)?;
-    let program = BpfProgram::try_from(filter).map_err(|_| HardenError::Seccomp)?;
-    seccompiler::apply_filter_all_threads(&program).map_err(|_| HardenError::Seccomp)
+        .map_err(|_| BUILD_FAILED)?;
+    let program = BpfProgram::try_from(filter).map_err(|_| BUILD_FAILED)?;
+    seccompiler::apply_filter_all_threads(&program).map_err(|e| install_failed(&e))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::HardenError;
+
+    // Each seccompiler error names its own stage, with the kernel's errno
+    // when there is one.
+    #[test]
+    fn install_errors_name_their_stage() {
+        use seccompiler::Error as E;
+        let os = || std::io::Error::from_raw_os_error(libc::EINVAL);
+        for (e, want, errno) in [
+            (E::Prctl(os()), "prctl(PR_SET_NO_NEW_PRIVS)", true),
+            (E::Seccomp(os()), "installing the filter", true),
+            (E::ThreadSync(7), "giving the filter to every thread", false),
+            (E::EmptyFilter, "installing an empty filter", false),
+        ] {
+            match install_failed(&e) {
+                HardenError::Seccomp { stage, errno: got } => {
+                    assert_eq!(stage, want);
+                    assert_eq!(got.is_some(), errno, "{want}");
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
     use super::*;
 
     /// Every rule is valid and the filter compiles; 24 syscalls in all,

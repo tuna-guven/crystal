@@ -253,9 +253,9 @@ mod tests {
         let last = bad.len() - 1;
         bad[last] ^= 1;
         let err = open(&bad, &identity, FORMAT).err();
-        assert_eq!(err, Some(VaultError::Crypto(CryptoError::Corrupt)));
+        assert_eq!(err, Some(VaultError::Crypto(CryptoError::PayloadDamaged)));
         let err = open(&bad[..last], &identity, FORMAT).err();
-        assert_eq!(err, Some(VaultError::Crypto(CryptoError::Corrupt)));
+        assert_eq!(err, Some(VaultError::Crypto(CryptoError::PayloadDamaged)));
     }
 
     // Seal refuses what decode would refuse, so no unreadable vault is

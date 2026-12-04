@@ -132,7 +132,7 @@ in rustix's linux_raw backend, not the wrapper names.
 | `kill` | `term::TerminalGuard::suspend` (rustix `kill_process`) | Stop ourselves after restoring the terminal; returns once `fg`/`bg` sends `SIGCONT` | own pid only, `SIGSTOP` |
 | `write` | exit-signal handler (signal-hook) | Wake the main loop: one byte to the signal pipe (async-signal-safe) | signal pipe write end |
 | `rt_sigreturn` | kernel, after any signal handler | Return from the handler | none |
-| `write` | `main`, panic hook | Usage text on `--help` (fd 1); error and panic messages (fd 2): fixed text and errnos only, never a source location ([0094](../decisions.md#0094)) | fd 1, fd 2 |
+| `write` | `main`, panic hook | Usage text on `--help` (fd 1); error and panic messages (fd 2): Crystal's own sentences, errnos and literal panic messages only, never a source location ([0096](../decisions.md#0096)) | fd 1, fd 2 |
 | `write` | `term::TerminalGuard::enter`, `term::restore_terminal` | Enter, clear and leave the alternate screen | `/dev/tty` fds |
 | `close` | `Drop` of `term::Tty`, `vault::DataDir`, `vault::StateDir`, `vault::vault_dir::VaultDir` (and the `HOME`, `.local`, `share` and `state` fds of their walks), `term::TerminalGuard` | Release the terminal and directory fds | none |
 | `landlock_create_ruleset` | `harden::landlock::restrict` (landlock crate, `Ruleset::default`) | Ask the kernel's Landlock ABI, so a kernel below ABI 10 or without Landlock is refused before anything else ([decisions 0010](../decisions.md#0010), [0077](../decisions.md#0077)) | null attribute, size 0, `LANDLOCK_CREATE_RULESET_VERSION` |

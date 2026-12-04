@@ -33,7 +33,11 @@ pub const CONFLICT_SUFFIX: &[u8] = b".age";
 #[derive(Debug, PartialEq, Eq)]
 pub enum UnlockError {
     Path(OpenVaultError),
-    Read(ReadError),
+    /// Which vault file, and why it could not be read.
+    Read {
+        file: &'static str,
+        error: ReadError,
+    },
     /// `identity.age` or `vault.age` is missing.
     MissingFile(&'static str),
     /// `identity.age` or `vault.age` is over its size limit.
@@ -54,7 +58,7 @@ impl fmt::Display for UnlockError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Path(e) => e.fmt(f),
-            Self::Read(e) => write!(f, "cannot read a vault file ({e})"),
+            Self::Read { file, error } => write!(f, "cannot read the vault's {file} ({error})"),
             Self::MissingFile(file) => write!(f, "the vault has no {file}"),
             Self::TooLarge(file) => write!(f, "the vault's {file} is too large"),
             Self::Identity(CryptoError::WrongPassphrase) => write!(
@@ -196,7 +200,7 @@ fn read(
     max: usize,
 ) -> Result<(Vec<u8>, FileStamp), UnlockError> {
     let (bytes, stamp) = read_bounded_with_stamp(vault_dir.fd(), file, max)
-        .map_err(UnlockError::Read)?
+        .map_err(|error| UnlockError::Read { file, error })?
         .ok_or(UnlockError::MissingFile(file))?;
     if bytes.len() > max {
         return Err(UnlockError::TooLarge(file));

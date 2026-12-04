@@ -224,7 +224,21 @@ fn text(s: &str) -> NoteText {
 /// Fixed messages only: never a byte or a note from the input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CodecError {
-    Encode,
+    /// postcard failed to encode, at the named stage (decision 0096).
+    /// Plain structs cannot fail to encode; a refusal all the same.
+    Encode(&'static str),
+    /// The contents end in the middle of a field (postcard
+    /// `DeserializeUnexpectedEnd`).
+    CutShort,
+    /// A text field is not UTF-8 (`DeserializeBadUtf8`).
+    BadUtf8,
+    /// A variable-length number does not end (`DeserializeBadVarint`).
+    BadNumber,
+    /// A field holds a value its type does not allow (`DeserializeBadBool`,
+    /// `BadChar`, `BadOption`, `BadEnum`).
+    BadValue,
+    /// Anything else postcard reports (a serde length mismatch, a variant
+    /// a later postcard adds).
     Malformed,
     TrailingBytes,
     UnknownFormat,
@@ -241,8 +255,16 @@ pub enum CodecError {
 impl fmt::Display for CodecError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Encode => f.write_str("cannot encode the vault"),
-            Self::Malformed => f.write_str("vault contents are malformed"),
+            Self::Encode(stage) => write!(f, "encoding the vault failed while {stage}"),
+            Self::CutShort => f.write_str("the vault contents end in the middle of a field"),
+            Self::BadUtf8 => f.write_str("a text field in the vault contents is not valid UTF-8"),
+            Self::BadNumber => f.write_str("a number in the vault contents is malformed"),
+            Self::BadValue => {
+                f.write_str("a field in the vault contents holds a value its type does not allow")
+            }
+            Self::Malformed => {
+                f.write_str("the vault contents do not match the structure Crystal expects")
+            }
             Self::TrailingBytes => f.write_str("vault contents have unexpected trailing bytes"),
             Self::UnknownFormat => {
                 f.write_str("the vault uses a format this version of Crystal cannot read")
@@ -282,13 +304,13 @@ pub fn encode(contents: &VaultContents) -> Result<Zeroizing<Vec<u8>>, CodecError
     };
     let framed = (FORMAT, &wire);
     let size = postcard::serialize_with_flavor(&framed, postcard::ser_flavors::Size::default())
-        .map_err(|_| CodecError::Encode)?;
+        .map_err(|_| CodecError::Encode("measuring its size"))?;
     let mut out = Zeroizing::new(vec![0; size]);
     let used = postcard::to_slice(&framed, &mut out)
-        .map_err(|_| CodecError::Encode)?
+        .map_err(|_| CodecError::Encode("writing it"))?
         .len();
     if used != size {
-        return Err(CodecError::Encode);
+        return Err(CodecError::Encode("checking its size"));
     }
     Ok(out)
 }
@@ -306,7 +328,7 @@ pub fn decode(bytes: &[u8]) -> Result<VaultContents, CodecError> {
 /// names the newest format its directory may hold.
 pub fn decode_at_most(bytes: &[u8], max: u16) -> Result<VaultContents, CodecError> {
     let (format, rest): (u16, _) =
-        postcard::take_from_bytes(bytes).map_err(|_| CodecError::Malformed)?;
+        postcard::take_from_bytes(bytes).map_err(|e| decode_failed(&e))?;
     if format > max && format <= FORMAT {
         return Err(CodecError::NewerThanVersion);
     }
@@ -339,10 +361,26 @@ pub fn decode_at_most(bytes: &[u8], max: u16) -> Result<VaultContents, CodecErro
     }
 }
 
+/// postcard's decoding error to Crystal's, by variant; its text is never
+/// read (decision 0096). postcard marks the enum `non_exhaustive`.
+fn decode_failed(e: &postcard::Error) -> CodecError {
+    use postcard::Error as E;
+    match e {
+        E::DeserializeUnexpectedEnd => CodecError::CutShort,
+        E::DeserializeBadUtf8 => CodecError::BadUtf8,
+        E::DeserializeBadVarint => CodecError::BadNumber,
+        E::DeserializeBadBool
+        | E::DeserializeBadChar
+        | E::DeserializeBadOption
+        | E::DeserializeBadEnum => CodecError::BadValue,
+        _ => CodecError::Malformed,
+    }
+}
+
 /// The rest of the input as one `WireVault`, with nothing left over.
 fn take_all<'a, N: Deserialize<'a>>(bytes: &'a [u8]) -> Result<WireVault<N>, CodecError> {
     let (wire, rest): (WireVault<N>, _) =
-        postcard::take_from_bytes(bytes).map_err(|_| CodecError::Malformed)?;
+        postcard::take_from_bytes(bytes).map_err(|e| decode_failed(&e))?;
     if !rest.is_empty() {
         return Err(CodecError::TrailingBytes);
     }

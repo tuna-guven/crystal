@@ -18,6 +18,7 @@
 | AR Audit and refactor | In progress (steps AR0 to AR11 below): no new features; code made easy to audit, hostile-input tests, hardening |
 | PQ age crate, post-quantum vault | Done (steps PQ0 to PQ27 below, decision 0093): the `age` crate 0.13.0 replaces `src/age_v1/`; the vault key is a hybrid ML-KEM-768 + X25519 identity; Go age v1.4.0 opens Crystal's files and Crystal opens Go age's, both ways |
 | DH Vaults in `~/.crystal` | Done (steps DH0 to DH7 below, decision 0095): vaults move from `~/.local/share/crystal` to `~/.crystal`; the state stays in `~/.local/state/crystal` |
+| EM Errors name their cause | Done (steps EM0 to EM8 below): every age error, Crystal error and panic says what really happened, in one sentence |
 
 What runs today: `crystal init NAME` creates a vault in
 `~/.crystal/NAME` (decision 0095) (a passphrase and no recovery code, decision
@@ -40,6 +41,123 @@ keys never break a live table (decision 0086).
 `edit` shows a Markdown note's Markdown styled on every line but the
 cursor's, as in Obsidian's live preview (live mode); a text note shows
 as written.
+
+## Steps EM0 to EM8 (every error names its real cause)
+
+Asked 2026-12-04: every error message says what really went wrong, in
+age or in Crystal, briefly and in one sentence, and Crystal never goes
+on silently after an age error or a panic. Today several causes share
+one message: `InvalidHeader`, `InvalidMac`, `UnknownFormat` and a
+damaged payload all read "the encrypted file is damaged or not an age
+file", and Landlock and seccomp failures read only "failed" (decision
+0094). Decided with the user:
+
+- Each cause gets its own variant and sentence. The sentence is
+  Crystal's own fixed text, chosen by the age error's variant (or, for
+  the payload, by the `io::ErrorKind` age gives); age's message text is
+  still never read or formatted. Numbers that describe the cause may
+  appear (a scrypt work factor, an errno); note text, names, keys and
+  passphrases never.
+- A panic names where it happened, `age`, `Crystal`, `the Rust
+  standard library` or `a library Crystal uses`, found from its location
+  without printing a path or line. It adds the panic's message only when
+  that is a compile-time literal (a `&'static str` payload, such as
+  age's "We overflowed the nonce!" or Rust's "attempt to add with
+  overflow"), at most 100 printable ASCII characters. A formatted
+  message (`expect`, an index out of range) can carry runtime data, so
+  it is never shown. For example: `crystal: internal error in age: We
+  overflowed the nonce!; Crystal stopped`. Decision 0096 replaces 0094
+  entirely.
+- Distinct messages are no oracle: age's AEAD and header MAC are secure
+  against an attacker who sees which check failed (age's own CLI tells
+  them apart), and anyone who changed a file knows what they changed.
+
+Messages, `CryptoError` (decryption; an armored file is `BadHeader`):
+
+| age reports | Variant | Message |
+| --- | --- | --- |
+| `DecryptionFailed`, opening `identity.age` | `WrongPassphrase` | wrong passphrase |
+| `DecryptionFailed`, opening `vault.age` (a `pq` identity never gives it) | `AgeUnexpected` | (below) |
+| `NoMatchingKeys`, opening `identity.age` | `NoPassphraseStanza` | the file is not encrypted to a passphrase |
+| `NoMatchingKeys`, opening `vault.age` (another key, or a damaged `pq` stanza: age cannot tell them apart) | `NotForThisKey` | no stanza in the file opens with this vault's key |
+| `ExcessiveWork { required, target }` | `WorkFactorTooHigh` | the passphrase file asks for scrypt work 2^N, above this device's limit 2^M (a higher RLIMIT_MEMLOCK raises it; see docs/guide/setup.md) |
+| `InvalidHeader` | `BadHeader` | the age header is malformed |
+| `InvalidMac` | `BadMac` | the age header's MAC does not match: the header was changed |
+| `UnknownFormat` | `NotAge` | the file is not an age v1 file |
+| `Io` (`UnexpectedEof`, in the header or the nonce) | `HeaderTruncated` | the file ends before its encrypted payload starts |
+| `Io` (any other kind) | `HeaderReadFailed` | reading the age header failed |
+| `KeyDecryptionFailed`, a variant age adds later | `AgeUnexpected` | age reported an error Crystal does not expect here |
+| payload read, `UnexpectedEof` | `PayloadTruncated` | the encrypted payload is cut short |
+| payload read, `InvalidData` | `PayloadDamaged` | a payload chunk failed authentication: the file was damaged or changed |
+| payload read, any other kind | `PayloadReadFailed` | reading the encrypted payload failed |
+
+`CryptoError` (Crystal's own checks, and encryption):
+
+| Cause | Variant | Message |
+| --- | --- | --- |
+| ciphertext over `MAX_CIPHERTEXT` | `CiphertextTooLarge` | the encrypted file is over Crystal's size limit (32 MiB of notes) |
+| plaintext over `MAX_PLAINTEXT` | `PlaintextTooLarge` | the vault's contents are over 32 MiB, too large to encrypt |
+| `identity.age` opens but holds no `pq` key | `NotAVaultKey` | identity.age opened but holds no valid vault key |
+| the kernel's generator fails | `RandomFailed` | the kernel's random generator did not answer; nothing was made or encrypted |
+| `MissingRecipients` | `NoRecipients` | no recipients to encrypt to |
+| `MixedRecipientAndPassphrase`, `IncompatibleRecipients`, `InvalidRecipientLabels`, `LegacyEncryptionDisabled` | `RecipientsRefused` | age refused to combine these recipients |
+| `EncryptedIdentities`, a variant age adds later | `AgeUnexpected` | (as above) |
+| writing the encrypted output fails | `EncryptWriteFailed` | writing the encrypted output failed |
+| a passphrase that is not UTF-8 (`new` and `generate` never make one) | `PassphraseNotText` | the passphrase is not valid UTF-8 |
+
+The callers keep their prefixes (`identity.age: `, `vault.age: `,
+`not saved: `, `cannot make the new vault key: `); unlock still asks
+again only after `WrongPassphrase`.
+
+`HardenError`, by stage and errno (matched by the crates' error
+variants, their text never shown; scopes are declared before the ABI
+check, so a failure there stays `LandlockTooOld`):
+
+| Stage | Message |
+| --- | --- |
+| Landlock: declaring the rights | Landlock: declaring the access rights failed |
+| Landlock: creating the ruleset | Landlock: creating the ruleset failed (ERRNO) |
+| Landlock: adding the vault or state rule | Landlock: adding a directory rule failed (ERRNO) |
+| Landlock: TSYNC flag | Landlock: applying the ruleset to every thread failed |
+| Landlock: `no_new_privs` | Landlock: setting no_new_privs failed (ERRNO) |
+| Landlock: enforcing | Landlock: enforcing the ruleset failed (ERRNO) |
+| Landlock: a variant a later crate adds | Landlock: a step this landlock crate version added failed |
+| seccomp: building the filter | seccomp: building the filter failed |
+| seccomp: `prctl(PR_SET_NO_NEW_PRIVS)` | seccomp: prctl(PR_SET_NO_NEW_PRIVS) failed (ERRNO) |
+| seccomp: the `seccomp` syscall | seccomp: installing the filter failed (ERRNO) |
+| seccomp: another thread (TSYNC) | seccomp: giving the filter to every thread failed |
+| seccomp: an empty filter | seccomp: installing an empty filter failed |
+
+Each message ends "; Crystal refuses to run".
+
+| Step | Files | What |
+| --- | --- | --- |
+| EM0 (done) | `docs/development/roadmap.md` | This roadmap |
+| EM1 (done) | `docs/decisions.md` | Decision 0096: every error names its cause in one sentence of Crystal's own text; the panic report as above; 0094 deleted, as 0096 replaces it entirely |
+| EM2 (done) | `src/crypto.rs` | The variants and messages above; `map_decrypt_error` and `map_encrypt_error` by variant, the payload by `io::ErrorKind`; still no age text read or formatted |
+| EM3 (done) | `src/crypto/tests.rs` | One test per cause (a cut header, a flipped MAC, a flipped payload byte, a truncated payload, an unknown version line, a high work factor, a non-`pq` identity) asserting its own variant; every message one sentence, distinct, without a newline |
+| EM4 (done) | callers and their tests: `src/unlock.rs`, `src/vault/format.rs`, `src/passwd.rs`, `src/init.rs`, `src/session.rs`, `src/fuzz.rs`, `tests/vault.rs` | The renamed variants (`Corrupt`, `TooLarge`, `EncryptFailed` are gone); the messages the pty tests check |
+| EM5 (done) | `src/harden.rs`, `src/harden/landlock.rs`, `src/harden/seccomp.rs` | The panic report (component and literal); `HardenError` by stage and errno |
+| EM6 (done) | `tests/startup.rs`, `src/harden.rs` tests | The forced panic reports `in Crystal` and its literal; a formatted panic shows no message; component detection for age, std and other paths |
+| EM7 (done) | every other error type (`OpenVaultError`, `PrivateDirError`, `ReadError`, `VersionError`, `WriteError`, `PinError`, `GenError`, `CodecError`, `PadError`, `RmError`, `TermError`, `TtyError`, `PromptError`, `CliError`, `NameError`, `ParseError`) | Audit: any message that hides its cause gets its own variant or its errno. Changed: `UnlockError::Read` names the file (`cannot read the vault's identity.age (…)`); `CodecError::Malformed` split by postcard's variant into `CutShort`, `BadUtf8`, `BadNumber`, `BadValue`, the rest `Malformed`; `CodecError::Encode` names its stage. The others already name their cause and errno |
+| EM8 (done) | docs (leakage, auditing, testing, the age checklist) | Docs, security review, every check in CLAUDE.md |
+
+Results (2026-12-04): a probe showed what age reports for each damage:
+a cut anywhere in the header or the 16-byte nonce is `HeaderTruncated`;
+a flipped MAC `BadMac`; a nonce, payload or last-byte flip, a cut inside
+the last chunk and an appended byte `PayloadDamaged`; a cut at a chunk
+boundary or right after the nonce `PayloadTruncated`; a flipped `pq`
+stanza body `NotForThisKey` (age's pq identity treats a failed HPKE
+`Open` as "not mine", the age spec), so `StanzaFailed` was dropped and a
+`DecryptionFailed` from a key file is `AgeUnexpected`. The panic
+component test caught `registry/src` matching before `NAME-VERSION/src`;
+fixed. Security review: every message is Crystal's own text chosen by
+variant; age's, landlock's, seccompiler's and postcard's text is never
+read; numbers shown are a scrypt work factor and errnos; the literal
+panic message is a `&'static str` payload, at most 100 printable ASCII
+characters, and the forced test panic with runtime text prints none of
+it; no `let _ =` or `.ok();` was added on an error path, no
+`catch_unwind` exists.
 
 ## Steps DH0 to DH7 (vaults in `~/.crystal`)
 
@@ -288,7 +406,7 @@ The crypto boundary (`src/crypto.rs`):
 - [ ] `vault.age` holds one `mlkem768x25519` stanza (and age's grease);
   `crystal passwd`'s middle write holds two; never an X25519 stanza.
 - [ ] An `identity.age` holding anything but a `pq` identity is
-  `Corrupt`; no error, message or constant names older key kinds. An
+  `NotAVaultKey`; no error, message or constant names older key kinds. An
   armored file is refused.
 - [ ] `crypto::require_kernel_random` runs before
   `VaultIdentity::generate` and before every encryption (`fn encrypt`),
@@ -302,10 +420,14 @@ The crypto boundary (`src/crypto.rs`):
   shows its message; clippy denies `let_underscore_must_use` and
   `unused_result_ok` in every module an age result passes through
   (`crypto`, `vault`, `unlock`, `session`, `passwd`, `init`,
-  `app::editing`), so a new module on that path gets the same block. A
-  panic in age prints `crystal: internal error; Crystal stopped` after
-  the terminal is restored, with no location (decision 0094), and exits
-  101 (`tests/startup.rs`). Within age,
+  `app::editing`), so a new module on that path gets the same block.
+  Each age variant has its own `CryptoError` and sentence (decision
+  0096): read age's changelog for new `DecryptError`, `EncryptError` or
+  payload `io::ErrorKind` uses, and give a new cause its own variant
+  rather than let it fall into `AgeUnexpected`. A panic in age prints
+  `crystal: internal error in age[: LITERAL]; Crystal stopped` after the
+  terminal is restored, with no location, and exits 101
+  (`tests/startup.rs`). Within age,
   errors that become `None` (a `pq` stanza that does not open, wrong
   tags) still end as `NoMatchingKeys` or `InvalidHeader`, never as
   success; recheck that on an age update.

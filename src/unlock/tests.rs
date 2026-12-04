@@ -176,7 +176,7 @@ fn refuses_identity_that_is_not_a_key() {
     fs::write(vault.join(IDENTITY_FILE), junk.as_bytes()).unwrap();
     assert_eq!(
         world.refused("diary"),
-        UnlockError::Identity(CryptoError::Corrupt)
+        UnlockError::Identity(CryptoError::NotAVaultKey)
     );
 }
 

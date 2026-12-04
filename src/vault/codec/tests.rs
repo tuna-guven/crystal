@@ -279,7 +279,7 @@ fn truncated_input_is_refused() {
     let bytes = encoded(&sample());
     for len in 0..bytes.len() {
         let err = decode(&bytes[..len]).err();
-        assert_eq!(err, Some(CodecError::Malformed), "length {len}");
+        assert_eq!(err, Some(CodecError::CutShort), "length {len}");
     }
 }
 
@@ -295,7 +295,7 @@ fn invalid_utf8_is_refused() {
     let mut bytes = encoded(&[one("", "ab", "")]).to_vec();
     let at = bytes.windows(2).position(|w| w == b"ab").unwrap();
     bytes[at] = 0xff;
-    assert_eq!(decode(&bytes).err(), Some(CodecError::Malformed));
+    assert_eq!(decode(&bytes).err(), Some(CodecError::BadUtf8));
 }
 
 #[test]
@@ -389,4 +389,10 @@ fn errors_never_show_content() {
             "{shown}"
         );
     }
+}
+
+// decision 0096: a varint that never ends is named as such.
+#[test]
+fn endless_number_is_named() {
+    assert_eq!(decode(&[0xff; 8]).err(), Some(CodecError::BadNumber));
 }

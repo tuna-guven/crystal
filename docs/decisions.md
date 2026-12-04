@@ -1340,8 +1340,8 @@ every operation that draws random bytes and stops with `RandomFailed`:
 nothing is made or encrypted without it. No age error is dropped
 unseen: each reaches the user as fixed text, clippy denies `let _ =` and
 `.ok();` on results in every module an age result passes through, and a
-panic inside age ends the process with Crystal's fixed panic report
-([0094](#0094); nothing catches panics). Accepted cost: 123 crates in the binary instead of 50, age's
+panic inside age ends the process with Crystal's panic report
+([0096](#0096); nothing catches panics). Accepted cost: 123 crates in the binary instead of 50, age's
 translations and NIST curves among them, unused; `deny.toml` allows
 Apache-2.0 again (`self_cell`) and ignores RUSTSEC-2026-0374
 (`basic-toml`, unmaintained, build time only); the tree is held by
@@ -1351,15 +1351,6 @@ stanza from rand's thread-local generator, whose first use on musl calls
 `SIG_SETMASK` with an 8-byte set (24 syscalls). Plugins and
 hardware keys still need a decision of their own (they need `execve`,
 which the sandbox denies). Replaces 0003, 0042, 0043 and 0051.
-
-## 0094 Errors and panics reveal no internals {#0094}
-
-A panic prints one fixed line, `crystal: internal error; Crystal
-stopped`, after restoring the terminal: no payload, file, line or
-backtrace. Errors are fixed text and never carry another crate's error
-text (age, Landlock and seccomp failures included); they name only what
-the user can act on: the vault file, an errno, the memlock limit,
-inherited fd numbers.
 
 ## 0095 Vaults live in `~/.crystal` {#0095}
 
@@ -1373,3 +1364,23 @@ carries the rollback counters with it. Nothing reads the old
 `~/.local/share/crystal`; its vaults predate [0093](#0093) and are
 refused anyway. The SELinux domain may add `.crystal`, labeled as a
 vault, to the home directory, and nothing else.
+
+## 0096 Every error names its cause; a panic says where {#0096}
+
+*2026-12-04.* Replaces 0094. Every error is one sentence of Crystal's
+own text naming what really went wrong. Each age error has its own
+`CryptoError`, chosen by age's variant (the payload by the
+`io::ErrorKind` age gives); age's message text is never read or shown,
+nor any other crate's (Landlock and seccomp report their stage and
+errno). Numbers that describe the cause may appear (an errno, a scrypt
+work factor, the memlock limit, inherited fd numbers); note text, names,
+keys and passphrases never. A panic restores the terminal and prints
+`crystal: internal error in COMPONENT; Crystal stopped`, the component
+(age, Crystal, the Rust standard library, or a library Crystal uses)
+taken from its location without printing a path or line; a message that
+is a compile-time literal (`&'static str`, at most 100 printable ASCII
+characters) is added after the component, a formatted one never, as it
+could carry runtime data. Distinct messages are no oracle: age's AEAD
+and header MAC are secure against an attacker who sees which check
+failed. Nothing catches a panic, and no error is dropped unseen
+([0093](#0093)).

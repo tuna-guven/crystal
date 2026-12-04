@@ -9,11 +9,12 @@
 use std::os::fd::BorrowedFd;
 
 use ::landlock::{
-    ABI, Access, AccessFs, AccessNet, BitFlags, CompatLevel, Compatible, PathBeneath,
-    RestrictSelfAttr, Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus, Scope,
+    ABI, Access, AccessFs, AccessNet, AddRuleError, AddRulesError, BitFlags, CompatLevel,
+    Compatible, CreateRulesetError, PathBeneath, RestrictSelfAttr, RestrictSelfError, Ruleset,
+    RulesetAttr, RulesetCreatedAttr, RulesetError, RulesetStatus, Scope,
 };
 
-use super::HardenError;
+use super::{HardenError, errno_of};
 
 /// ABI 10 brings the UDP rights (bind, connect and send), 9 `RESOLVE_UNIX`
 /// (pathname UNIX sockets), 6 the scopes. Below it Crystal refuses to
@@ -60,11 +61,40 @@ pub fn restrict(vault: BorrowedFd<'_>, state: BorrowedFd<'_>) -> Result<(), Hard
         // TSYNC: every thread. Crystal has one; defense in depth.
         .and_then(|ruleset| ruleset.all_threads(true))
         .and_then(|ruleset| ruleset.restrict_self())
-        .map_err(|_| HardenError::Landlock)?;
+        .map_err(|e| stage_failed(&e))?;
     // Hard-requirement mode should make anything else impossible; check
     // anyway, so a crate bug cannot leave Crystal running unconfined.
     if status.ruleset != RulesetStatus::FullyEnforced || !status.all_threads {
         return Err(HardenError::LandlockNotEnforced);
     }
     Ok(())
+}
+
+/// The stage a Landlock call failed at, and the kernel's errno if there
+/// is one (decision 0096). Only the crate's error variants are read, never
+/// its text. A variant a later landlock crate adds is named as such.
+fn stage_failed(e: &RulesetError) -> HardenError {
+    let (stage, errno) = match e {
+        RulesetError::CreateRuleset(CreateRulesetError::CreateRulesetCall { source, .. }) => {
+            ("creating the ruleset", errno_of(source))
+        }
+        RulesetError::CreateRuleset(_) => ("creating the ruleset", None),
+        RulesetError::AddRules(AddRulesError::Fs(AddRuleError::AddRuleCall { source, .. })) => {
+            ("adding a directory rule", errno_of(source))
+        }
+        RulesetError::AddRules(_) => ("adding a directory rule", None),
+        RulesetError::RestrictSelf(RestrictSelfError::SetNoNewPrivsCall { source, .. }) => {
+            ("setting no_new_privs", errno_of(source))
+        }
+        RulesetError::RestrictSelf(RestrictSelfError::RestrictSelfCall { source, .. }) => {
+            ("enforcing the ruleset", errno_of(source))
+        }
+        RulesetError::RestrictSelf(_) => ("enforcing the ruleset", None),
+        RulesetError::RestrictSelfFlags(_) => ("applying the ruleset to every thread", None),
+        RulesetError::HandleAccesses(_) | RulesetError::Scope(_) => {
+            ("declaring the access rights", None)
+        }
+        _ => ("a step this landlock crate version added", None),
+    };
+    HardenError::Landlock { stage, errno }
 }

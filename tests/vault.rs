@@ -166,14 +166,14 @@ fn refuses_missing_identity() {
 fn refuses_truncated_vault() {
     let (home, vault) = home_with_vault("vault_truncated");
     truncate(&vault.join("vault.age"));
-    assert_refused(&home, "vault.age: the encrypted file is damaged");
+    assert_refused(&home, "vault.age: a payload chunk failed authentication");
 }
 
 #[test]
 fn refuses_bit_flipped_vault() {
     let (home, vault) = home_with_vault("vault_flipped");
     flip_last_byte(&vault.join("vault.age"));
-    assert_refused(&home, "vault.age: the encrypted file is damaged");
+    assert_refused(&home, "vault.age: a payload chunk failed authentication");
 }
 
 /// An older vault.age than this device has seen (the counter is ahead
@@ -355,7 +355,7 @@ fn refuses_work_factor_beyond_locked_memory() {
     );
     assert!(!ok, "unlocked: {output}");
     assert!(
-        output.contains("needs more scrypt work or memory than Crystal allows here"),
+        output.contains("identity.age: the passphrase file asks for scrypt work 2^21, above this device's limit 2^20"),
         "{output}"
     );
     assert_no_leak(&home, &output);
@@ -383,14 +383,14 @@ fn make_symlink(file: &Path) {
 fn refuses_bit_flipped_identity() {
     let (home, vault) = home_with_vault("identity_flipped");
     flip_last_byte(&vault.join("identity.age"));
-    assert_refused(&home, "identity.age: the encrypted file is damaged");
+    assert_refused(&home, "identity.age: a payload chunk failed authentication");
 }
 
 #[test]
 fn refuses_truncated_identity() {
     let (home, vault) = home_with_vault("identity_truncated");
     truncate(&vault.join("identity.age"));
-    assert_refused(&home, "identity.age: the encrypted file is damaged");
+    assert_refused(&home, "identity.age: a payload chunk failed authentication");
 }
 
 /// identity.age from another vault, typed with that vault's passphrase:
@@ -406,7 +406,10 @@ fn refuses_identity_of_another_vault() {
         vault.join("identity.age"),
     )
     .unwrap();
-    assert_refused(&home, "vault.age: the file is not encrypted to this key");
+    assert_refused(
+        &home,
+        "vault.age: no stanza in the file opens with this vault's key",
+    );
 }
 
 #[test]
@@ -420,10 +423,16 @@ fn refuses_oversized_identity() {
 fn refuses_identity_that_is_not_a_regular_file() {
     let (home, vault) = home_with_vault("identity_fifo");
     make_fifo(&vault.join("identity.age"));
-    assert_refused(&home, "cannot read a vault file (not a regular file)");
+    assert_refused(
+        &home,
+        "cannot read the vault's identity.age (not a regular file)",
+    );
     let (home, vault) = home_with_vault("identity_symlink");
     make_symlink(&vault.join("identity.age"));
-    assert_refused(&home, "cannot read a vault file (not a regular file)");
+    assert_refused(
+        &home,
+        "cannot read the vault's identity.age (not a regular file)",
+    );
 }
 
 #[test]
@@ -437,7 +446,10 @@ fn refuses_missing_vault_file() {
 fn refuses_vault_file_that_is_not_a_regular_file() {
     let (home, vault) = home_with_vault("vault_fifo");
     make_fifo(&vault.join("vault.age"));
-    assert_refused(&home, "cannot read a vault file (not a regular file)");
+    assert_refused(
+        &home,
+        "cannot read the vault's vault.age (not a regular file)",
+    );
 }
 
 /// VERSION is checked before any prompt: missing, a symlink, a FIFO,

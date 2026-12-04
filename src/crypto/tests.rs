@@ -224,7 +224,7 @@ fn passphrase_and_key_files_are_not_interchangeable() {
     let err = decrypt_with_identity(&by_pass, &id).unwrap_err();
     assert_eq!(err, CryptoError::NotForThisKey);
     let err = decrypt_with_passphrase(&by_key, &pass("pw")).unwrap_err();
-    assert_eq!(err, CryptoError::NotForThisKey);
+    assert_eq!(err, CryptoError::NoPassphraseStanza);
 }
 
 #[test]
@@ -247,11 +247,11 @@ fn vault_identity_seal_and_open() {
     // which age's parser refuses for identities.
     let junk = sealed_with("pw", b"not a key");
     let err = VaultIdentity::open_with_passphrase(&junk, &pass("pw")).err();
-    assert_eq!(err, Some(CryptoError::Corrupt));
+    assert_eq!(err, Some(CryptoError::NotAVaultKey));
     let lower = id.0.to_string().expose_secret().to_lowercase();
     let lower = sealed_with("pw", lower.as_bytes());
     let err = VaultIdentity::open_with_passphrase(&lower, &pass("pw")).err();
-    assert_eq!(err, Some(CryptoError::Corrupt));
+    assert_eq!(err, Some(CryptoError::NotAVaultKey));
 }
 
 // Every single-bit flip at every byte of a small key-encrypted file,
@@ -275,7 +275,7 @@ fn key_file_bit_flips_and_truncation_are_refused() {
     let longer = [&file[..], b"x"].concat();
     assert_eq!(
         decrypt_with_identity(&longer, &id).unwrap_err(),
-        CryptoError::Corrupt
+        CryptoError::PayloadDamaged
     );
 }
 
@@ -371,9 +371,9 @@ fn scrypt_mixed_with_another_stanza_is_refused() {
     let mixed = [&by_pass[..mac], key_stanza, &by_pass[mac..]].concat();
 
     let err = decrypt_with_passphrase(&mixed, &pass("pw")).unwrap_err();
-    assert_eq!(err, CryptoError::Corrupt);
+    assert_eq!(err, CryptoError::BadHeader);
     let err = decrypt_with_identity(&mixed, &id).unwrap_err();
-    assert_eq!(err, CryptoError::Corrupt);
+    assert_eq!(err, CryptoError::BadHeader);
 }
 
 // A planted file with scrypt log N = 40 would take hours; it is refused
@@ -387,7 +387,14 @@ fn excessive_scrypt_work_factor_is_refused() {
     assert_ne!(line, raised);
     let bad = [raised.as_bytes(), &file[body..]].concat();
     let err = decrypt_with_passphrase(&bad, &pass("pw")).unwrap_err();
-    assert_eq!(err, CryptoError::WorkFactorTooHigh);
+    assert_eq!(
+        err,
+        CryptoError::WorkFactorTooHigh {
+            required: 40,
+            allowed: scrypt_policy().max_decrypt
+        }
+    );
+    assert!(err.to_string().contains("2^40"));
 }
 
 #[test]
@@ -395,11 +402,11 @@ fn size_limits_are_checked_first() {
     let id = VaultIdentity::generate().unwrap();
     let huge = vec![0u8; MAX_CIPHERTEXT + 1];
     let err = decrypt_with_identity(&huge, &id).unwrap_err();
-    assert_eq!(err, CryptoError::TooLarge);
+    assert_eq!(err, CryptoError::CiphertextTooLarge);
     let err = decrypt_with_passphrase(&huge, &pass("pw")).unwrap_err();
-    assert_eq!(err, CryptoError::TooLarge);
+    assert_eq!(err, CryptoError::CiphertextTooLarge);
     let err = encrypt_to_recipients(&huge[..MAX_PLAINTEXT + 1], &[&id.recipient()]).err();
-    assert_eq!(err, Some(CryptoError::TooLarge));
+    assert_eq!(err, Some(CryptoError::PlaintextTooLarge));
 
     // The largest plaintext fits within MAX_CIPHERTEXT.
     let max = encrypt_to_recipients(&huge[..MAX_PLAINTEXT], &[&id.recipient()]).unwrap();
@@ -429,7 +436,13 @@ fn work_factors_up_to_the_cap_open() {
     assert_eq!(&plain[..], b"x");
     let above = sealed_at_log_n("pw", TEST_SCRYPT_LOG_N + 5, b"x");
     let err = decrypt_with_passphrase(&above, &pass("pw")).unwrap_err();
-    assert_eq!(err, CryptoError::WorkFactorTooHigh);
+    assert_eq!(
+        err,
+        CryptoError::WorkFactorTooHigh {
+            required: TEST_SCRYPT_LOG_N + 5,
+            allowed: TEST_SCRYPT_LOG_N + 4
+        }
+    );
 }
 
 /// The header lines of an age file, read as text without age's parser:
@@ -521,15 +534,16 @@ fn armored_files_are_refused() {
     let id = VaultIdentity::generate().unwrap();
     let armored = b"-----BEGIN AGE ENCRYPTED FILE-----\nYWdl\n-----END AGE ENCRYPTED FILE-----\n";
     let err = decrypt_with_identity(armored, &id).unwrap_err();
-    assert_eq!(err, CryptoError::Corrupt);
+    assert_eq!(err, CryptoError::BadHeader);
 }
 
-// Every CryptoError is fixed text: age's errors are matched by variant,
-// never formatted, so nothing from a file, a key or a passphrase (and
-// none of age's translated messages) reaches a message. The match makes
-// a new variant fail to compile here until it is listed.
+// Every CryptoError is one sentence of Crystal's own text (decision
+// 0096): age's errors are matched by variant, never formatted, so nothing
+// from a file, a key or a passphrase (and none of age's translated
+// messages) reaches a message. Each cause has its own message. The match
+// makes a new variant fail to compile here until it is listed.
 #[test]
-fn error_messages_are_fixed_text() {
+fn error_messages_are_one_distinct_sentence_each() {
     let file = sealed_with("pw", b"secret");
     let err = decrypt_with_passphrase(&file, &pass("hunter2")).unwrap_err();
     assert_eq!(err.to_string(), "wrong passphrase");
@@ -537,28 +551,61 @@ fn error_messages_are_fixed_text() {
 
     let all = [
         CryptoError::WrongPassphrase,
+        CryptoError::NoPassphraseStanza,
         CryptoError::NotForThisKey,
-        CryptoError::Corrupt,
-        CryptoError::TooLarge,
-        CryptoError::WorkFactorTooHigh,
-        CryptoError::NoRecipients,
-        CryptoError::EncryptFailed,
+        CryptoError::WorkFactorTooHigh {
+            required: 23,
+            allowed: 22,
+        },
+        CryptoError::BadHeader,
+        CryptoError::BadMac,
+        CryptoError::NotAge,
+        CryptoError::HeaderTruncated,
+        CryptoError::HeaderReadFailed,
+        CryptoError::AgeUnexpected,
+        CryptoError::PayloadTruncated,
+        CryptoError::PayloadDamaged,
+        CryptoError::PayloadReadFailed,
+        CryptoError::CiphertextTooLarge,
+        CryptoError::PlaintextTooLarge,
+        CryptoError::NotAVaultKey,
         CryptoError::RandomFailed,
+        CryptoError::NoRecipients,
+        CryptoError::RecipientsRefused,
+        CryptoError::EncryptWriteFailed,
+        CryptoError::PassphraseNotText,
     ];
+    let mut seen = std::collections::HashSet::new();
     for e in all {
         match e {
             CryptoError::WrongPassphrase
+            | CryptoError::NoPassphraseStanza
             | CryptoError::NotForThisKey
-            | CryptoError::Corrupt
-            | CryptoError::TooLarge
-            | CryptoError::WorkFactorTooHigh
+            | CryptoError::WorkFactorTooHigh { .. }
+            | CryptoError::BadHeader
+            | CryptoError::BadMac
+            | CryptoError::NotAge
+            | CryptoError::HeaderTruncated
+            | CryptoError::HeaderReadFailed
+            | CryptoError::AgeUnexpected
+            | CryptoError::PayloadTruncated
+            | CryptoError::PayloadDamaged
+            | CryptoError::PayloadReadFailed
+            | CryptoError::CiphertextTooLarge
+            | CryptoError::PlaintextTooLarge
+            | CryptoError::NotAVaultKey
+            | CryptoError::RandomFailed
             | CryptoError::NoRecipients
-            | CryptoError::EncryptFailed
-            | CryptoError::RandomFailed => {}
+            | CryptoError::RecipientsRefused
+            | CryptoError::EncryptWriteFailed
+            | CryptoError::PassphraseNotText => {}
         }
         let text = e.to_string();
         assert!(!text.is_empty());
         assert!(text.chars().all(|c| !c.is_control()), "{text:?}");
+        // One sentence: no full stop inside, none at the end.
+        assert!(!text.contains(". ") && !text.ends_with('.'), "{text:?}");
+        assert!(seen.insert(text.clone()), "shared message {text:?}");
     }
 }
 
@@ -607,4 +654,56 @@ proptest! {
         prop_assert!(decrypt_with_identity(&file, &HOSTILE_KEY).is_err());
         prop_assert!(decrypt_with_passphrase(&file, &pass("pw")).is_err());
     }
+}
+
+// Each kind of damage reports its own cause (decision 0096), found by
+// age's error variant or, in the payload, by the `io::ErrorKind`.
+#[test]
+fn each_damage_reports_its_own_cause() {
+    const CHUNK: usize = 64 << 10;
+    let id = VaultIdentity::generate().unwrap();
+    let file = sealed_to(&id, &vec![7u8; CHUNK + 100]);
+    let (body, mac, payload) = parts(&file);
+    let first_end = payload + 16 + CHUNK + 16;
+    let open = |b: &[u8]| decrypt_with_identity(b, &id).unwrap_err();
+    let flipped = |at: usize| {
+        let mut bad = file.clone();
+        bad[at] ^= 1;
+        open(&bad)
+    };
+
+    use CryptoError as C;
+    for cut in [0, 5, body + 3, mac, mac + 10, payload, payload + 8] {
+        assert_eq!(open(&file[..cut]), C::HeaderTruncated, "cut at {cut}");
+    }
+    assert_eq!(open(b"hello world"), C::BadHeader);
+    let v2 = [b"age-encryption.org/v2".as_slice(), &file[21..]].concat();
+    assert_eq!(open(&v2), C::NotAge);
+    assert_eq!(flipped(mac + 6), C::BadMac);
+    // A damaged pq stanza looks like one for another key (see NotForThisKey).
+    assert_eq!(flipped(body + 2), C::NotForThisKey);
+    let other = VaultIdentity::generate().unwrap();
+    assert_eq!(
+        decrypt_with_identity(&file, &other).unwrap_err(),
+        C::NotForThisKey
+    );
+
+    for cut in [payload + 16, first_end] {
+        assert_eq!(open(&file[..cut]), C::PayloadTruncated, "cut at {cut}");
+    }
+    for at in [payload + 2, payload + 20, file.len() - 1] {
+        assert_eq!(flipped(at), C::PayloadDamaged, "flip at {at}");
+    }
+    assert_eq!(open(&file[..file.len() - 3]), C::PayloadDamaged);
+
+    // The wrong kind of file for the key or passphrase given.
+    assert_eq!(
+        decrypt_with_passphrase(&file, &pass("pw")).unwrap_err(),
+        C::NoPassphraseStanza
+    );
+    let by_pass = sealed_with("pw", b"x");
+    assert_eq!(
+        decrypt_with_identity(&by_pass, &id).unwrap_err(),
+        C::NotForThisKey
+    );
 }

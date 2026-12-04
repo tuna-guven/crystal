@@ -707,20 +707,23 @@ fn print_sandbox_check_for_test(outcome: &std::io::Result<()>) {
 }
 
 /// Debug builds only: the abrupt exits tests/startup.rs checks. Every
-/// message carries a fake secret, which must never be printed.
+/// message is formatted with a fake secret held at runtime, as note text
+/// would be, and must never be printed (decision 0096 shows only literal
+/// messages).
 #[cfg(debug_assertions)]
 fn crash_for_test(kind: cli::CrashKind) {
+    let note = std::hint::black_box(String::from("hunter2"));
     match kind {
-        cli::CrashKind::Panic => panic!("forced test panic with note text: hunter2"),
+        cli::CrashKind::Panic => panic!("forced test panic with note text: {note}"),
         cli::CrashKind::PanicInDrop => {
-            struct PanicOnDrop;
+            struct PanicOnDrop(String);
             impl Drop for PanicOnDrop {
                 fn drop(&mut self) {
-                    panic!("panic in Drop with note text: hunter2");
+                    panic!("panic in Drop with note text: {}", self.0);
                 }
             }
-            let _dropped_while_unwinding = PanicOnDrop;
-            panic!("forced test panic with note text: hunter2");
+            let _dropped_while_unwinding = PanicOnDrop(note.clone());
+            panic!("forced test panic with note text: {note}");
         }
         cli::CrashKind::StackOverflow => {
             std::hint::black_box(recurse_forever(0));

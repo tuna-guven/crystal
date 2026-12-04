@@ -529,7 +529,7 @@ fn forced_panic_leaves_clean_terminal() {
         .find("\x1b[2J\x1b[?1049l")
         .expect("never left the alternate screen");
     let report = output
-        .find("crystal: internal error; Crystal stopped\r\n")
+        .find("crystal: internal error in Crystal; Crystal stopped\r\n")
         .expect("no panic report");
     assert!(
         !output.contains(".rs") && !output.contains("src/"),

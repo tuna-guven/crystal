@@ -43,7 +43,7 @@ Rules:
 
 Module: `harden` ([startup](startup.md) steps 1 to 4; already implemented in Phase 1).
 
-- Panic hook prints one fixed line, never the payload or the source location, after restoring the terminal ([decision 0094](../decisions.md#0094)).
+- Panic hook prints one line after restoring the terminal: the component the panic came from and its message only if that is a compile-time literal, never a formatted message or the source location ([decision 0096](../decisions.md#0096)). A Landlock or seccomp failure names its stage and the kernel's errno, never the crate's text.
 - `setrlimit(RLIMIT_CORE, 0)` soft and hard: no core dumps containing plaintext.
 - `prctl(PR_SET_DUMPABLE, 0)`: blocks ptrace and `/proc/<pid>/mem` reads from same-user processes.
 - `prctl(PR_SET_NO_NEW_PRIVS, 1)`: set this early, so Landlock and seccomp need nothing more.
