@@ -4,7 +4,9 @@
 //! Each function takes arbitrary bytes and must never panic, hang or
 //! allocate without bound; the round trips also check their results.
 
-use crate::age_v1::{self, Identity, Recipients, x25519};
+use zeroize::Zeroizing;
+
+use crate::crypto::{self, Passphrase, VaultIdentity};
 use crate::md::blocks::{add_id, blocks as note_blocks};
 use crate::md::render::{Kind, render_shown};
 use crate::md::safe::sanitize as sanitize_text;
@@ -83,51 +85,51 @@ pub fn sanitize(data: &[u8]) {
     let _ = sanitize_text(&String::from_utf8_lossy(data));
 }
 
-/// Crystal's age code on hostile files (A1): identity.age and vault.age
-/// both pass through `age_v1::decrypt`
-/// before anything is authenticated. The first byte picks a mode:
-/// 0 decrypts the rest with a fixed X25519 key, 1 with a passphrase whose
-/// scrypt work factor is capped low (so a run stays fast); 2 encrypts the
-/// rest to the fixed key and must decrypt it back unchanged; 3 encrypts a
-/// fixed text, flips the bytes the rest names (position, mask pairs), and
-/// decrypts, which reaches the header MAC and the payload stream with
-/// otherwise valid files.
+/// The age crate through Crystal's crypto boundary on hostile files
+/// (A1, decision 0093): identity.age and vault.age both pass through
+/// `crypto::decrypt_*` before anything is authenticated. The first byte
+/// picks a mode: 0 decrypts the rest with a fixed `pq` key, 1 with a
+/// passphrase (scrypt capped at log N 4 in fuzz builds, so a run stays
+/// fast); 2 encrypts the rest to the fixed key and must decrypt it back
+/// unchanged; 3 encrypts a fixed text, flips the bytes the rest names
+/// (position, mask pairs), and decrypts, which reaches the header MAC and
+/// the payload stream with otherwise valid files.
 pub fn age(data: &[u8]) {
     let [mode, rest @ ..] = data else {
         return;
     };
-    let key = x25519::Identity::fixed_for_fuzzing();
-    let identity = Identity::X25519(&key);
+    let identity = VaultIdentity::fixed_for_fuzzing();
+    let recipient = identity.vault_recipient();
     match mode % 4 {
         0 => {
-            let _ = age_v1::decrypt(&identity, rest);
+            let _ = crypto::decrypt_with_identity(rest, &identity);
         }
         1 => {
-            let passphrase = Identity::Passphrase {
-                passphrase: b"fuzz",
-                max_log_n: 4,
-            };
-            let _ = age_v1::decrypt(&passphrase, rest);
+            let pass = Passphrase::new(Zeroizing::new(b"fuzz".to_vec())).expect("valid passphrase");
+            let _ = crypto::decrypt_with_passphrase(rest, &pass);
         }
         2 => {
-            let recipients = [key.to_public()];
-            let file = age_v1::encrypt(&Recipients::X25519(&recipients), rest)
+            let file = recipient
+                .encrypt(rest)
                 .expect("encrypting to a valid key cannot fail");
-            let back = age_v1::decrypt(&identity, &file).expect("own file must open");
+            let back = crypto::decrypt_with_identity(file.as_bytes(), &identity)
+                .expect("own file must open");
             assert_eq!(&back[..], rest, "round trip changed the plaintext");
         }
         _ => {
-            let recipients = [key.to_public()];
             let plain = [0x42; 100];
-            let mut file = age_v1::encrypt(&Recipients::X25519(&recipients), &plain)
-                .expect("encrypting to a valid key cannot fail");
+            let mut file = recipient
+                .encrypt(&plain)
+                .expect("encrypting to a valid key cannot fail")
+                .as_bytes()
+                .to_vec();
             let mut changed = false;
             for &[low, high, mask] in rest.as_chunks::<3>().0 {
                 let at = usize::from(u16::from_le_bytes([low, high])) % file.len();
                 file[at] ^= mask;
                 changed |= mask != 0;
             }
-            match age_v1::decrypt(&identity, &file) {
+            match crypto::decrypt_with_identity(&file, &identity) {
                 Ok(back) => assert!(!changed || back[..] == plain[..], "forged plaintext"),
                 Err(_) => assert!(changed, "an unchanged file did not open"),
             }

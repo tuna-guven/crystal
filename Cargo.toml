@@ -22,28 +22,23 @@ zalloc = { path = "crates/zalloc" }
 lexopt = "0.3.2"
 rustix = { version = "1.1.5", features = ["event", "fs", "mm", "pipe", "process", "rand", "termios", "thread"] }
 signal-hook = "0.4.5"
+# Decision 0093: the age crate itself encrypts and decrypts, through
+# src/crypto.rs only. No default features: its `legacy` features (X25519),
+# `plugin` (spawns processes), `armor`, `async`, `ssh` and the CLI helpers
+# stay off; the vault key is an `age::pq` identity and the passphrase an
+# `age::scrypt` stanza, both always built.
+age = { version = "=0.13.0", default-features = false }
+# Not used by Crystal: age embeds its error-message translations with
+# rust-embed. `debug-embed`: debug builds embed them too instead of reading
+# them from age's source folder at run time, which Landlock denies (age
+# unwraps that load). `deterministic-timestamps`: the embedded file times
+# are 0, not the unpacked files' creation times, which differ per machine
+# and would break reproducible builds (decision 0067). Adds no crate.
+rust-embed = { version = "=8.14.0", default-features = false, features = ["debug-embed", "deterministic-timestamps"] }
 # Phase 2 (#4). Exact pins: crypto and the on-disk codec change only by review.
-# Crystal's own age v1 implementation (src/age_v1/, decision 0042) is built
-# on these primitives (versions: decision 0051).
-# Payload and stanza AEAD. No `getrandom` (rand_core/OsRng): randomness comes
-# from rustix. `alloc` for the Vec-backed in-place buffers, as age enables it.
-# `zeroize`: the cipher state wipes itself on drop, which 0.10 always did
-# and 0.11 makes opt-in.
-chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
-# Passphrase stanzas. No `simple`/`std`: no password-hash or rand_core.
-scrypt = { version = "=0.12.0", default-features = false }
-# X25519 stanzas. `static_secrets`: identity and ephemeral keys are built
-# from 32 getrandom bytes (StaticSecret::from), so no rand_core RNG.
-# `zeroize`: secrets wipe themselves on drop. `precomputed-tables`: faster
-# public-key derivation, the default age uses.
-x25519-dalek = { version = "=3.0.0", default-features = false, features = ["static_secrets", "zeroize", "precomputed-tables"] }
-# HKDF-SHA-256 for the header MAC key, the payload key and the stanza keys.
-hkdf = { version = "=0.13.0", default-features = false }
-# HMAC-SHA-256 header MAC, checked in constant time (verify_slice).
-hmac = { version = "=0.13.0", default-features = false }
-sha2 = { version = "=0.11.3", default-features = false }
-# Constant-time all-zero check on the X25519 shared secret, as age does.
-subtle = { version = "=2.6.1", default-features = false }
+# The primitives (ChaCha20-Poly1305, scrypt, ML-KEM, X25519, HKDF, HMAC,
+# SHA-2 and SHA-3) come only through `age` above, held by Cargo.lock and
+# cargo vet (decision 0093).
 # Zeroizing buffers and #[derive(ZeroizeOnDrop)] for plaintext.
 zeroize = { version = "=1.9.2", features = ["derive"] }
 # Vault and config codec. postcard's `alloc` also enables serde's `alloc`.
@@ -75,11 +70,6 @@ libc = "=0.2.191"
 # Round-trip property tests. No `fork`/`timeout`: they pull in rusty-fork
 # and tempfile, which these pure in-memory tests do not need.
 proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
-# Test-only (decision 0042): inflates the C2SP/CCTV age vectors that CCTV
-# ships zlib-compressed, so tests/corpus/age-cctv/ holds them byte for byte
-# as published. Pure Rust, forbid(unsafe_code); brings adler2. Only
-# `with-alloc`, for decompress_to_vec_zlib_with_limit.
-miniz_oxide = { version = "=0.8.9", default-features = false, features = ["with-alloc"] }
 
 # cargo-fuzz builds the library with `--cfg fuzzing`, which compiles
 # src/fuzz.rs (the fuzz targets' entry points, fuzz/). Declared so rustc

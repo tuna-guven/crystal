@@ -2,8 +2,8 @@
 # Long property-test runs (docs/development/testing.md, "Property tests"):
 # the same tests `cargo test` runs with proptest's default 256 cases, here
 # with far more, in a release build. Run before a release, and weekly in CI
-# (.github/workflows/long-tests.yml). Takes about 50 minutes on a desktop
-# (age_v1 about 14 of them), about 70 in CI (timeout 90).
+# (.github/workflows/long-tests.yml). Takes about 40 minutes on a desktop,
+# about 60 in CI (timeout 90).
 #
 # Needs RLIMIT_MEMLOCK at Crystal's floor (2 GiB), like `cargo test`. The unit
 # tests live in the library since step S11a, hence --lib (with --bin
@@ -29,11 +29,13 @@ PROPTEST_CASES=1000000 cargo test --locked --release --lib shell::keys -- --skip
 echo "== shell::keys::tests::clean_pastes_report_nothing: 10000 cases"
 PROPTEST_CASES=10000 cargo test --locked --release --lib shell::keys::tests::clean_pastes_report_nothing -- --exact
 
-# Crystal's own age v1 code (src/age_v1, decision 0042): base64, Bech32,
-# header, STREAM, scrypt and X25519 stanzas, whole files. Untrusted file
-# bytes: round trips, flipped bits, truncation and extension, random input.
-echo "== age_v1: 1000000 cases"
-PROPTEST_CASES=1000000 cargo test --locked --release --lib age_v1
+# The age crate through Crystal's crypto boundary (decision 0093): hostile
+# file bytes, refused without a panic. age times scrypt each time a
+# passphrase identity is made (about 1.5 ms a case): 200000 cases, about 5
+# minutes. Round trips and damaged valid files are age's own tests and the
+# fuzz target's.
+echo "== crypto::tests::hostile_bytes_are_refused: 200000 cases"
+PROPTEST_CASES=200000 cargo test --locked --release --lib crypto::tests::hostile_bytes_are_refused -- --exact
 
 # Padme padding allocates up to megabytes per case: fewer cases.
 echo "== vault::padme: 10000 cases"

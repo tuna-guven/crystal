@@ -4,7 +4,6 @@
 use proptest::prelude::*;
 
 use super::*;
-use crate::age_v1::rage;
 
 #[test]
 fn fill_random_fills_and_differs() {
@@ -21,8 +20,13 @@ fn pass(s: &str) -> Passphrase {
     Passphrase::new(Zeroizing::new(s.as_bytes().to_vec())).unwrap()
 }
 
+/// A passphrase's bytes; `Passphrase` itself hands them only to age.
+fn bytes(p: &Passphrase) -> &[u8] {
+    &p.0
+}
+
 fn text(p: &Passphrase) -> &str {
-    std::str::from_utf8(p.as_bytes()).unwrap()
+    std::str::from_utf8(bytes(p)).unwrap()
 }
 
 // decision 0083: 20 symbols from the alphabet in groups of four.
@@ -38,7 +42,7 @@ fn generated_code_has_the_shown_form() {
         assert!(group.bytes().all(|b| CROCKFORD.contains(&b)), "{shown}");
     }
     // 2^-100 chance of a false failure.
-    assert_ne!(code.as_bytes(), Passphrase::generate().unwrap().as_bytes());
+    assert_ne!(bytes(&code), bytes(&Passphrase::generate().unwrap()));
 }
 
 // Over many codes every symbol turns up: the low 5 bits reach all 32.
@@ -46,7 +50,7 @@ fn generated_code_has_the_shown_form() {
 fn generated_codes_use_the_whole_alphabet() {
     let mut seen = [false; 32];
     for _ in 0..200 {
-        for b in Passphrase::generate().unwrap().as_bytes() {
+        for b in bytes(&Passphrase::generate().unwrap()) {
             if let Some(i) = CROCKFORD.iter().position(|c| c == b) {
                 seen[i] = true;
             }
@@ -59,7 +63,7 @@ fn generated_codes_use_the_whole_alphabet() {
 #[test]
 fn only_a_code_as_shown_is_shown() {
     let code = Passphrase::generate().unwrap();
-    assert_eq!(code.shown_code(), Some(code.as_bytes()));
+    assert_eq!(code.shown_code(), Some(bytes(&code)));
     for typed in [
         "7kqm-3xhv-r9td-2bwn-qf8a",
         "7KQM3XHVR9TD2BWNQF8A1234",
@@ -110,12 +114,12 @@ proptest! {
         let Some(back) = pass(&typed).normalized() else {
             return Err(TestCaseError::fail(format!("no code: {typed}")));
         };
-        prop_assert_eq!(back.as_bytes(), code.as_bytes());
+        prop_assert_eq!(bytes(&back), bytes(&code));
     }
 }
 
 fn sealed_to(identity: &VaultIdentity, secret: &[u8]) -> Vec<u8> {
-    encrypt_to_recipients(secret, &[identity.recipient()])
+    encrypt_to_recipients(secret, &[&identity.recipient()])
         .unwrap()
         .0
 }
@@ -199,7 +203,9 @@ fn recipients_round_trip_and_other_keys_refused() {
         VaultIdentity::generate().unwrap(),
         VaultIdentity::generate().unwrap(),
     );
-    let file = encrypt_to_recipients(b"vault", &[a.recipient(), b.recipient()]).unwrap();
+    // What `crystal passwd` writes in its middle step: two pq stanzas.
+    let file = encrypt_to_recipients(b"vault", &[&a.recipient(), &b.recipient()]).unwrap();
+    assert_eq!(stanza_tags(&file.0), ["mlkem768x25519", "mlkem768x25519"]);
     for id in [&a, &b] {
         assert_eq!(&decrypt_with_identity(&file.0, id).unwrap()[..], b"vault");
     }
@@ -233,17 +239,18 @@ fn vault_identity_seal_and_open() {
         b"notes"
     );
 
-    // identity.backup.age is sealed the same way, with the recovery
-    // code as the passphrase; another passphrase does not open it.
-    let backup = id.seal_with_passphrase(&pass("RECOVERYCODE")).unwrap();
-    let opened = VaultIdentity::open_with_passphrase(&backup.0, &pass("RECOVERYCODE")).unwrap();
-    assert_eq!(opened.recipient().to_string(), id.recipient().to_string());
-    let err = VaultIdentity::open_with_passphrase(&backup.0, &pass("pw")).err();
+    // Another passphrase does not open it.
+    let err = VaultIdentity::open_with_passphrase(&file.0, &pass("other")).err();
     assert_eq!(err, Some(CryptoError::WrongPassphrase));
 
-    // Decrypts, but is not an identity.
+    // Decrypts, but is not an identity; or is the key in lower case,
+    // which age's parser refuses for identities.
     let junk = sealed_with("pw", b"not a key");
     let err = VaultIdentity::open_with_passphrase(&junk, &pass("pw")).err();
+    assert_eq!(err, Some(CryptoError::Corrupt));
+    let lower = id.0.to_string().expose_secret().to_lowercase();
+    let lower = sealed_with("pw", lower.as_bytes());
+    let err = VaultIdentity::open_with_passphrase(&lower, &pass("pw")).err();
     assert_eq!(err, Some(CryptoError::Corrupt));
 }
 
@@ -264,6 +271,12 @@ fn key_file_bit_flips_and_truncation_are_refused() {
             "len {len}"
         );
     }
+    // Bytes appended after the last chunk are refused too.
+    let longer = [&file[..], b"x"].concat();
+    assert_eq!(
+        decrypt_with_identity(&longer, &id).unwrap_err(),
+        CryptoError::Corrupt
+    );
 }
 
 // A two-chunk payload (age chunks are 64 KiB plus a 16-byte tag): flips
@@ -385,11 +398,11 @@ fn size_limits_are_checked_first() {
     assert_eq!(err, CryptoError::TooLarge);
     let err = decrypt_with_passphrase(&huge, &pass("pw")).unwrap_err();
     assert_eq!(err, CryptoError::TooLarge);
-    let err = encrypt_to_recipients(&huge[..MAX_PLAINTEXT + 1], &[id.recipient()]).err();
+    let err = encrypt_to_recipients(&huge[..MAX_PLAINTEXT + 1], &[&id.recipient()]).err();
     assert_eq!(err, Some(CryptoError::TooLarge));
 
     // The largest plaintext fits within MAX_CIPHERTEXT.
-    let max = encrypt_to_recipients(&huge[..MAX_PLAINTEXT], &[id.recipient()]).unwrap();
+    let max = encrypt_to_recipients(&huge[..MAX_PLAINTEXT], &[&id.recipient()]).unwrap();
     assert!(max.0.len() <= MAX_CIPHERTEXT);
     assert_eq!(
         decrypt_with_identity(&max.0, &id).unwrap().len(),
@@ -397,51 +410,30 @@ fn size_limits_are_checked_first() {
     );
 }
 
-// What Crystal wrote before step C2, through the age crate 0.11.5
-// (with its grease stanza): rage:: reads tests/corpus/age-rage/,
-// written by that crate before step C3 removed it.
-
-// Decision 0042: existing vaults open unchanged. identity.age,
-// identity.backup.age and vault.age as old Crystal wrote them through
-// the age crate open here, and give the same key.
-#[test]
-fn opens_files_written_by_the_age_crate() {
-    let identity_age = rage::file("scrypt-identity.age");
-    let backup_age = rage::file("scrypt-backup.age");
-    // To key0, holding one byte: 0 (the generator's pattern).
-    let vault_age = rage::file("x25519-1-1.age");
-    let key0 = rage::key_strings()[0].1.clone();
-
-    let id = VaultIdentity::open_with_passphrase(&identity_age, &pass("correct horse")).unwrap();
-    assert_eq!(id.recipient().to_string(), key0);
-    let from_backup = VaultIdentity::open_with_passphrase(&backup_age, &pass("K7QM3XRD")).unwrap();
-    assert_eq!(from_backup.recipient().to_string(), key0);
-    assert_eq!(&decrypt_with_identity(&vault_age, &id).unwrap()[..], [0]);
-
-    // Wrong passphrase and wrong key give the same errors as before.
-    let err = VaultIdentity::open_with_passphrase(&identity_age, &pass("wrong")).err();
-    assert_eq!(err, Some(CryptoError::WrongPassphrase));
-    let other = VaultIdentity::generate().unwrap();
-    let err = decrypt_with_identity(&vault_age, &other).unwrap_err();
-    assert_eq!(err, CryptoError::NotForThisKey);
+/// An age file written straight through age's scrypt recipient at work
+/// factor `log_n`, as an older Crystal or another age tool could have.
+fn sealed_at_log_n(p: &str, log_n: u8, secret: &[u8]) -> Vec<u8> {
+    let mut recipient = age::scrypt::Recipient::new(pass(p).secret().unwrap());
+    recipient.set_work_factor(log_n);
+    encrypt(&[&recipient], secret).unwrap().0
 }
 
 // decision 0027: files written at up to 16 times Crystal's own cost
-// (log N + 4, as old age-timed files could be) still open; one more is
-// refused before any scrypt work. The age crate wrote both at "pw".
+// (log N + 4 in tests) still open; one more is refused before any
+// scrypt work.
 #[test]
-fn age_crate_work_factors_up_to_the_cap_open() {
-    assert_eq!(TEST_SCRYPT_LOG_N + 4, 14, "the fixtures' work factors");
-    let at_cap = rage::file("scrypt-log-n-14.age");
+fn work_factors_up_to_the_cap_open() {
+    assert_eq!(scrypt_policy().max_decrypt, TEST_SCRYPT_LOG_N + 4);
+    let at_cap = sealed_at_log_n("pw", TEST_SCRYPT_LOG_N + 4, b"x");
     let plain = decrypt_with_passphrase(&at_cap, &pass("pw")).unwrap();
     assert_eq!(&plain[..], b"x");
-    let above = rage::file("scrypt-log-n-15.age");
+    let above = sealed_at_log_n("pw", TEST_SCRYPT_LOG_N + 5, b"x");
     let err = decrypt_with_passphrase(&above, &pass("pw")).unwrap_err();
     assert_eq!(err, CryptoError::WorkFactorTooHigh);
 }
 
-/// The header lines of an age file, read as text without Crystal's
-/// parser: everything up to and including the `---` MAC line.
+/// The header lines of an age file, read as text without age's parser:
+/// everything up to and including the `---` MAC line.
 fn header_lines(file: &[u8]) -> Vec<String> {
     let mut lines = Vec::new();
     for line in file.split(|&b| b == b'\n') {
@@ -455,18 +447,28 @@ fn header_lines(file: &[u8]) -> Vec<String> {
     panic!("no MAC line");
 }
 
-// What Crystal writes has the layout age writes, so age and rage
-// remain a way into a vault. That age reads it rests on
-// age_v1::rage: under the same file key, Crystal's code re-encodes
-// age's own files byte for byte; and decision 0042's CCTV vectors.
+/// The stanza tags of an age file in order, age's random grease stanza
+/// (a tag ending in `-grease`) left out.
+fn stanza_tags(file: &[u8]) -> Vec<String> {
+    header_lines(file)
+        .iter()
+        .filter_map(|line| line.strip_prefix("-> "))
+        .map(|args| args.split(' ').next().unwrap().to_owned())
+        .filter(|tag| !tag.ends_with("-grease"))
+        .collect()
+}
+
+// Decision 0093: what Crystal writes. identity.age is one scrypt stanza
+// holding the pq key's text; vault.age one mlkem768x25519 stanza (and
+// age's grease) and nothing else. Go age reads both
+// (src/crypto/go_age.rs, by hand).
 #[test]
-fn crystal_writes_what_age_reads() {
-    let (age_secret, age_recipient) = rage::key_strings().swap_remove(0);
+fn files_have_the_layout_age_writes() {
     let id = VaultIdentity::generate().unwrap();
 
-    // identity.age: the version line, one scrypt stanza (a 16-byte
-    // salt, the work factor) with its 32-byte body, the MAC; no
-    // grease, as Go age writes it.
+    // identity.age: the version line, one scrypt stanza (a 16-byte salt,
+    // the work factor) with its 32-byte body, the MAC; age adds no
+    // grease beside scrypt.
     let identity_age = id.seal_with_passphrase(&pass("correct horse")).unwrap();
     let lines = header_lines(identity_age.as_bytes());
     assert_eq!(lines.len(), 4, "{} header lines", lines.len());
@@ -478,40 +480,86 @@ fn crystal_writes_what_age_reads() {
     assert_eq!(lines[2].len(), 43, "file key and tag, base64");
     assert_eq!(lines[3].len(), 4 + 43, "--- and the MAC");
 
-    // It holds the identity as an age secret key string, of the same
-    // form as the one age printed.
+    // It holds the identity as age's post-quantum secret key string,
+    // upper case, which age parses back to the same key.
     let text = decrypt_with_passphrase(identity_age.as_bytes(), &pass("correct horse")).unwrap();
     let text = std::str::from_utf8(&text).unwrap();
-    assert!(text.starts_with("AGE-SECRET-KEY-1"));
-    assert_eq!(text.len(), age_secret.len());
+    assert!(text.starts_with("AGE-SECRET-KEY-PQ-1"), "pq identity");
     assert!(!text.bytes().any(|b| b.is_ascii_lowercase()));
+    let parsed: age::pq::Identity = text.parse().unwrap();
+    assert_eq!(parsed.to_public().to_string(), id.recipient().to_string());
 
-    // vault.age: the version line, one X25519 stanza (a 32-byte share)
-    // with its 32-byte body, the MAC; no grease.
-    let vault = encrypt_to_recipients(b"notes", &[id.recipient()]).unwrap();
+    // vault.age: one mlkem768x25519 stanza, its one argument the 1120-byte
+    // encapsulation, its body the 32-byte wrapped file key.
+    let vault = encrypt_to_recipients(b"notes", &[&id.recipient()]).unwrap();
+    assert_eq!(stanza_tags(vault.as_bytes()), ["mlkem768x25519"]);
     let lines = header_lines(vault.as_bytes());
-    assert_eq!(lines.len(), 4, "{} header lines", lines.len());
     assert_eq!(lines[0], "age-encryption.org/v1");
-    let args: Vec<&str> = lines[1].split(' ').collect();
-    assert_eq!((args[..2].to_vec(), args.len()), (vec!["->", "X25519"], 3));
-    assert_eq!(args[2].len(), 43, "share, base64");
-    assert_eq!(lines[2].len(), 43, "file key and tag, base64");
-    assert_eq!(lines[3].len(), 4 + 43, "--- and the MAC");
+    let at = lines
+        .iter()
+        .position(|l| l.starts_with("-> mlkem768x25519 "))
+        .unwrap();
+    let args: Vec<&str> = lines[at].split(' ').collect();
+    assert_eq!(args.len(), 3);
+    assert_eq!(
+        args[2].len(),
+        (1120_usize * 4).div_ceil(3),
+        "encapsulation, base64"
+    );
+    assert_eq!(lines[at + 1].len(), 43, "file key and tag, base64");
     assert_eq!(
         &decrypt_with_identity(vault.as_bytes(), &id).unwrap()[..],
         b"notes"
     );
-    let recipient = id.recipient().to_string();
-    assert!(recipient.starts_with("age1"));
-    assert_eq!(recipient.len(), age_recipient.len());
+    assert!(id.recipient().to_string().starts_with("age1pq1"));
 }
 
+// An armored (PEM-style) age file is refused: Crystal never writes one,
+// and age's `armor` feature is off.
+#[test]
+fn armored_files_are_refused() {
+    let id = VaultIdentity::generate().unwrap();
+    let armored = b"-----BEGIN AGE ENCRYPTED FILE-----\nYWdl\n-----END AGE ENCRYPTED FILE-----\n";
+    let err = decrypt_with_identity(armored, &id).unwrap_err();
+    assert_eq!(err, CryptoError::Corrupt);
+}
+
+// Every CryptoError is fixed text: age's errors are matched by variant,
+// never formatted, so nothing from a file, a key or a passphrase (and
+// none of age's translated messages) reaches a message. The match makes
+// a new variant fail to compile here until it is listed.
 #[test]
 fn error_messages_are_fixed_text() {
     let file = sealed_with("pw", b"secret");
     let err = decrypt_with_passphrase(&file, &pass("hunter2")).unwrap_err();
     assert_eq!(err.to_string(), "wrong passphrase");
     assert!(!format!("{err:?}").contains("hunter2"));
+
+    let all = [
+        CryptoError::WrongPassphrase,
+        CryptoError::NotForThisKey,
+        CryptoError::Corrupt,
+        CryptoError::TooLarge,
+        CryptoError::WorkFactorTooHigh,
+        CryptoError::NoRecipients,
+        CryptoError::EncryptFailed,
+        CryptoError::RandomFailed,
+    ];
+    for e in all {
+        match e {
+            CryptoError::WrongPassphrase
+            | CryptoError::NotForThisKey
+            | CryptoError::Corrupt
+            | CryptoError::TooLarge
+            | CryptoError::WorkFactorTooHigh
+            | CryptoError::NoRecipients
+            | CryptoError::EncryptFailed
+            | CryptoError::RandomFailed => {}
+        }
+        let text = e.to_string();
+        assert!(!text.is_empty());
+        assert!(text.chars().all(|c| !c.is_control()), "{text:?}");
+    }
 }
 
 proptest! {
@@ -533,5 +581,30 @@ proptest! {
         let file = sealed_with("pw", &secret);
         let plain = decrypt_with_passphrase(&file, &pass("pw")).unwrap();
         prop_assert_eq!(&plain[..], &secret[..]);
+    }
+}
+
+/// One vault key for the hostile-bytes cases: making a pq key per case
+/// would dominate the run.
+static HOSTILE_KEY: std::sync::LazyLock<VaultIdentity> =
+    std::sync::LazyLock::new(|| VaultIdentity::generate().unwrap());
+
+proptest! {
+    // Hostile files (threat A1, decision 0088): any bytes, alone or after
+    // a valid version line so age's stanza and MAC parsing is reached,
+    // are refused through the crypto boundary with an error, never a
+    // panic. `scripts/long-tests.sh` runs a million cases.
+    #[test]
+    fn hostile_bytes_are_refused(
+        bytes in proptest::collection::vec(any::<u8>(), 0..4096),
+        headed in any::<bool>(),
+    ) {
+        let file = if headed {
+            [&b"age-encryption.org/v1\n-> "[..], &bytes].concat()
+        } else {
+            bytes
+        };
+        prop_assert!(decrypt_with_identity(&file, &HOSTILE_KEY).is_err());
+        prop_assert!(decrypt_with_passphrase(&file, &pass("pw")).is_err());
     }
 }

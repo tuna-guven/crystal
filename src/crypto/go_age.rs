@@ -1,13 +1,15 @@
 //! Round trips with Go age, the reference implementation
 //! (filippo.io/age), so Crystal's files stay plain age in both directions
-//! (decision 0042: any age implementation is the recovery path of last
-//! resort).
+//! (decision 0093: any age implementation of age 1.3 or later is the
+//! recovery path of last resort). Through `crypto` (`super`), which
+//! calls the `age` crate: post-quantum (`mlkem768x25519`) and scrypt
+//! files, as Crystal writes them.
 //!
 //! Ignored by `cargo test`: they need Go age 1.3 or later on PATH (`age`,
 //! `age-keygen`, and `age-plugin-batchpass`, which reads a passphrase from
 //! `AGE_PASSPHRASE` instead of a terminal). `scripts/check-go-age.sh`
-//! checks the tools and runs them; run it whenever `src/age_v1/` changes
-//! and before a release.
+//! checks the tools and runs them; run it on every update of the `age`
+//! crate, whenever `src/crypto.rs` changes, and before a release.
 //!
 //! Test code only: Crystal itself never spawns `age`. Keys, passphrases
 //! and plaintexts are throwaway test values, written in a 0700 directory
@@ -21,14 +23,18 @@ use std::process::{Command, Stdio};
 
 use zeroize::Zeroizing;
 
-use super::stream::CHUNK_SIZE;
-use super::{Identity, Recipients, decrypt, encrypt, x25519};
-use crate::crypto::{self, Passphrase, VaultIdentity};
+use age::secrecy::{ExposeSecret, SecretString};
+
+use super::{Expect, Passphrase, VaultIdentity, decrypt, encrypt, encrypt_to_recipients};
+use crate::crypto;
 use crate::model::{Note, NoteId, NoteText, VaultId};
 use crate::vault::codec::{FORMAT, VaultContents};
 use crate::vault::format;
 
 const NEEDS_GO_AGE: &str = "needs Go age 1.3+ on PATH: scripts/check-go-age.sh";
+
+/// age's STREAM chunk: 64 KiB of plaintext.
+const CHUNK_SIZE: usize = 64 << 10;
 
 /// Empty, one byte, around one chunk, and whole multiples of a chunk: the
 /// STREAM edges (as in `super::tests`).
@@ -51,6 +57,28 @@ const REAL_LOG_N: u8 = 20;
 
 /// The passphrase for every scrypt file here.
 const PASS: &str = "a throwaway test passphrase";
+
+/// Go age's default largest work factor, accepted here too, so files at
+/// Crystal's real factor open in test builds (whose own policy stops at
+/// log N 14).
+const GO_MAX_LOG_N: u8 = 22;
+
+/// A passphrase file at work factor `log_n`, through age's scrypt
+/// recipient and `crypto`'s encryption.
+fn crystal_encrypt_pass(log_n: u8, plaintext: &[u8]) -> Vec<u8> {
+    let pass = SecretString::from(PASS.to_owned());
+    let mut recipient = age::scrypt::Recipient::new(pass);
+    recipient.set_work_factor(log_n);
+    encrypt(&[&recipient], plaintext).unwrap().0
+}
+
+/// `crypto`'s decryption of a passphrase file, accepting Go age's
+/// largest default work factor.
+fn crystal_decrypt_pass(file: &[u8]) -> Zeroizing<Vec<u8>> {
+    let mut identity = age::scrypt::Identity::new(SecretString::from(PASS.to_owned()));
+    identity.set_max_work_factor(GO_MAX_LOG_N);
+    decrypt(file, &identity, Expect::Passphrase).unwrap()
+}
 
 fn plaintext_of(len: usize) -> Vec<u8> {
     (0..len).map(|i| (i % 253) as u8).collect()
@@ -161,37 +189,37 @@ fn go_encrypt_pass(log_n: u8, input: &Path, out: &Path) {
     run(with_pass(cmd, Some(log_n)));
 }
 
-/// A Crystal identity, written as an age identity file for Go age. Go
+/// A Crystal vault key, written as an age identity file for Go age. Go
 /// age's `age-keygen -y` must give the recipient Crystal derives.
-fn crystal_key(dir: &Path, name: &str) -> (x25519::Identity, PathBuf) {
-    let identity = x25519::Identity::generate().unwrap();
+fn crystal_key(dir: &Path, name: &str) -> (VaultIdentity, PathBuf) {
+    let identity = VaultIdentity::generate().unwrap();
     let path = dir.join(name);
-    let mut line = identity.to_secret_string();
+    let mut line = Zeroizing::new(identity.0.to_string().expose_secret().to_owned());
     line.push('\n');
     write_private(&path, line.as_bytes());
-    assert_eq!(go_recipient(&path), identity.to_public().to_string());
+    assert_eq!(go_recipient(&path), identity.recipient().to_string());
     (identity, path)
 }
 
-/// A Go age identity from `age-keygen`, read by Crystal: its secret key
-/// line parses, and gives the recipient Go age prints.
-fn go_key(dir: &Path, name: &str) -> (x25519::Identity, String) {
+/// A Go age post-quantum identity from `age-keygen -pq`, read by Crystal:
+/// its secret key line parses, and gives the recipient Go age prints.
+fn go_key(dir: &Path, name: &str) -> (VaultIdentity, String) {
     let path = dir.join(name);
     let mut cmd = tool("age-keygen");
-    cmd.arg("-o").arg(&path).stderr(Stdio::null());
+    cmd.arg("-pq").arg("-o").arg(&path).stderr(Stdio::null());
     run(cmd);
     let text = Zeroizing::new(fs::read_to_string(&path).unwrap());
     let line = text
         .lines()
-        .find(|l| l.starts_with("AGE-SECRET-KEY-1"))
-        .expect("age-keygen wrote a secret key line");
-    let identity = x25519::Identity::parse(line).unwrap();
+        .find(|l| l.starts_with("AGE-SECRET-KEY-PQ-1"))
+        .expect("age-keygen wrote a post-quantum secret key line");
+    let identity = VaultIdentity(Box::new(line.parse().unwrap()));
     let recipient = go_recipient(&path);
-    assert_eq!(identity.to_public().to_string(), recipient);
+    assert_eq!(identity.recipient().to_string(), recipient);
     (identity, recipient)
 }
 
-// Crystal encrypts, Go age decrypts: X25519 to one and to three keys at
+// Crystal encrypts, Go age decrypts: mlkem768x25519 to one and to three keys at
 // every STREAM edge, each key opening it; then passphrase files at the
 // fast work factor and, once, at Crystal's real one.
 #[test]
@@ -201,13 +229,14 @@ fn go_age_opens_what_crystal_writes() {
     let keys: Vec<_> = (0..3)
         .map(|i| crystal_key(&dir, &format!("key{i}.txt")))
         .collect();
-    let recipients: Vec<_> = keys.iter().map(|(k, _)| k.to_public()).collect();
+    let recipients: Vec<_> = keys.iter().map(|(k, _)| k.recipient()).collect();
+    let refs: Vec<_> = recipients.iter().collect();
     for len in SIZES {
         let plaintext = plaintext_of(len);
         for n in [1, 3] {
-            let path = dir.join(format!("x25519-{n}-{len}.age"));
-            let file = encrypt(&Recipients::X25519(&recipients[..n]), &plaintext).unwrap();
-            write_private(&path, &file);
+            let path = dir.join(format!("pq-{n}-{len}.age"));
+            let file = encrypt_to_recipients(&plaintext, &refs[..n]).unwrap();
+            write_private(&path, file.as_bytes());
             for (_, key) in &keys[..n] {
                 assert!(*go_decrypt(key, &path) == plaintext, "{len} to {n}");
             }
@@ -221,11 +250,7 @@ fn go_age_opens_what_crystal_writes() {
     ] {
         let plaintext = plaintext_of(len);
         let path = dir.join(format!("scrypt-{log_n}-{len}.age"));
-        let recipients = Recipients::Passphrase {
-            passphrase: PASS.as_bytes(),
-            log_n,
-        };
-        write_private(&path, &encrypt(&recipients, &plaintext).unwrap());
+        write_private(&path, &crystal_encrypt_pass(log_n, &plaintext));
         assert!(*go_decrypt_pass(&path) == plaintext, "{len} at {log_n}");
     }
 }
@@ -245,19 +270,15 @@ fn crystal_opens_what_go_age_writes() {
         let input = dir.join(format!("plain-{len}"));
         write_private(&input, &plaintext);
         for n in [1, 3] {
-            let path = dir.join(format!("x25519-{n}-{len}.age"));
+            let path = dir.join(format!("pq-{n}-{len}.age"));
             go_encrypt(&recipients[..n], &input, &path);
             let file = fs::read(&path).unwrap();
             for (key, _) in &keys[..n] {
-                let back = decrypt(&Identity::X25519(key), &file).unwrap();
+                let back = crypto::decrypt_with_identity(&file, key).unwrap();
                 assert!(*back == plaintext, "{len} to {n}");
             }
         }
     }
-    let with_pass = Identity::Passphrase {
-        passphrase: PASS.as_bytes(),
-        max_log_n: 22,
-    };
     for (len, log_n) in [
         (0, FAST_LOG_N),
         (1, FAST_LOG_N),
@@ -269,7 +290,7 @@ fn crystal_opens_what_go_age_writes() {
         write_private(&input, &plaintext);
         let path = dir.join(format!("scrypt-{log_n}-{len}.age"));
         go_encrypt_pass(log_n, &input, &path);
-        let back = decrypt(&with_pass, &fs::read(&path).unwrap()).unwrap();
+        let back = crystal_decrypt_pass(&fs::read(&path).unwrap());
         assert!(*back == plaintext, "{len} at {log_n}");
     }
 }
@@ -328,7 +349,7 @@ fn vault_files_round_trip_through_go_age() {
 
     // Crystal to Go age.
     let key_text = go_decrypt_pass(&identity_age);
-    assert!(key_text.starts_with(b"AGE-SECRET-KEY-1"));
+    assert!(key_text.starts_with(b"AGE-SECRET-KEY-PQ-1"));
     let key = dir.join("key.txt");
     write_private(&key, &key_text);
     let padded = go_decrypt(&key, &vault_age);

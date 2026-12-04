@@ -14,8 +14,9 @@
 //!   the terminal sends, real sequences (pastes, mouse reports, theme
 //!   replies) mixed with garbage and split across reads anywhere, decode
 //!   without a panic, and no paste keeps a control or BiDi character.
-//! - Decrypted vault bytes (threat A1, after the age layer, which has its
-//!   own property tests): Padmé unpadding and the vault decoder refuse
+//! - Decrypted vault bytes (threat A1, after the age layer, whose hostile
+//!   bytes `crypto::tests::hostile_bytes_are_refused` covers): Padmé
+//!   unpadding and the vault decoder refuse
 //!   any bytes with an error, never a panic.
 
 use proptest::prelude::*;

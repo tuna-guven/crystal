@@ -661,13 +661,14 @@ fn canary_child_lock_leaves_no_note_text() {
     if let Some(at) = in_memory(&CANARY_MASKED) {
         panic!("note text left in memory after lock: {at}");
     }
-    // The vault key's text form (`AGE-SECRET-KEY-1…`, docs/design/leakage.md):
+    // The vault key's text form (`AGE-SECRET-KEY-PQ-1…`, decision 0093,
+    // docs/design/leakage.md):
     // unlock parsed it from identity.age and wiped it. The test opens
     // identity.age itself and keeps only a masked copy to look for.
     let masked_key: Vec<u8> = {
         let sealed = fs::read(vault(&home).join("identity.age")).unwrap();
         let key = crate::crypto::decrypt_with_passphrase(&sealed, &pass()).unwrap();
-        assert!(key.starts_with(b"AGE-SECRET-KEY-1"));
+        assert!(key.starts_with(b"AGE-SECRET-KEY-PQ-1"));
         key.iter().map(|b| b ^ MASK).collect()
     };
     if let Some(at) = in_memory(&masked_key) {

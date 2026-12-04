@@ -12,7 +12,6 @@
 // that checks memory (zeroization) may allow it, with a SAFETY comment.
 #![cfg_attr(test, deny(unsafe_code))]
 
-mod age_v1;
 mod app;
 mod cli;
 mod commands;

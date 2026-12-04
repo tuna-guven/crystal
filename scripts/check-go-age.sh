@@ -1,11 +1,14 @@
 #!/bin/sh
 # Round trips with Go age, the reference age implementation
-# (docs/development/testing.md, "age v1 conformance"): Crystal's own age code
-# (src/age_v1, decision 0042) must write files Go age opens, and open files
-# Go age writes. Runs the ignored tests in src/age_v1/go_age.rs. Run it by
-# hand whenever src/age_v1/ changes, and before a release; CI has no Go age.
+# (docs/development/testing.md, "age v1 conformance"): what Crystal writes
+# through the age crate (src/crypto.rs, decision 0093), post-quantum and
+# scrypt files, must open with Go age, and Go age's files with Crystal. Runs
+# the ignored tests in src/crypto/go_age.rs. Run it by hand on every update
+# of the age crate, whenever src/crypto.rs changes, and before a release;
+# CI has no Go age.
 #
-# Needs Go age 1.3 or later on PATH: `age`, `age-keygen`, and
+# Needs Go age 1.3 or later on PATH (post-quantum keys, `age-keygen -pq`):
+# `age`, `age-keygen`, and
 # `age-plugin-batchpass` (shipped with age 1.3), which reads the test
 # passphrase from AGE_PASSPHRASE, since `age` itself reads passphrases only
 # from a terminal. About 10 seconds.
@@ -33,4 +36,4 @@ if [ "$1" -lt 1 ] || { [ "$1" -eq 1 ] && [ "$2" -lt 3 ]; }; then
 fi
 
 echo "== Go age $version: $(command -v age)"
-cargo test --locked --lib age_v1::go_age -- --ignored
+cargo test --locked --lib crypto::go_age -- --ignored

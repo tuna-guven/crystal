@@ -1,6 +1,6 @@
 # Roadmap
 
-## Status (2026-12-02)
+## Status (2026-12-04)
 
 | Phase | State |
 | --- | --- |
@@ -8,7 +8,7 @@
 | 1 Hardening bootstrap and terminal guard | Done |
 | 2 Crypto and vault format | Done (#3 to #15); redesigned in step L1 (decision 0032, now 0078): fixed vault location, no config file, `rm`, `check-code`, pins |
 | 3 Shell and viewer | Done: the Crystal shell with `ls`, `tags`, `find`, `search`, `view`, `links`, `copy` and completion (`tags`, `find` and `view` folded into `search` since decision 0087); renderer, sanitizer, pager, Crystal's own clipboard (decisions 0031 to 0041); code on a gray background since steps G1 to G5 |
-| C Own age code | Done: Crystal encrypts and decrypts with `src/age_v1/`, its own implementation of the age v1 format (decision 0042); the `age` crate is removed, and files it wrote check the code instead (decision 0043) |
+| C Own age code | Done, then undone by PQ: Crystal's own implementation of the age v1 format (`src/age_v1/`, decisions 0042 and 0043) is replaced by the `age` crate itself (decision 0093) |
 | 4 Editor | Done (E0 to E7): the editor (decision 0045; brackets close as you type since steps B1 to B6, notes suggested after `[[` since steps W1 to W6, their headings and blocks after `#` and `^` since steps J0 to J8), `edit`, `new` (since folded into `edit`, steps N1 to N5), `mv` with link rewriting, `rm`, saving; the mouse since steps X0 to X6 (decisions 0073, 0074), in the viewer too since steps Q0 to Q5 (decision 0076). Both acceptance checks pass: kill -9 during saves, and the strace check in CI (2026-11-14) |
 | P Paste report | Done: a changed paste is reported; pastes stay plain text (decision 0047). Steps P0 to P5 below |
 | 5 Memory hygiene and comfort | Done (M0 to M6): the zeroizing allocator, `lock`, auto-lock after 5 minutes, lock on suspend, the cow lock screen (decision 0048), the shell starting at the top (decision 0049). Acceptance: the canary scan finds no note text and no key text in memory after lock |
@@ -16,6 +16,7 @@
 | 7 | Dropped (decision 0036) |
 | 8 Keys and release | In progress: K0, K1, K4 and R1 to R4 done (decisions 0064 to 0069); both acceptance checks pass (identical hashes, the signature verifies). Next: H0, the hardware-key unlock decision |
 | AR Audit and refactor | In progress (steps AR0 to AR11 below): no new features; code made easy to audit, hostile-input tests, hardening |
+| PQ age crate, post-quantum vault | Done (steps PQ0 to PQ27 below, decision 0093): the `age` crate 0.13.0 replaces `src/age_v1/`; the vault key is a hybrid ML-KEM-768 + X25519 identity; Go age v1.4.0 opens Crystal's files and Crystal opens Go age's, both ways |
 
 What runs today: `crystal init NAME` creates a vault in
 `~/.local/share/crystal/NAME` (a passphrase and no recovery code, decision
@@ -38,6 +39,245 @@ keys never break a live table (decision 0086).
 `edit` shows a Markdown note's Markdown styled on every line but the
 cursor's, as in Obsidian's live preview (live mode); a text note shows
 as written.
+
+## Steps PQ0 to PQ27 (the age crate and a post-quantum vault key)
+
+Asked 2026-12-04. The `age` crate 0.13.0 (2026-12-01) ships a native
+hybrid post-quantum recipient, `age::pq` (`mlkem768x25519`: ML-KEM-768
+and X25519 combined as X-Wing), the trigger decision 0003 waited for.
+Crystal's own port of age (`src/age_v1/`, decisions 0042 and 0043) would
+have to follow every age release by hand and would stay a second, less
+reviewed copy of age; it is replaced by the `age` crate itself. Decided
+with the user:
+
+- Vault key: a new vault's identity is an `age::pq` identity
+  (`AGE-SECRET-KEY-PQ-1…`); `vault.age` is encrypted to its recipient
+  (`age1pq1…`). `identity.age` stays sealed with scrypt at log N 20:
+  scrypt is symmetric, so no part of the vault depends on X25519 alone.
+- No migration: only a `pq` identity is read (anything else in
+  `identity.age` is `Corrupt`; no error or text names older keys, user
+  2026-12-04), and no X25519 code of age is compiled in
+  (its `legacy` and `legacy-decrypt` features stay off). age refuses to
+  encrypt one file to an X25519 and a `pq` recipient together, so a
+  crash-safe migration would need its own sequence; no vault needed one.
+- `src/age_v1/` is deleted with its tests, the CCTV and rage corpora,
+  `scripts/import-cctv.sh`, `LICENSES/age-MIT.txt` and `miniz_oxide`;
+  age's CI runs the CCTV vectors itself. The tests at Crystal's crypto
+  boundary stay; the Go age round trips move to `src/crypto/go_age.rs`.
+- No vault authentication of Crystal's own: age does not authenticate
+  the writer, but a forger needs the recipient, which never leaves
+  Crystal's memory (decision 0044), and the `pq` recipient is anonymous:
+  "an attacker can't tell from the age-encrypted file alone if it is
+  encrypted to a certain recipient" (age 0.13.0, `age::pq::Recipient`,
+  <https://docs.rs/age/0.13.0/age/pq/struct.Recipient.html>; the stanza:
+  <https://c2sp.org/age#mlkem768x25519-recipient-stanza>). A signing or
+  MAC key would sit in memory beside the recipient, open with the same
+  passphrase, and be a construction outside age.
+
+Measured before the start (a scratch copy of Crystal with `age =0.13.0`,
+no default features): crates linked into the binary, proc macros left
+out, 50 to 123; `Cargo.lock` 79 to 172. Mandatory in age and unused by
+Crystal: its translations (`i18n-embed`, `fluent`, `rust-embed`), the
+NIST curves of `hpke`'s `nistp` feature (p256, p384, p521,
+`crypto-bigint` 0.7.11, no advisory) and `futures` (through
+`cookie-factory`). `cargo deny` then needs Apache-2.0 allowed again
+(`self_cell` is Apache-2.0 or GPL-2.0-only, and GPL-2.0-only cannot join
+GPL-3.0-only), an ignore for RUSTSEC-2026-0374 (`basic-toml` unmaintained,
+used only by a build-time proc macro, `i18n-embed-fl`), and a skip for
+`thiserror` 1 beside 2. age always adds a random "grease" stanza to a file
+without scrypt, so `vault.age`'s header varies by up to about 200 bytes;
+the amount is random and says nothing about the notes.
+
+One file per step, approved before the next; a pure deletion is one step
+even when it removes several files. `cargo deny` fails from PQ2 to PQ3,
+`cargo vet` until PQ4, `cargo test` from PQ5 to PQ8.
+
+| Step | File | What |
+| --- | --- | --- |
+| PQ0 (done) | `docs/development/roadmap.md` | This roadmap and the review checklist below |
+| PQ1 (done) | `docs/decisions.md` | Decision 0093: the `age` crate pinned exactly, `age::pq`, scrypt kept, no migration, no authentication of Crystal's own (0044 holds). Replaces 0003, 0042, 0043 and 0051 (deleted); 0004 cut to what still holds; links to them updated |
+| PQ2 (done) | `Cargo.toml` (and `Cargo.lock`) | `age = "=0.13.0"` without default features; `rust-embed` with `debug-embed`, so debug builds never read age's translation files from disk (Landlock denies it, and age unwraps the load). The old primitives stay for now |
+| PQ3 (done) | `deny.toml` | Apache-2.0 allowed again, the `basic-toml` ignore, the `thiserror` skip, each with its reason |
+| PQ4 (done) | `supply-chain/config.toml` (and `imports.lock`) | `cargo vet`: published audits imported first, an exemption for each crate still unaudited |
+| PQ5 (done) | `src/crypto.rs` | The boundary moves to age: `VaultIdentity` and `VaultRecipient` wrap `age::pq`; scrypt through `age::scrypt` at a fixed log N 20 for encryption and the existing decryption cap (log N 22 at most, less with a small memlock limit; decision 0027); decryption through `Decryptor` into `Zeroizing<Vec<u8>>`; every age error matched by variant into `CryptoError`, never formatted; `CryptoError::RandomFailed` when the kernel's generator does not answer (`require_kernel_random`). The API stays, so `init`, `unlock` and `passwd` do not change |
+| PQ6 (done) | `src/crypto/tests.rs` | Header shape, round trips, bit flips and truncation, the scrypt policy, size limits, fixed error text, an identity that is not `pq` refused as `Corrupt`; the cross-checks against the age crate and the rage corpus go |
+| PQ7 (done) | `src/vault/format.rs` | The size test compares only the payload (the grease stanza varies the header) |
+| PQ8 (done) | `src/session/tests.rs` | The canary scan looks for `AGE-SECRET-KEY-PQ-1` |
+| PQ9 (done) | `src/fuzz.rs` | The `age` fuzz target goes through `crypto` with a fixed `pq` identity |
+| PQ10 (done) | `src/lib.rs` | `mod age_v1` removed |
+| PQ11 (done) | `src/age_v1/` | Deleted (3,648 lines) |
+| PQ12 (done) | `Cargo.toml` | The seven direct primitive dependencies and `miniz_oxide` removed |
+| PQ13 (done) | Deletions | `tests/corpus/age-cctv/`, `tests/corpus/age-rage/`, `scripts/import-cctv.sh`, `LICENSES/age-MIT.txt` |
+| PQ14 (done) | `src/crypto/go_age.rs` (and its one-line `mod`) | Ignored tests: `pq` and scrypt files both ways with Go age |
+| PQ15 (done) | `scripts/check-go-age.sh` | Runs them; needs `age-keygen -pq` (Go age 1.3 or later) |
+| PQ16 (done) | `scripts/long-tests.sh` | The crypto property tests at 1M cases instead of `age_v1` |
+| PQ17 (done) | `src/term/prompt.rs` | The X25519 comment at `MAX_PUBLIC_LINE` |
+| PQ18 (done) | `fuzz/deny.toml` (and `fuzz/Cargo.lock`) | As PQ3 |
+| PQ19 (done) | `docs/design/storage.md` | The `pq` identity, the grease stanza, no migration |
+| PQ20 (done) | `docs/design/dependencies.md` | The age crate and what it brings, build-time code included |
+| PQ21 (done) | `docs/design/threat-model.md` | "Harvest now, decrypt later" covered; recovery needs age 1.3 or later |
+| PQ22 (done) | `docs/design/leakage.md` | The key's text form, the header's random size |
+| PQ23 (done) | `docs/design/auditing.md` | Where age is called, what to check on an age update |
+| PQ24 (done) | `docs/development/testing.md` | The age conformance section: age's own CI, Crystal's boundary tests, Go age by hand |
+| PQ25 (done) | `docs/introduction.md` | The post-quantum sentence |
+| PQ26 (done) | `docs/reference/syscalls.md` | `getrandom` now also from age (the `getrandom` crate); any new syscall found in PQ27 |
+| PQ27 (done) | — | Security review against the checklist below; every check of CLAUDE.md; the sandbox tests on the host; `check-go-age.sh` by hand; two release builds compared byte for byte; the status above |
+
+Changes on the way (2026-12-04), beyond the table:
+
+- PQ5: age's key generation and encryption panic if the kernel's
+  generator fails instead of returning an error. `require_kernel_random`
+  draws 32 bytes through the same getrandom syscall (flags 0) before
+  `VaultIdentity::generate` and every encryption, and fails with
+  `CryptoError::RandomFailed`, so `init`, `passwd` and every save stop
+  with a message and write nothing (user 2026-12-04: the kernel's
+  generator is strictly required). Should age's own draw fail after the
+  check, its panic ends the process: nothing catches panics. The
+  decryption cap is the existing policy (log N 22 at most), not 20 as
+  first written here.
+- PQ5 found by the pty tests: the first save was killed by seccomp.
+  rand's `ThreadRng`, which age uses for the grease stanza, calls
+  `rt_sigprocmask` on its first use on musl (found with a scratch probe
+  that traps `SIGSYS` under Crystal's allowlist and prints the
+  arguments; strace is blocked on this host). The filter allows it,
+  narrowed to `SIG_BLOCK` and `SIG_SETMASK` with an 8-byte set (user
+  2026-12-04, instead of starting the generator before the sandbox);
+  24 syscalls, `syscalls.md`, `sandboxing.md`, `startup.md`.
+- The error first written for older vaults is gone (user
+  2026-12-04): no error, message or constant names the older keys.
+- PQ9: fuzz builds take the real scrypt policy with the decryption cap
+  lowered to log N 4, so no policy code is dead there.
+- PQ16: the crypto round trips fix their own case counts, so the long run
+  gets a new property test instead, `crypto::tests::hostile_bytes_are_refused`
+  (any bytes, and bytes after a version line, refused without a panic;
+  decision 0088), at 200,000 cases: age times scrypt each time a
+  passphrase identity is made. `src/hostile_input.rs` points to it.
+- PQ18: `fuzz/Cargo.lock` had picked rand 0.10.4; set back to the root
+  lock's 0.10.3, so the fuzzed crates are the shipped ones.
+- PQ19 to PQ26 also touched `docs/design/architecture.md` (the crypto
+  box) and `docs/design/startup.md` (the allowlist count).
+- PQ27: within semver, rand 0.10.3 to 0.10.4 (root and fuzz locks; its
+  one change is a `serde` check Crystal does not compile) and
+  regex-syntax 0.8.11 to 0.8.12 (proptest, tests only); in the fuzz lock
+  also cc and find-msvc-tools (build tools of libfuzzer-sys). Both new
+  versions are exemptions in `supply-chain/` (`cargo vet regenerate
+  exemptions`): their imported audits stop at the old versions.
+
+### Review checklist for the age crate
+
+For PQ27, for a later audit, and again on every age update. Each line
+names how to check it.
+
+Dependency and supply chain:
+
+- [ ] `age` is pinned exactly (`=0.13.0`) with `default-features = false`
+  and no feature enabled: no `legacy`, `legacy-decrypt`, `plugin`,
+  `armor`, `async`, `ssh`, `cli-common` or `web-sys`.
+  `cargo tree -e features -i age` shows none.
+- [ ] No direct dependency left that Crystal's own code does not use,
+  except `rust-embed`, declared only to set age's embedding features;
+  the primitives come only through age, held by `Cargo.lock`.
+- [ ] `deny.toml` (and `fuzz/deny.toml`) has exactly the three exceptions
+  of PQ3, each with its reason, and no other advisory ignore.
+- [ ] Every new crate has an imported audit or a listed exemption in
+  `supply-chain/`; CI runs `cargo vet --locked`.
+- [ ] The crates that run code at build time (proc macros, `build.rs`)
+  are listed in the dependencies chapter.
+- [ ] Two release builds through `packaging/build-release.sh` are
+  identical (`rust-embed` packs files into the binary at compile time).
+
+The crypto boundary (`src/crypto.rs`):
+
+- [ ] Only `src/crypto.rs`, its tests and `src/fuzz.rs` name age:
+  `git grep -n 'age::' src` shows nothing else.
+- [ ] Every age error is caught and translated: each `EncryptError` and
+  `DecryptError` variant maps to a `CryptoError` by `match`; a wildcard
+  arm (age's enums may grow) maps to a refusal, never to success.
+- [ ] No age error is ever formatted: no `Display`, `Debug`, `to_string`
+  or `format!` of an age error, so age's translations (`fluent`) never
+  load at run time. `error_messages_are_fixed_text` covers every
+  `CryptoError`; none carries text from the input.
+- [ ] Size limits (`MAX_CIPHERTEXT`, `MAX_PLAINTEXT`) are checked before
+  age parses or allocates anything.
+- [ ] Decryption uses `Decryptor` and reads into a `Zeroizing<Vec<u8>>`,
+  never the simple `age::decrypt` (a plain `Vec`); a failed decryption
+  returns no partial plaintext.
+- [ ] Truncated files, flipped bits in the header, MAC and any chunk,
+  and appended bytes are all refused (tests).
+- [ ] scrypt: encryption sets log N 20 (`set_work_factor`), decryption
+  caps it at `scrypt_policy().max_decrypt`, log N 22 at most and less
+  with a small memlock limit (`set_max_work_factor`, decision 0027);
+  age's timed defaults are overwritten before use. A scrypt stanza
+  beside any other stanza is refused.
+- [ ] The vault identity comes from `age::pq::Identity::generate` (the
+  kernel's generator through the `getrandom` syscall); its text form
+  lives only in `identity.age`'s plaintext and in wiped buffers.
+- [ ] `VaultIdentity` and `VaultRecipient` implement no `Debug`,
+  `Display`, `Clone` or `Serialize` (`assert_not_impl!`); the recipient
+  is never written, shown, logged or passed on (decision 0044).
+- [ ] `vault.age` holds one `mlkem768x25519` stanza (and age's grease);
+  `crystal passwd`'s middle write holds two; never an X25519 stanza.
+- [ ] An `identity.age` holding anything but a `pq` identity is
+  `Corrupt`; no error, message or constant names older key kinds. An
+  armored file is refused.
+- [ ] `crypto::require_kernel_random` runs before
+  `VaultIdentity::generate` and before every encryption (`fn encrypt`),
+  so a kernel generator that fails gives `CryptoError::RandomFailed` and
+  nothing is made or written. Check that every new caller of age that
+  draws random bytes goes through one of those two, and that no
+  `catch_unwind` exists (`git grep catch_unwind src`), so age's own
+  panic on a failed draw ends the process.
+
+Sandbox and memory:
+
+- [ ] No new syscall in the seccomp allowlist without a line in
+  `syscalls.md`; the sandbox tests pass on the host.
+- [ ] age starts no thread and no process (no `plugin` feature) and opens
+  no file (`debug-embed` in debug builds; release builds embed anyway).
+- [ ] `rt_sigprocmask` stays allowed only as `SIG_BLOCK` or
+  `SIG_SETMASK` with an 8-byte set (`src/harden/seccomp.rs`): age's
+  grease stanza draws from rand's `ThreadRng`, whose first use on musl
+  blocks and restores signals. Without it the first save is killed (the
+  pty tests in `tests/vault.rs` catch it). After an age, rand or musl
+  update, check that no other lazy start needs a syscall the filter
+  lacks: the pty tests save, `passwd` and lock under the real sandbox.
+- [ ] Landlock and the hardening are unchanged; seccomp gained only
+  `rt_sigprocmask` (above).
+- [ ] The canary scan finds no note text and no `AGE-SECRET-KEY-PQ-1`
+  text in memory after lock; `zalloc` is still the global allocator, so
+  age's own freed buffers are wiped too.
+
+Format and compatibility:
+
+- [ ] Go age 1.3 or later opens Crystal's `vault.age` and `identity.age`,
+  and Crystal opens Go age's `pq` and scrypt files
+  (`scripts/check-go-age.sh`).
+- [ ] The payload size depends only on the Padmé bucket; the header
+  varies only by the grease stanza.
+- [ ] An older Crystal given a new vault refuses it and writes nothing.
+
+Documentation:
+
+- [ ] Decisions 0003, 0042, 0043 and 0051 are gone, 0093 states
+  everything still in force, and no link points at a deleted entry
+  (`git grep -n '#004[23]\|#0003\|#0051' docs`; `mdbook build`).
+- [ ] The threat model says what post-quantum protection covers (the
+  vault key's encryption; scrypt was never at risk) and what recovery
+  needs (age 1.3 or later).
+
+PQ27 result (2026-12-04): every item above checked and holding.
+`map_decrypt_error` and `map_encrypt_error` were compared with the
+variants age 0.13.0 defines (the `Plugin` ones are not compiled); no age
+error is formatted; `git grep catch_unwind src` is empty. Crystal at
+`b4f7386` (before PQ), given a `pq` `identity.age` and `vault.age` that
+age 0.13 wrote, refuses them as `Corrupt` and `NotForThisKey` at unlock,
+before any write (a scratch test in a copy of that commit, not kept).
+Two release builds were compared byte for byte.
+
+On every age update: read its changelog for new error variants, changed
+default features, new stanza types and zeroization changes; diff the
+source with `cargo vet diff`; run this checklist and
+`scripts/check-go-age.sh`.
 
 ## Steps AS0 to AS15 (combined search, a search panel at the bottom)
 
@@ -1215,10 +1455,11 @@ approved before it starts.
 | E6 (done) | `mv OLD NEW` rewriting `[[links]]` (keeping `\|shown text` and `#fragment`); `rm NAME`, confirmed with `y`, final | The remaining note commands of 0033 |
 | E7 (done) | Phase 4 acceptance, the book finished, status updated | Ends Phase 4 |
 
-## Steps C1 to C3 (done, before Phase 4)
+## Steps C1 to C3 (done, before Phase 4; undone by steps PQ0 to PQ27)
 
 Replace the `age` crate with Crystal's own implementation of the age v1
-format ([0042](../decisions.md#0042)), approved
+format (decision 0042, deleted: [0093](../decisions.md#0093) brought the
+`age` crate back), approved
 2026-11-09. Each step ends in a commit with passing checks and is approved
 before it starts.
 

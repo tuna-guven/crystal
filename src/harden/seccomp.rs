@@ -106,6 +106,24 @@ fn conditional(own_pid: u32) -> Result<Vec<(i64, Vec<SeccompRule>)>, BackendErro
         eq32(1, memlock)?,
         SeccompCondition::new(2, SeccompCmpArgLen::Qword, SeccompCmpOp::Eq, 0)?,
     ])?];
+    // age's grease stanza (decision 0093) draws from rand's `ThreadRng`, a
+    // thread-local; its first use registers a destructor, and musl blocks
+    // the application's signals around that and restores the mask:
+    // `SIG_BLOCK`, then `SIG_SETMASK`, with the kernel's 8-byte signal set.
+    // Only this thread's own mask can change, and only these two ways;
+    // `SIG_UNBLOCK` and any other size kill. Found by the first save under
+    // the filter (the pty tests), not by reading code.
+    let sigset_size = 8;
+    let rt_sigprocmask = vec![
+        rule(vec![
+            eq32(0, libc::SIG_BLOCK as u32)?,
+            eq32(3, sigset_size)?,
+        ])?,
+        rule(vec![
+            eq32(0, libc::SIG_SETMASK as u32)?,
+            eq32(3, sigset_size)?,
+        ])?,
+    ];
     // Memory for the allocator, never executable: no PROT_EXEC bit.
     let prot_exec = u64::from(libc::PROT_EXEC as u32);
     let mmap = vec![rule(vec![SeccompCondition::new(
@@ -120,6 +138,7 @@ fn conditional(own_pid: u32) -> Result<Vec<(i64, Vec<SeccompRule>)>, BackendErro
         (libc::SYS_kill, kill),
         (libc::SYS_prlimit64, prlimit),
         (libc::SYS_mmap, mmap),
+        (libc::SYS_rt_sigprocmask, rt_sigprocmask),
     ])
 }
 
@@ -162,13 +181,13 @@ pub fn hide_landlock_for_test() -> Result<(), HardenError> {
 mod tests {
     use super::*;
 
-    /// Every rule is valid and the filter compiles; 23 syscalls in all,
+    /// Every rule is valid and the filter compiles; 24 syscalls in all,
     /// the number docs/reference/syscalls.md lists.
     #[test]
-    fn the_filter_compiles_with_23_syscalls() {
+    fn the_filter_compiles_with_24_syscalls() {
         assert!(program(1234).is_ok());
         let conditional = conditional(1234).expect("rules are valid");
-        assert_eq!(UNCONDITIONAL.len() + conditional.len(), 23);
+        assert_eq!(UNCONDITIONAL.len() + conditional.len(), 24);
     }
 
     /// The requests that inject keystrokes into the terminal or reach

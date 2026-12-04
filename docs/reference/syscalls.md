@@ -12,13 +12,14 @@ with `|`, which splits cells in many renderers.
 
 ## The allowlist
 
-`src/harden/seccomp.rs` allows exactly these 23 syscalls after startup
+`src/harden/seccomp.rs` allows exactly these 24 syscalls after startup
 step 9 (decision 0059: before the passphrase prompt); any other kills the
 process. The tables below give each use in detail. Collected on this
 machine (step S4): the full debug and release test suites ran with the
 filter in log mode and the audit log was read, then with
 `mprotect`, `mremap`, `madvise`, `futex`, `rt_sigprocmask`,
-`sigaltstack` and `exit` left out, which nothing logged. Five syscalls
+`sigaltstack` and `exit` left out, which nothing logged. `rt_sigprocmask`
+came back with the `age` crate (decision 0093). Six syscalls
 are allowed only with certain arguments (step S5, last column).
 
 | Syscall | Who, after the sandbox | Why | Arguments allowed |
@@ -29,7 +30,8 @@ are allowed only with certain arguments (step S5, last column).
 | `fcntl` | `term::TerminalGuard::engage` on resume after a suspend (`File::try_clone`, through musl's `fcntl()`); in debug builds also std's `debug_assert_fd_is_open` on every fd close | `F_DUPFD_CLOEXEC`: a second terminal fd for the panic hook's restore; musl then sets `FD_CLOEXEC` on it once more. `F_GETFD`: a debug-only check in std, never in release | `F_DUPFD_CLOEXEC`; `F_SETFD` with `FD_CLOEXEC`; debug builds also `F_GETFD` |
 | `getpid`, `kill` | `term::TerminalGuard::suspend` | Stop ourselves with `SIGSTOP` after restoring the terminal | `getpid`: none. `kill`: our own pid (taken when the filter is built) and `SIGSTOP` only |
 | `rt_sigreturn` | kernel, after signal-hook's handler | Return from a signal handler | none |
-| `getrandom` | `crypto::fill_random` | Note and vault ids, temp file names, age file keys and nonces; new block ids chosen in the editor's link suggestions (`editor::suggest::new_id`, 16-byte buffer, [decision 0075](../decisions.md#0075)) | any |
+| `rt_sigprocmask` | musl, under rand's `ThreadRng`, which the `age` crate uses for its grease stanza at every save ([decision 0093](../decisions.md#0093)) | The thread-local's first use registers its destructor, and musl blocks the application's signals around that, then restores the mask. Without it the first save is killed (found by the pty tests). Only the calling thread's own mask can change | `how` `SIG_BLOCK` or `SIG_SETMASK` (low 32 bits), signal set size 8; `SIG_UNBLOCK` and any other size kill |
+| `getrandom` | `crypto::fill_random`; the `age` crate through the `getrandom` crate (`SysRng`, and rand's `ThreadRng`, seeded from it, for the grease stanza; [decision 0093](../decisions.md#0093)) | Note and vault ids, temp file names, age file keys, nonces, ML-KEM and X25519 randomness, scrypt salts; new block ids chosen in the editor's link suggestions (`editor::suggest::new_id`, 16-byte buffer, [decision 0075](../decisions.md#0075)) | any |
 | `clock_gettime` | `session::now`, `term::Idle` | Timestamps and auto-lock (usually answered by the vDSO; the syscall is the fallback) | any |
 | `prlimit64` | `crypto::scrypt_policy`, before the first passphrase is used | Read the memlock hard limit, to refuse an scrypt work factor that cannot fit | pid 0, `RLIMIT_MEMLOCK`, new limit NULL (read only) |
 | `brk`, `mmap`, `munmap` | musl's allocator, under `zalloc` | Heap memory, including scrypt's 1 GiB | `mmap`: no `PROT_EXEC`. `brk`, `munmap`: any |
@@ -41,7 +43,7 @@ are allowed only with certain arguments (step S5, last column).
 | `openat` | `vault::atomic_write` (sweep) | A separate fd for `.` to list the directory, so the caller's directory fd keeps no read position | target's directory fd, `.`; flags `O_RDONLY`, `O_DIRECTORY`, `O_CLOEXEC` |
 | `unlinkat` | `vault::atomic_write` | Remove stale temp files of the same name, and the temp file when a step before the rename fails | target's directory fd, a temp name only; flags 0 |
 | `getrandom` | `crypto::fill_random`, from `vault::atomic_write` | 64 random bits for the temp file name | 8-byte buffer, flags 0 |
-| `getrandom` | `crypto::fill_random` (rustix `rand::getrandom`), from Crystal's age code (`age_v1`, [decision 0042](../decisions.md#0042)) under `crypto::encrypt_to_recipients`, `encrypt_to_passphrase` and `VaultIdentity::generate`, and directly from `Passphrase::generate` | Every save: a new age file key, payload nonce and ephemeral X25519 key (and a scrypt salt for `identity.age` and `identity.backup.age`); the vault's X25519 identity for `crystal init`; the 20 bytes of a new passphrase for `init` and `passwd` ([0083](../decisions.md#0083)). No flags, so it blocks until the pool is seeded, and no `/dev/urandom` file access. Since step C2 the binary no longer contains age's `OsRng` (`getrandom` 0.2) and its zero-length probe; the seccomp filter still allows this syscall and never answers it with an errno (decision 0042) | buffer of 16 or 32 bytes, flags 0 |
+| `getrandom` | The `age` crate (decision 0093), through the `getrandom` crate 0.4 (musl's `getrandom()`), under `crypto::VaultRecipient::encrypt`, `encrypt_to_passphrase` and `VaultIdentity::generate`; `crypto::fill_random` (rustix) for `Passphrase::generate` and for `crypto::require_kernel_random`, which checks the kernel's generator before every operation that draws random bytes | Every save: a new age file key, payload nonce and ML-KEM-768 + X25519 encapsulation, and age's grease stanza (rand's `ThreadRng`, seeded here); a scrypt salt for `identity.age`; the vault's `pq` identity for `crystal init` and `passwd`; the 20 bytes of a new passphrase ([0083](../decisions.md#0083)). Flags 0, so it blocks until the pool is seeded, and no `/dev/urandom`. The `getrandom` crate's first call probes with a zero-length read (flags 0, allowed); it would fall back to `/dev/urandom` only on `ENOSYS` or `EPERM`, which the filter never answers. If the kernel's generator fails, `require_kernel_random` stops the operation with `CryptoError::RandomFailed` before age draws; age itself would panic, never go on | buffer of up to 64 bytes, flags 0 |
 | `openat` | `vault::atomic_write` | Create the temp file in the target's own directory, so the rename needs no Landlock `REFER` (sandboxing 5.2); `O_EXCL` and `O_NOFOLLOW` never open an existing file or follow a link | target's directory fd, `.<name>.tmp-<16 hex>`; flags `O_WRONLY`, `O_CREAT`, `O_EXCL`, `O_NOFOLLOW`, `O_CLOEXEC`; mode 0600 |
 | `write` | `vault::atomic_write` | Write the ciphertext (or `VERSION` / `*.gen`) to the temp file; retried on short writes and `EINTR` | temp file fd |
 | `fsync` | `vault::atomic_write` | Temp file data on disk before the rename, so the rename never exposes a half-written file after a power loss | temp file fd |

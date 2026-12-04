@@ -280,9 +280,10 @@ mod tests {
     }
 
     // The payload size depends only on the Padmé bucket: two vaults whose
-    // encodings differ by a few bytes give the same size. The header has a
-    // fixed size too (one X25519 stanza, no random "grease" stanza since
-    // decision 0042), so the whole file is the same size.
+    // encodings differ by a few bytes give the same size. The header
+    // varies only by age's random grease stanza (decision 0093), whose size
+    // is drawn afresh at each save and says nothing about the notes, so
+    // only the payload is compared.
     #[test]
     fn sealed_size_hides_small_differences() {
         let identity = VaultIdentity::generate().unwrap();
@@ -292,7 +293,6 @@ mod tests {
         assert_eq!(payload(a.as_bytes()).len(), payload(b.as_bytes()).len());
         // 5120-byte Padmé frame: 16-byte nonce, one chunk plus its 16-byte tag.
         assert_eq!(payload(a.as_bytes()).len(), 16 + 5120 + 16);
-        assert_eq!(a.as_bytes().len(), b.as_bytes().len());
     }
 
     #[test]

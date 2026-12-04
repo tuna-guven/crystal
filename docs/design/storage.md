@@ -8,7 +8,7 @@ Vaults live in one fixed place, `~/.local/share/crystal/NAME`, and are opened by
 ~/.local/share/crystal/        mode 0700; created by the first crystal init
   NAME/                        one vault, mode 0700
     VERSION                    plaintext: the newest blob format in this directory
-    identity.age               vault X25519 identity, encrypted to the vault's passphrase
+    identity.age               vault post-quantum identity, encrypted to the vault's passphrase
     vault.age                  the entire vault: every note, padded and encrypted
 ~/.local/state/crystal/        mode 0700; local only, never synced or backed up
   NAME.pin                     the vault's vault_id, pinned at init or first unlock
@@ -29,7 +29,7 @@ Vaults live in one fixed place, `~/.local/share/crystal/NAME`, and are opened by
 
 ## Key design
 
-`crystal init` generates a random vault X25519 identity. `identity.age` holds it, encrypted to the vault's scrypt passphrase ([decision 0004](../decisions.md#0004)); `vault.age` is encrypted to the vault recipient, the identity's public half. Saving needs only the recipient, never the passphrase. A new passphrase comes with a new identity (`crystal passwd`, [decision 0065](../decisions.md#0065)), so the vault is sealed again to the new recipient. There is no second copy and no recovery code ([decision 0064](../decisions.md#0064)).
+`crystal init` generates a random vault identity: an age post-quantum key (`age::pq`, ML-KEM-768 and X25519 combined, `AGE-SECRET-KEY-PQ-1…`; [decision 0093](../decisions.md#0093)). `identity.age` holds it, encrypted to the vault's scrypt passphrase ([decision 0004](../decisions.md#0004)); `vault.age` is encrypted to the vault recipient, the identity's public half. Saving needs only the recipient, never the passphrase. A new passphrase comes with a new identity (`crystal passwd`, [decision 0065](../decisions.md#0065)), so the vault is sealed again to the new recipient. There is no second copy and no recovery code ([decision 0064](../decisions.md#0064)). Only a `pq` identity is read; there is no migration of older vaults.
 
 **`crystal init NAME`** (`init.rs`, [decision 0022](../decisions.md#0022), [decision 0078](../decisions.md#0078)) creates nothing until everything is known:
 
@@ -84,7 +84,7 @@ The vault directory's `VERSION` file holds the newest blob format the directory 
 
 One age stream authenticates every note at once, so swapping, injecting or deleting single notes is impossible by construction. The embedded `vault_id`, checked against `NAME.pin`, rejects a vault from elsewhere, and the local generation file catches an older copy (rollback).
 
-age protects integrity under the vault's key; it does not authenticate who wrote the file. Anyone who knows the vault's recipient (its `age1…` public key) could write a valid `vault.age`. Crystal therefore keeps the recipient private: it exists only in memory, derived from the identity, and is never written, shown, logged or passed on ([decision 0044](../decisions.md#0044)).
+age protects integrity under the vault's key; it does not authenticate who wrote the file. Anyone who knows the vault's recipient (its `age1pq1…` public key) could write a valid `vault.age`; the file itself does not show it, since age's `pq` recipient is anonymous. Crystal therefore keeps the recipient private: it exists only in memory, derived from the identity, and is never written, shown, logged or passed on ([decision 0044](../decisions.md#0044)).
 
 ## Rollback
 
@@ -114,8 +114,5 @@ Every save re-encrypts the whole vault (milliseconds for a few MB of text); all 
 ## Open questions
 
 - Stronger scrypt: settled ([decision 0066](../decisions.md#0066)). Every passphrase file is written at one fixed factor, log N 20 (1 GiB, about 2 s per unlock), with a 2 GiB locked-memory floor; a per-vault setting such as `--scrypt-memory` was rejected. Older files at log N 18 still open, and `crystal passwd` rewrites them.
-- Post-quantum: a hybrid ML-KEM recipient type for the vault recipient, since synced ciphertext is exposed to harvest-now, decrypt-later. Go age 1.3+ has native ML-KEM-768 + X25519 recipients. Avoid unaudited third-party PQ crates, and avoid PQ via a plugin, since notes are encrypted on every save and plugins need execve. (Asked first as "does the pinned `age` crate support one?"; the crate is gone since C3, see the update below.)
-  - *Answer (2026-11-06, #4):* not yet; the vault recipient stays X25519. The pinned `age` 0.11.5 has only X25519, scrypt and plugin recipients. The newer 0.12 line adds `tagpq` (`mlkem768p256tag`), but it is encryption-only: decrypting needs a hardware tag through a plugin, so it cannot be the vault's own recipient. 0.12 also pulls in `p256` and `crypto-bigint` 0.5, which has a timing advisory (RUSTSEC-2026-0387), for that feature alone. Neither line has a native hybrid ML-KEM-768 + X25519 identity like Go age 1.3's. Revisit when rage ships one: upgrade `age` and re-encrypt the vault to the new recipient on the next save. See [decision 0003](../decisions.md#0003).
-  - *Update (2026-11-09, C1):* Crystal now has its own implementation of the age v1 format ([decision 0042](../decisions.md#0042)), so the path no longer runs through rage or a crate upgrade: the hybrid recipient (specified by C2SP and in the CCTV vectors as `hybrid_*`) can be ported into `src/age_v1/` once an ML-KEM implementation is approved, and the vault re-encrypted on the next save. Until then the vault recipient stays X25519.
-  - *Note (2026-11-09):* planned as its own step after Phase 4, before real notes go into a vault. Its decision record weighs the ML-KEM-768 implementations (`libcrux-ml-kem`, formally verified, against RustCrypto's `ml-kem`, and what each brings for SHA-3/SHAKE), checking their review status at that time; whether rage ships the hybrid recipient by then, so it can be ported as 0042 requires, or else from Go age and the specification as an exception; and the CCTV `hybrid_*` vectors, which then run. Only the X25519 key wrap is exposed to a quantum attacker; ChaCha20-Poly1305 and the 128-bit file key are not at risk in practice. No dependency is added before it is approved.
+- Post-quantum: settled ([decision 0093](../decisions.md#0093)). The vault key is age's native hybrid ML-KEM-768 + X25519 identity, through the `age` crate 0.13.0 itself instead of Crystal's former port of age; scrypt, which seals `identity.age`, is symmetric and was never at risk. A copy of `vault.age` taken today stays closed to a future quantum computer. Recovery without Crystal needs an age with post-quantum keys: Go age 1.3 or later, or the age crate 0.13 or later.
 - Per-note files versus one encrypted vault blob: decided, one vault blob ([decision 0001](../decisions.md#0001), confirmed by [decision 0034](../decisions.md#0034)). It hides note count, sizes and which note changed, at the cost of whole-vault conflicts and all notes in memory while unlocked. A separate metadata file was rejected for the same reason as a stored link table: a second source of truth.

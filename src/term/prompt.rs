@@ -456,8 +456,10 @@ impl TerminalGuard {
     }
 }
 
-/// The longest public line `read_public_line` accepts. An age X25519
-/// recipient is 62 characters; plugin recipients (Phase 8) are longer.
+/// The longest public line `read_public_line` accepts: answers such as
+/// the `restore` question's and the vault name `rm` asks for again, far
+/// shorter. No key is ever typed here (an age post-quantum recipient is
+/// about 2000 characters, and Crystal keeps the vault's private).
 pub const MAX_PUBLIC_LINE: usize = 256;
 
 /// Keys read at once by `read_public_line`.

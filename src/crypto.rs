@@ -1,12 +1,15 @@
 //! Crypto boundary: the age identity and encrypt/decrypt of the vault blob.
 //! Plaintext above this module, ciphertext below.
 //!
-//! Everything goes through Crystal's own implementation of the age v1
-//! format (`crate::age_v1`, decision 0042); the files are plain age files.
-//! This module adds four things on top: Crystal's scrypt policy (decision
-//! 0027), size limits checked before any allocation, error values that
-//! carry no text from the input, and types that keep secrets from reaching
-//! Debug, Display, Clone or serde.
+//! Everything goes through the `age` crate (decision 0093), and this is
+//! the only module that calls it; the files are plain age files. The vault
+//! key is an `age::pq` identity (hybrid ML-KEM-768 + X25519); passphrases
+//! are age's scrypt stanza. This module adds four things on top:
+//! Crystal's scrypt policy (decision 0027), size limits checked before age
+//! parses or allocates anything, error values that carry no text from the
+//! input (age's own errors are matched by variant and dropped, never
+//! formatted: their messages are translated text age loads on demand), and
+//! types that keep secrets from reaching Debug, Display, Clone or serde.
 
 // Code that handles untrusted bytes must not panic (decision 0088):
 // every index is checked (`get`) or carries an `expect` saying why it is
@@ -24,12 +27,12 @@
 )]
 
 use std::fmt;
+use std::io::{Read, Write};
 
+use age::secrecy::{ExposeSecret, SecretString};
 use rustix::io::Errno;
 use rustix::rand::{GetRandomFlags, getrandom};
-use zeroize::{Zeroize, Zeroizing};
-
-use crate::age_v1::{self, x25519};
+use zeroize::Zeroizing;
 
 use crate::model::assert_not_impl;
 
@@ -144,7 +147,9 @@ fn policy_for(memlock: Option<u64>) -> ScryptPolicy {
 
 /// This run's policy: `policy_for` the memlock hard limit, read once.
 /// Test builds use log N 10 instead, so the unit tests run in
-/// milliseconds; the binary has no way to lower the factor.
+/// milliseconds, and fuzz builds (`cfg(fuzzing)`, set only by cargo-fuzz)
+/// decrypt at most log N 4, so no input makes a run slow; the binary has
+/// no way to lower the factor.
 fn scrypt_policy() -> ScryptPolicy {
     #[cfg(test)]
     {
@@ -156,9 +161,15 @@ fn scrypt_policy() -> ScryptPolicy {
     #[cfg(not(test))]
     {
         static POLICY: std::sync::OnceLock<ScryptPolicy> = std::sync::OnceLock::new();
-        *POLICY.get_or_init(|| {
+        let policy = *POLICY.get_or_init(|| {
             policy_for(rustix::process::getrlimit(rustix::process::Resource::Memlock).maximum)
-        })
+        });
+        #[cfg(fuzzing)]
+        let policy = ScryptPolicy {
+            max_decrypt: 4,
+            ..policy
+        };
+        policy
     }
 }
 
@@ -179,17 +190,20 @@ pub enum CryptoError {
     Corrupt,
     /// Over `MAX_PLAINTEXT` or `MAX_CIPHERTEXT`.
     TooLarge,
-    /// The file asks for a scrypt work factor far above what this machine
-    /// manages in a second (age refuses over 16 times its own target), so
-    /// a planted file cannot make unlock run for hours.
+    /// The file asks for a scrypt work factor above this run's policy
+    /// (`ScryptPolicy::max_decrypt`), refused before any scrypt work, so a
+    /// planted file cannot make unlock run for minutes or exhaust locked
+    /// memory.
     WorkFactorTooHigh,
     /// `encrypt_to_recipients` was given no recipients.
     NoRecipients,
-    /// Encryption failed: more recipients than an age header Crystal reads
-    /// may hold (cannot happen with Crystal's one vault recipient).
+    /// age refused to encrypt: recipients it will not combine, or a write
+    /// into memory that failed. Cannot happen with Crystal's recipients.
     EncryptFailed,
-    /// The kernel's random generator failed while making a key, nonce or
-    /// salt (age's `OsRng` panicked there).
+    /// The kernel's random generator (the getrandom syscall) did not
+    /// answer. Crystal never makes a key, a file key, a nonce or a salt
+    /// without it: `require_kernel_random` checks it before every
+    /// operation that draws random bytes, and the operation stops.
     RandomFailed,
 }
 
@@ -206,14 +220,16 @@ impl fmt::Display for CryptoError {
             }
             Self::NoRecipients => "no recipients to encrypt to",
             Self::EncryptFailed => "encryption failed",
-            Self::RandomFailed => "cannot get random bytes from the kernel",
+            Self::RandomFailed => {
+                "the kernel's random generator did not answer; Crystal does not go on without it"
+            }
         })
     }
 }
 
 impl std::error::Error for CryptoError {}
 
-/// Bytes produced by age encryption (`crate::age_v1`). The field is private and the only
+/// Bytes produced by age encryption. The field is private and the only
 /// constructors live in this module, so code outside `crypto` cannot label
 /// arbitrary bytes as ciphertext and hand them to `vault::atomic_write`.
 pub struct Ciphertext(Vec<u8>);
@@ -245,9 +261,12 @@ impl Passphrase {
         valid.then_some(Self(bytes))
     }
 
-    /// The bytes scrypt takes: the UTF-8 encoding, as age uses it. No copy.
-    fn as_bytes(&self) -> &[u8] {
-        &self.0
+    /// The passphrase as age takes it: a `SecretString`, wiped on drop. One
+    /// copy of exactly its length, so no reallocation leaves another
+    /// behind. None cannot happen: `new` and `generate` admit only UTF-8.
+    fn secret(&self) -> Option<SecretString> {
+        let text = std::str::from_utf8(&self.0).ok()?;
+        Some(SecretString::from(text.to_owned()))
     }
 
     /// A new passphrase (decision 0083): `CODE_SYMBOLS` Crockford base32
@@ -323,67 +342,89 @@ impl Passphrase {
     }
 }
 
-/// The vault's X25519 identity. Only ever on the heap; the key type
-/// (x25519-dalek's `StaticSecret`, `zeroize` feature on) wipes itself when
-/// dropped. It is never serialized except into an age encryption call
-/// here, and has no Debug, Display, Clone or Serialize.
+/// The vault's identity: an `age::pq` key, ML-KEM-768 and X25519
+/// combined (X-Wing). Only ever on the heap; the key type (x-wing's
+/// `DecapsulationKey`, `zeroize` feature on through hpke) wipes itself
+/// when dropped. Its text form leaves this type only sealed into
+/// `identity.age`, and it has no Debug, Display, Clone or Serialize.
 ///
 /// Not a `secrecy::SecretBox` as #8 first proposed (decision 0013): the
 /// identity wipes itself on drop, which is what `SecretBox` would add.
-pub struct VaultIdentity(Box<x25519::Identity>);
+pub struct VaultIdentity(Box<age::pq::Identity>);
 
 assert_not_impl!(VaultIdentity: fmt::Debug, fmt::Display, serde::Serialize, Clone);
 
 /// The vault's recipient (public key), kept for the session so each save
 /// can seal `vault.age` after the identity is wiped. Private data
-/// (decision 0044): no Debug, Display,
-/// Clone or Serialize, so it cannot reach a message, a log or a file. The
-/// key never leaves this type: the only thing it does is encrypt. Wiped on
-/// drop (best effort, like every wiped value: a move may leave a copy).
-pub struct VaultRecipient(Box<x25519::Recipient>);
+/// (decision 0044): no Debug, Display, Clone or Serialize, so it cannot
+/// reach a message, a log or a file. The key never leaves this type: the
+/// only thing it does is encrypt. hpke's public key has no wipe of its
+/// own; `zalloc` wipes its box when it is freed.
+pub struct VaultRecipient(Box<age::pq::Recipient>);
 
 assert_not_impl!(VaultRecipient: fmt::Debug, fmt::Display, serde::Serialize, Clone);
 
 impl VaultRecipient {
     /// Encrypts `secret` to the vault's recipient, for `vault.age`.
     pub fn encrypt(&self, secret: &[u8]) -> Result<Ciphertext, CryptoError> {
-        encrypt_to_recipients(secret, std::slice::from_ref(&self.0))
+        encrypt_to_recipients(secret, &[&self.0])
     }
 
     /// Encrypts `secret` to this recipient and `next`: the `vault.age`
     /// that `crystal passwd` writes while it moves the vault to a new
-    /// identity, which opens with either (decision 0065). The copies of
-    /// both recipients are wiped before returning.
+    /// identity, which opens with either (decision 0065). Both are `pq`
+    /// recipients, which age combines; no copy of either is made.
     pub fn encrypt_with(
         &self,
         next: &VaultRecipient,
         secret: &[u8],
     ) -> Result<Ciphertext, CryptoError> {
-        let mut both = [(*self.0).clone(), (*next.0).clone()];
-        let sealed = encrypt_to_recipients(secret, &both);
-        both.iter_mut().for_each(Zeroize::zeroize);
-        sealed
+        encrypt_to_recipients(secret, &[&self.0, &next.0])
     }
 }
 
-impl Drop for VaultRecipient {
-    fn drop(&mut self) {
-        self.0.zeroize();
-    }
+/// Checks that the kernel's random generator answers, before age draws
+/// from it. age takes its random bytes (keys, file keys, nonces, salts,
+/// the grease stanza) through the `getrandom` crate, the same getrandom
+/// syscall with flags 0, and panics if it fails instead of returning an
+/// error. This check turns that into `RandomFailed`, so the caller stops
+/// with a message and writes nothing. The syscall with flags 0 fails only
+/// if the kernel lacks it or seccomp denied it, which it never does, so
+/// once it answers here age's own call gets the same answer; should age's
+/// draw fail anyway, its panic ends the process through the panic hook
+/// (decision 0093). Either way no operation goes on without the kernel's
+/// random bytes.
+fn require_kernel_random() -> Result<(), CryptoError> {
+    let mut probe = [0u8; 32];
+    fill_random(&mut probe).map_err(|_| CryptoError::RandomFailed)
 }
 
 impl VaultIdentity {
-    /// A new random identity, from the kernel's generator (getrandom).
+    /// A new random identity: age's `pq::Identity::generate`, 32 seed
+    /// bytes from the kernel's generator (the getrandom syscall, through
+    /// the `getrandom` crate). `RandomFailed` if the kernel's generator
+    /// does not answer (`require_kernel_random`): no key is made without it.
     pub fn generate() -> Result<Self, CryptoError> {
-        x25519::Identity::generate()
-            .map(|identity| Self(Box::new(identity)))
-            .map_err(|_| CryptoError::RandomFailed)
+        require_kernel_random()?;
+        Ok(Self(Box::new(age::pq::Identity::generate())))
+    }
+
+    /// A fixed key for the fuzz targets (`cfg(fuzzing)` only, decision
+    /// 0062), made once with Go age's `age-keygen -pq`; never a vault's.
+    #[cfg(fuzzing)]
+    pub fn fixed_for_fuzzing() -> Self {
+        const KEY: &str =
+            "AGE-SECRET-KEY-PQ-1LVLFQQ0A2YASWD32C8W45CX3MW9XPQTTNJZ466FGC93JLHURHLXSAFAXYU";
+        match KEY.parse() {
+            Ok(identity) => Self(Box::new(identity)),
+            Err(_) => unreachable!("a valid pq identity"),
+        }
     }
 
     /// The public key `vault.age` is encrypted to; the tests compare it.
     /// Crystal itself keeps only `vault_recipient` (decision 0044).
     #[cfg(test)]
-    pub fn recipient(&self) -> x25519::Recipient {
+    pub fn recipient(&self) -> age::pq::Recipient {
         self.0.to_public()
     }
 
@@ -392,53 +433,76 @@ impl VaultIdentity {
         VaultRecipient(Box::new(self.0.to_public()))
     }
 
-    /// `identity.age` (sealed with the passphrase) and `identity.backup.age`
-    /// (sealed with the recovery code): the identity's age string
-    /// (`AGE-SECRET-KEY-1…`), encrypted to the passphrase alone.
+    /// `identity.age`: the identity's age string (`AGE-SECRET-KEY-PQ-1…`),
+    /// encrypted to the passphrase alone. The string is a `SecretString`,
+    /// wiped when it goes out of scope.
     pub fn seal_with_passphrase(&self, pass: &Passphrase) -> Result<Ciphertext, CryptoError> {
-        let secret = self.0.to_secret_string();
-        encrypt_to_passphrase(secret.as_bytes(), pass)
+        let secret = self.0.to_string();
+        encrypt_to_passphrase(secret.expose_secret().as_bytes(), pass)
     }
 
     /// Unlock: decrypts `identity.age` and parses the identity. Content
-    /// that decrypts but is not an identity is `Corrupt`.
+    /// that decrypts but is not a `pq` identity is `Corrupt`.
     pub fn open_with_passphrase(ciphertext: &[u8], pass: &Passphrase) -> Result<Self, CryptoError> {
         let secret = decrypt_with_passphrase(ciphertext, pass)?;
         let text = std::str::from_utf8(&secret).map_err(|_| CryptoError::Corrupt)?;
-        let identity = x25519::Identity::parse(text).ok_or(CryptoError::Corrupt)?;
+        let identity = text
+            .parse::<age::pq::Identity>()
+            .map_err(|_| CryptoError::Corrupt)?;
         Ok(Self(Box::new(identity)))
     }
 }
 
 /// Encrypts `secret` to a passphrase: one scrypt stanza as the only
-/// recipient, as age requires, at this run's work factor.
+/// recipient, as age requires, at this run's fixed work factor (age's
+/// timed default is overwritten before use).
 pub fn encrypt_to_passphrase(secret: &[u8], pass: &Passphrase) -> Result<Ciphertext, CryptoError> {
-    let recipients = age_v1::Recipients::Passphrase {
-        passphrase: pass.as_bytes(),
-        log_n: scrypt_policy().encrypt,
-    };
-    encrypt(&recipients, secret)
+    let passphrase = pass.secret().ok_or(CryptoError::EncryptFailed)?;
+    let mut recipient = age::scrypt::Recipient::new(passphrase);
+    recipient.set_work_factor(scrypt_policy().encrypt);
+    encrypt(&[&recipient], secret)
 }
 
-/// Encrypts `secret` to X25519 recipients: the vault recipient for
-/// `vault.age`.
-pub fn encrypt_to_recipients(
+/// Encrypts `secret` to `pq` recipients: the vault recipient for
+/// `vault.age`, two during `crystal passwd`.
+fn encrypt_to_recipients(
     secret: &[u8],
-    recipients: &[x25519::Recipient],
+    recipients: &[&age::pq::Recipient],
 ) -> Result<Ciphertext, CryptoError> {
     if recipients.is_empty() {
         return Err(CryptoError::NoRecipients);
     }
-    encrypt(&age_v1::Recipients::X25519(recipients), secret)
+    let recipients: Vec<&dyn age::Recipient> = recipients
+        .iter()
+        .map(|r| *r as &dyn age::Recipient)
+        .collect();
+    encrypt(&recipients, secret)
 }
 
-fn encrypt(recipients: &age_v1::Recipients<'_>, secret: &[u8]) -> Result<Ciphertext, CryptoError> {
+/// age's `Encryptor` over whole buffers: the header (with age's random
+/// grease stanza when there is no scrypt stanza), the payload nonce, then
+/// the STREAM chunks, written into one `Vec`. The plaintext is checked
+/// against `MAX_PLAINTEXT` first.
+fn encrypt(recipients: &[&dyn age::Recipient], secret: &[u8]) -> Result<Ciphertext, CryptoError> {
     if secret.len() > MAX_PLAINTEXT {
         return Err(CryptoError::TooLarge);
     }
-    age_v1::encrypt(recipients, secret)
+    require_kernel_random()?;
+    let encryptor =
+        age::Encryptor::with_recipients(recipients.iter().copied()).map_err(map_encrypt_error)?;
+    // Room for the payload and its tags up front; the header and nonce
+    // fit in the 64 KiB `MAX_CIPHERTEXT` allows them.
+    let room = secret.len() + secret.len() / 4096 + (64 << 10);
+    let mut writer = encryptor
+        .wrap_output(Vec::with_capacity(room))
+        .map_err(|_| CryptoError::EncryptFailed)?;
+    writer
+        .write_all(secret)
+        .map_err(|_| CryptoError::EncryptFailed)?;
+    writer
+        .finish()
         .map(Ciphertext)
-        .map_err(|e| map_error(e, Expect::Key))
+        .map_err(|_| CryptoError::EncryptFailed)
 }
 
 /// Decrypts a passphrase-encrypted file. A file with any other stanza is
@@ -448,12 +512,12 @@ pub fn decrypt_with_passphrase(
     ciphertext: &[u8],
     pass: &Passphrase,
 ) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+    let passphrase = pass.secret().ok_or(CryptoError::WrongPassphrase)?;
+    let mut identity = age::scrypt::Identity::new(passphrase);
     // A file asking for more than this run allows is refused before any
-    // scrypt work: more could exceed locked memory and abort.
-    let identity = age_v1::Identity::Passphrase {
-        passphrase: pass.as_bytes(),
-        max_log_n: scrypt_policy().max_decrypt,
-    };
+    // scrypt work: more could exceed locked memory and abort. This
+    // replaces age's timed maximum.
+    identity.set_max_work_factor(scrypt_policy().max_decrypt);
     decrypt(ciphertext, &identity, Expect::Passphrase)
 }
 
@@ -462,11 +526,7 @@ pub fn decrypt_with_identity(
     ciphertext: &[u8],
     identity: &VaultIdentity,
 ) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
-    decrypt(
-        ciphertext,
-        &age_v1::Identity::X25519(&identity.0),
-        Expect::Key,
-    )
+    decrypt(ciphertext, &*identity.0, Expect::Key)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -475,38 +535,69 @@ enum Expect {
     Key,
 }
 
+/// age's `Decryptor` over a whole buffer. The size is checked before age
+/// reads a byte. The plaintext goes straight into a zeroizing buffer as
+/// large as the ciphertext (always larger than the plaintext), so it never
+/// grows and leaves no copy behind; age authenticates each 64 KiB chunk
+/// before handing it out and refuses a truncated or extended payload, and
+/// on any error the partial plaintext is dropped, wiped.
 fn decrypt(
     ciphertext: &[u8],
-    identity: &age_v1::Identity<'_>,
+    identity: &dyn age::Identity,
     expect: Expect,
 ) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
     if ciphertext.len() > MAX_CIPHERTEXT {
         return Err(CryptoError::TooLarge);
     }
-    // The plaintext comes back in a zeroizing buffer of exact size; nothing
-    // is returned unless the whole file authenticated.
-    age_v1::decrypt(identity, ciphertext).map_err(|e| map_error(e, expect))
+    let decryptor =
+        age::Decryptor::new_buffered(ciphertext).map_err(|e| map_decrypt_error(&e, expect))?;
+    let mut reader = decryptor
+        .decrypt(std::iter::once(identity))
+        .map_err(|e| map_decrypt_error(&e, expect))?;
+    let mut plaintext = Zeroizing::new(Vec::with_capacity(ciphertext.len()));
+    reader
+        .read_to_end(&mut plaintext)
+        .map_err(|_| CryptoError::Corrupt)?;
+    Ok(plaintext)
 }
 
-/// age's error to Crystal's. Exhaustive, so a new age error needs a
-/// decision here. A passphrase identity finds no stanza in a key file, and
-/// a key finds none in a passphrase file: both are `NotForThisKey`.
-fn map_error(e: age_v1::Error, expect: Expect) -> CryptoError {
-    use age_v1::Error as E;
+/// age's decryption error to Crystal's, by variant only: the error is
+/// dropped unformatted. A passphrase finds no stanza in a key file, and a
+/// key none in a passphrase file: both are `NotForThisKey`. age marks the
+/// enum `non_exhaustive`, so a variant it adds later lands in the last
+/// arm, a refusal; read age's changelog on every update
+/// (docs/development/roadmap.md, the age review checklist).
+fn map_decrypt_error(e: &age::DecryptError, expect: Expect) -> CryptoError {
+    use age::DecryptError as E;
     match e {
         E::DecryptionFailed => match expect {
             Expect::Passphrase => CryptoError::WrongPassphrase,
             Expect::Key => CryptoError::NotForThisKey,
         },
-        E::NoMatch => CryptoError::NotForThisKey,
-        E::ExcessiveWork => CryptoError::WorkFactorTooHigh,
-        E::InvalidHeader | E::InvalidMac | E::InvalidPayload => CryptoError::Corrupt,
-        E::TooLarge => CryptoError::TooLarge,
-        E::NoRecipients => CryptoError::NoRecipients,
-        E::TooManyRecipients => CryptoError::EncryptFailed,
-        E::Random => CryptoError::RandomFailed,
+        E::NoMatchingKeys => CryptoError::NotForThisKey,
+        E::ExcessiveWork { .. } => CryptoError::WorkFactorTooHigh,
+        // A bad or truncated header (read errors from a slice are its
+        // end), a wrong MAC, an unknown version, or an encrypted identity
+        // file that did not open (Crystal gives age none).
+        E::InvalidHeader | E::InvalidMac | E::UnknownFormat | E::Io(_) | E::KeyDecryptionFailed => {
+            CryptoError::Corrupt
+        }
+        _ => CryptoError::Corrupt,
     }
 }
 
+/// age's encryption error to Crystal's, by variant only. With one `pq`
+/// recipient, two in `passwd`, or one scrypt recipient alone, only
+/// `MissingRecipients` is reachable, and `encrypt_to_recipients` checks
+/// that first; the rest, and any variant age adds, refuse encryption.
+fn map_encrypt_error(e: age::EncryptError) -> CryptoError {
+    match e {
+        age::EncryptError::MissingRecipients => CryptoError::NoRecipients,
+        _ => CryptoError::EncryptFailed,
+    }
+}
+
+#[cfg(test)]
+mod go_age;
 #[cfg(test)]
 mod tests;

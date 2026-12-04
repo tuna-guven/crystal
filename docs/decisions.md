@@ -27,25 +27,12 @@ in swap and temp files. The cost: every save re-encrypts the whole vault
 (milliseconds), all notes sit decrypted in locked memory while unlocked,
 and a sync conflict is refused, never merged ([0045](#0045)).
 
-## 0003 X25519 vault recipient until rage has hybrid post-quantum {#0003}
-
-*2026-11-06.* The vault's recipient stays X25519, so a copy of today's
-ciphertext is not protected against a future quantum computer ("harvest
-now, decrypt later"). When rage ships a native hybrid ML-KEM-768 + X25519
-recipient, Crystal ports it into its own age code ([0042](#0042)) from the
-age specification, with an approved ML-KEM implementation, and re-encrypts
-the vault on the next save. Rejected for now: age's `tagpq` (decryption
-needs a hardware tag through a plugin, and it pulled in a crate with a
-timing advisory), unaudited third-party crates, and plugins (they need
-`execve`, which the sandbox denies, [0059](#0059)). Recorded in
-[Storage, Open questions](design/storage.md#open-questions).
-
 ## 0004 A vault identity, sealed in `identity.age` {#0004}
 
-*2026-11-06.* The vault is encrypted to a random X25519 vault identity,
-not to the passphrase: `identity.age` holds the identity, sealed to the
-passphrase, so saving needs only the public recipient and never the
-passphrase. `crystal passwd` replaces the identity too ([0065](#0065)). The
+*2026-11-06.* The vault is encrypted to a random vault identity (a
+post-quantum `age::pq` key since [0093](#0093)), not to the passphrase:
+`identity.age` holds the identity, sealed to the passphrase, so saving
+needs only the public recipient and never the passphrase. `crystal passwd` replaces the identity too ([0065](#0065)). The
 second copy, `identity.backup.age` under a recovery code, is gone
 ([0064](#0064)) ([Storage, Key design](design/storage.md#key-design)).
 
@@ -360,41 +347,6 @@ bracketed paste, always text, never keys ([0047](#0047)). Crystal
 captures the mouse only in the editor, where copying out takes Shift
 while dragging ([0073](#0073)).
 
-## 0042 Crystal's own implementation of the age v1 format {#0042}
-
-*2026-11-09.* `src/age_v1/` implements age v1 itself, ported from age
-0.12.1 and age-core 0.12.0 under their MIT licence
-(`LICENSES/age-MIT.txt`) and trimmed to X25519 and scrypt recipients over
-whole buffers of at most 32 MiB; the parsers, Base64 and Bech32 are small
-own code following age's grammar. The `age` crate was 102 of 133 runtime
-crates, with build-time advisories, and its 0.12 line pulled in a crate
-with a timing advisory. The format is unchanged: files open with any age
-implementation, the recovery path of last resort. age remains Crystal's
-only encryption format, with no construction or KDF of its own and no
-shelling out to `age` or `rage`. Where age and the specification differ,
-Crystal follows the specification (legacy stanza encodings and Bech32
-with non-zero padding are refused; no grease stanza is written).
-Untrusted headers are limited to 64 KiB and 64 stanzas; the file key
-lives in a wiped box, derived keys in zeroizing buffers; randomness comes
-from `getrandom` (`crypto::fill_random`), which seccomp always allows.
-The primitives come from RustCrypto and dalek, exactly pinned
-([0051](#0051)). Every applicable C2SP/CCTV vector (92 of 147) passes and
-re-encodes byte for byte, with stored files ([0043](#0043)) and property
-tests. Plugins and hardware keys need a new decision.
-
-## 0043 Crystal's age code is checked against stored age files, not the age crate {#0043}
-
-*2026-11-09.* The `age` crate is gone, even as a dev-dependency (82 crates
-and their advisory exceptions). Before it went, it wrote
-`tests/corpus/age-rage/`: X25519 files to one and three keys with age's
-grease, at sizes around the 64 KiB chunk edges, and scrypt files as older
-Crystal wrote them, stored with their keys, passphrases and plaintext
-hashes, and never regenerated. Crystal opens every one and re-encodes its
-stanzas, header MAC and payload to age's bytes exactly; the integration
-tests use Crystal's own commands on the real binary's files. A one-off
-check with Go age v1.3.2 passed both ways ([Testing](development/testing.md))
-and is not repeated in CI.
-
 ## 0044 The vault's recipient stays private: age does not authenticate the writer {#0044}
 
 *2026-11-09.* age gives integrity under the file key, not authenticity of
@@ -405,8 +357,11 @@ the encrypted `vault_id` to pass the pin. So the recipient is private
 data: Crystal never writes, shows, logs or passes it on, and keeps it
 only in memory, derived from the identity. Any feature that would expose
 it (a second recipient, hardware keys, export, sharing) needs a new
-decision on who may then write a vault. No signature of Crystal's own is
-added, since that would be a construction outside age ([0042](#0042)).
+decision on who may then write a vault. The `pq` recipient is anonymous:
+a file does not show which recipient it was encrypted to. No signature
+or MAC of Crystal's own is added: its key would sit in memory beside the
+recipient, open with the same passphrase, and be a construction outside
+age ([0093](#0093)).
 
 ## 0045 A simple modeless editor with common Ctrl keys {#0045}
 
@@ -610,21 +565,6 @@ waking once the time has passed. `CLOCK_BOOTTIME` or a `timerfd` would
 need a rustix feature or new syscalls for the same result. While the
 computer sleeps, only the OS's screen lock guards the notes.
 
-## 0051 RustCrypto and dalek primitives moved to their current lines {#0051}
-
-*2026-11-14.* Crystal's age code uses `chacha20poly1305` =0.11.0 (with
-its `zeroize` feature, so the AEAD key is still wiped), `scrypt` =0.12.0,
-`x25519-dalek` =3.0.0, `hkdf` =0.13.0, `hmac` =0.13.0, `sha2` =0.11.3,
-`subtle` =2.6.1 and `zeroize` =1.9.2, exactly pinned, on the lines
-RustCrypto and dalek maintain. The move changed no behaviour: the
-C2SP/CCTV vectors and the stored age files pass unchanged, byte for byte.
-New transitive crates (`hybrid-array`, `ctutils`, `cmov`) were approved.
-The next upgrade follows the same rule: exact pins, and the vectors and
-stored files decide. `curve25519-dalek` (under `x25519-dalek`) is at 5.1.0
-for RUSTSEC-2026-0620, an AVX-512 bug that never reached Crystal: X25519
-is unaffected, and Crystal never builds that backend. `sha2` moved from
-0.11.2, yanked without a stated reason, to 0.11.3; the vectors still pass.
-
 ## 0052 The viewer folds sections {#0052}
 
 *2026-11-14.* Headings get an icon and a color per level (`◉ ○ ● ✿ ◆ ◇`),
@@ -779,8 +719,9 @@ customizable type. There is no config type: settings live inside
 
 *2026-11-16.* Four libFuzzer targets in `fuzz/` (render, sanitize, age,
 vault) run Crystal's parsers on hostile bytes: the Markdown renderer and
-the sanitizer (A3), Crystal's age code before anything is authenticated,
-including round trips and damaged valid files (A1), and the vault
+the sanitizer (A3), the age crate through Crystal's crypto boundary
+before anything is authenticated, including round trips and damaged
+valid files (A1), and the vault
 decoder. `fuzz/` is its own workspace with its own `Cargo.lock`
 (started from the root one, so shipped crates keep their versions) and
 `deny.toml`; `libfuzzer-sys` =0.4.13 and its build-time C++ toolchain
@@ -791,8 +732,8 @@ mostly check dependencies, and no nightly toolchain is kept. To give the
 targets something to call, the program became a library with a
 five-line `src/main.rs`; the library exports only `run`, plus
 `crystal::fuzz` under `cfg(fuzzing)`, which only cargo-fuzz sets, so the
-modules stay private and dead code is still reported. A fixed X25519
-key for the fuzzer exists only under the same `cfg`.
+modules stay private and dead code is still reported. A fixed vault key
+for the fuzzer exists only under the same `cfg`.
 
 ## 0063 An optional bubblewrap launcher, one more layer {#0063}
 
@@ -1326,7 +1267,7 @@ search is drawn: [0092](#0092).
 
 ## 0088 Code that reads untrusted bytes cannot panic on an index {#0088}
 
-*2026-12-02.* `age_v1`, `crypto`, `vault`, `md` and `shell::keys` deny
+*2026-12-02.* `crypto`, `vault`, `md` and `shell::keys` deny
 clippy's `indexing_slicing`, `unwrap_used`, `expect_used`, `panic`,
 `unreachable` and `cast_possible_truncation` in every non-test build:
 each index is a checked `get`, or carries an `#[expect]` whose reason
@@ -1378,3 +1319,33 @@ alone is a panel at the bottom of the shell, like the question panel
 ([0033](#0033)), growing upward with its results: three fields, Text,
 Tags and Linked, each a fixed-size zeroizing line wiped on lock; a Tags
 or Linked field naming no tag or note yet lists the ones to pick.
+
+## 0093 The age crate itself, and a post-quantum vault key {#0093}
+
+*2026-12-04.* Crystal encrypts with the `age` crate, pinned exactly
+(=0.13.0, no default features: no X25519, plugins, armor, async or ssh),
+and the vault key is an `age::pq` identity, ML-KEM-768 and X25519
+combined (`mlkem768x25519`), so a copy of today's `vault.age` stays safe
+from a future quantum computer; `identity.age` stays sealed with scrypt
+at a fixed log N 20, which is symmetric. Crystal's hand-ported copy of
+age (`src/age_v1/`) would trail every age release and be less reviewed,
+so it is deleted with its test corpora: age's CI runs the C2SP/CCTV
+vectors, and `scripts/check-go-age.sh` checks both ways against Go age by
+hand. age stays Crystal's only format, with no construction of its own:
+only `crypto.rs` calls it, checks the size limits (32 MiB of plaintext)
+before age parses anything, reads plaintext into zeroizing buffers, and
+maps every age error to a fixed `CryptoError` without formatting it
+(age's messages are translated text it loads on demand). Only a `pq`
+identity is read, with no migration of older vaults. age panics if the
+kernel's random generator fails, so Crystal checks the generator before
+every operation that draws random bytes and stops with `RandomFailed`:
+nothing is made or encrypted without it. Accepted cost: 123 crates in the binary instead of 50, age's
+translations and NIST curves among them, unused; `deny.toml` allows
+Apache-2.0 again (`self_cell`) and ignores RUSTSEC-2026-0374
+(`basic-toml`, unmaintained, build time only); the tree is held by
+`Cargo.lock` and `cargo vet` ([0090](#0090)). age draws its grease
+stanza from rand's thread-local generator, whose first use on musl calls
+`rt_sigprocmask`, so seccomp allows it, only as `SIG_BLOCK` or
+`SIG_SETMASK` with an 8-byte set (24 syscalls). Plugins and
+hardware keys still need a decision of their own (they need `execve`,
+which the sandbox denies). Replaces 0003, 0042, 0043 and 0051.
