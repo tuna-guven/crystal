@@ -225,20 +225,24 @@ impl View {
         }
         self.cursor = None;
         self.list = None;
+        self.bar = None;
 
         let live = self.live && editor.text().len() <= LIVE_MAX;
         // The viewer's column, sections unindented in it as there, so
         // Ctrl+E does not move the text sideways.
         let indented = settings.readable.is_none();
         let parsed = live.then(|| live::parse(editor.text(), indented));
+        // The scrollbar's column, at the right edge, as in the viewer:
+        // kept even while no bar shows, so the text never moves.
+        let (screen, bar_area) = body.split_left(body.width.saturating_sub(1));
         let body = match &parsed {
-            Some(_) => settings.readable_column(body, GUTTER),
-            None => body,
+            Some(_) => settings.readable_column(screen, GUTTER),
+            None => screen,
         };
         // The column right of the text, for the cursor after a full row:
         // the margin right of the readable column, or the text's last
         // column, kept free as in the viewer (`kept_column`).
-        let kept = kept_column(rest, body);
+        let kept = kept_column(screen, body);
         // `[+]` and `live` stay visible however long the name. Laid out as
         // the viewer's title (`pager.rs`): the name one column in, the
         // marker ending one column before the edge, as `preview ` does.
@@ -333,8 +337,12 @@ impl View {
         self.heading_rows.clear();
         // Where each text row's text ends, for the selection's band.
         let mut ends = Vec::new();
+        // The scrollbar's measure: the bytes before the row after the
+        // last one shown (line breaks included).
+        let mut end = self.top.line();
         let shown = self::rows(text, self.top, width, &self.look);
         for (y, (next, row)) in (area.y..area.bottom()).zip(shown) {
+            end = end.max(row.next.map_or(text.len(), RowStart::line));
             // The viewer's added blank row: nothing to draw; a table's
             // border: its pieces.
             if let Some(&Drawn::Cells { boxed, row }) = self.look.drawn_row(next) {
@@ -408,6 +416,11 @@ impl View {
             pointer => pointer.filter(|_| editor.selection().is_some()),
         };
         self.band(grid, editor, area, width, &ends);
+        let first = self.top.line().min(text.len());
+        self.bar = Bar::new(bar_area, first, end.saturating_sub(first), text.len());
+        if let Some(bar) = self.bar {
+            bar.draw(grid);
+        }
     }
 
     /// The selection drawn as one band, as in Claude Code (only its look:

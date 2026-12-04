@@ -7,7 +7,7 @@ use crate::notes::Notes;
 use crate::notes::tests::{note, notes};
 use crate::settings::Settings;
 use crate::shell::keys::{Key, MouseEvent};
-use crate::ui::grid::{Color, Grid, Mods};
+use crate::ui::grid::{Color, Grid, Mods, Style};
 
 fn sample() -> Notes {
     let long: String = (1..=40).map(|i| format!("line {i}\n\n")).collect();
@@ -36,6 +36,8 @@ fn rows(pager: &mut Pager, notes: &Notes, width: u16, height: u16) -> Vec<String
     rows_with(pager, notes, width, height, INDENTED)
 }
 
+/// The rows drawn, the scrollbar's column (the last, between the title
+/// and the key line) left out: `bar` shows it.
 fn rows_with(
     pager: &mut Pager,
     notes: &Notes,
@@ -47,7 +49,8 @@ fn rows_with(
     pager.draw(&mut grid, notes, None, settings);
     (0..height)
         .map(|y| {
-            (0..width)
+            let body = y > 0 && y + 1 < height;
+            (0..width - u16::from(body))
                 .map(|x| grid.cell(x, y).unwrap().symbol())
                 .collect::<String>()
                 .trim_end()
@@ -102,14 +105,14 @@ fn preview_shows_the_editors_text_for_its_note_only() {
 fn preview_keeps_the_line_on_its_row() {
     let n = sample();
     let draft: String = (1..=30).map(|i| format!("para {i}\n\n")).collect();
-    // The note's rows (6), trimmed.
+    // The note's rows (6), trimmed, the scrollbar's column left out.
     let rows = |line, row| -> Vec<String> {
         let mut grid = Grid::new(40, 8);
         let mut p = Pager::preview(0, line, row);
         p.draw(&mut grid, &n, Some(&draft), INDENTED);
         (1..7)
             .map(|y| {
-                let row: String = (0..40).map(|x| grid.cell(x, y).unwrap().symbol()).collect();
+                let row: String = (0..39).map(|x| grid.cell(x, y).unwrap().symbol()).collect();
                 row.trim().to_owned()
             })
             .collect()
@@ -451,6 +454,120 @@ fn folds_nest_and_open_for_links() {
 /// A mouse report at a cell (decision 0076).
 fn at(event: MouseEvent, column: u16, row: u16) -> Key {
     Key::Mouse { event, column, row }
+}
+
+/// The scrollbar's column on the note's rows: `↑`, the track with its
+/// thumb, `↓`; blank where no bar is drawn.
+fn bar(pager: &mut Pager, notes: &Notes, grid: &mut Grid) -> String {
+    grid.reset();
+    pager.draw(grid, notes, None, INDENTED);
+    let x = grid.width() - 1;
+    (1..grid.height() - 1)
+        .map(|y| grid.cell(x, y).unwrap().symbol())
+        .collect()
+}
+
+/// A note longer than the screen shows a scrollbar in the last column;
+/// one that fits, the backlinks list, or a fold that leaves it fitting
+/// shows none, and the text never takes that column. A press on an
+/// arrow scrolls as the wheel, on the track a screen; a drag of the
+/// thumb moves the page with it, until the release.
+#[test]
+fn the_scrollbar_shows_and_takes_the_mouse() {
+    let n = sample();
+    let mut grid = Grid::new(40, 12);
+    // Rows 1 to 10: `↑` on 1, the track on 2 to 9, `↓` on 10.
+    let mut p = Pager::open(2);
+    assert_eq!(bar(&mut p, &n, &mut grid), " ".repeat(10));
+    // The text: 40 columns less the gutter, the kept column and the bar's.
+    assert_eq!(p.width, 40 - GUTTER - 2);
+    let mut p = Pager::open(1);
+    let shown = bar(&mut p, &n, &mut grid);
+    assert_eq!(p.width, 40 - GUTTER - 2);
+    assert!(shown.starts_with("↑┃") && shown.ends_with("│↓"), "{shown}");
+    assert_eq!(grid.cell(39, 2).unwrap().style(), Style::PLAIN);
+    assert!(grid.cell(39, 1).unwrap().style().mods.contains(Mods::DIM));
+    // The arrows: three lines, as the wheel.
+    p.key(at(MouseEvent::Press, 39, 10), &n);
+    assert_eq!(p.scroll, 3);
+    p.key(at(MouseEvent::Press, 39, 1), &n);
+    assert_eq!(p.scroll, 0);
+    // The track below the thumb: a screen (10 rows); above it: back.
+    bar(&mut p, &n, &mut grid);
+    p.key(at(MouseEvent::Press, 39, 9), &n);
+    assert_eq!(p.scroll, 10);
+    let shown = bar(&mut p, &n, &mut grid);
+    assert!(!shown.starts_with("↑┃"), "{shown}");
+    p.key(at(MouseEvent::Press, 39, 2), &n);
+    assert_eq!(p.scroll, 0);
+    // A drag with no press on the thumb does nothing.
+    p.key(at(MouseEvent::Drag, 39, 9), &n);
+    assert_eq!(p.scroll, 0);
+    // Held by its first row and dragged past the track's end: the page's
+    // end; past its start: the top; after the release, nothing.
+    bar(&mut p, &n, &mut grid);
+    p.key(at(MouseEvent::Press, 39, 2), &n);
+    p.key(at(MouseEvent::Drag, 39, 11), &n);
+    assert_eq!(p.scroll, p.max_scroll());
+    assert!(bar(&mut p, &n, &mut grid).ends_with("┃↓"));
+    p.key(at(MouseEvent::Drag, 39, 0), &n);
+    assert_eq!(p.scroll, 0);
+    p.key(at(MouseEvent::Release, 39, 0), &n);
+    p.key(at(MouseEvent::Drag, 39, 9), &n);
+    assert_eq!(p.scroll, 0);
+    // Halfway down the track: about halfway down the page.
+    let (_, total) = p.shown_index();
+    bar(&mut p, &n, &mut grid);
+    p.key(at(MouseEvent::Press, 39, 2), &n);
+    p.key(at(MouseEvent::Drag, 39, 6), &n);
+    p.key(at(MouseEvent::Release, 39, 6), &n);
+    let (first, _) = p.shown_index();
+    assert!(
+        first.abs_diff((total - 10) / 2) <= (total - 10) / 7,
+        "{first} of {total}"
+    );
+    // The thumb held, its release lost: a press on an arrow lets it go,
+    // so the next drag moves nothing.
+    let shown = bar(&mut p, &n, &mut grid);
+    let thumb = shown.chars().position(|c| c == '┃').unwrap();
+    p.key(
+        at(MouseEvent::Press, 39, u16::try_from(thumb).unwrap() + 1),
+        &n,
+    );
+    p.key(at(MouseEvent::Press, 39, 10), &n);
+    let scroll = p.scroll;
+    p.key(at(MouseEvent::Drag, 39, 2), &n);
+    assert_eq!(p.scroll, scroll);
+    // The backlinks list: no bar.
+    p.key(Key::Char('b'), &n);
+    assert_eq!(bar(&mut p, &n, &mut grid), " ".repeat(10));
+    p.key(Key::Esc, &n);
+    // `# First` folded at the top hides the rest: nothing to scroll.
+    p.key(Key::Char('g'), &n);
+    p.key(Key::Tab, &n);
+    assert_eq!(bar(&mut p, &n, &mut grid), " ".repeat(10));
+}
+
+/// The scrollbar's measure from merged fold runs is the walk over the
+/// shown lines (`next_shown`, the reference), for every set of folds of
+/// a nested outline and every top row; a drag to a shown line's place
+/// puts that line on top (within the last screen).
+#[test]
+fn the_measure_from_fold_runs_is_the_walk() {
+    let n = outline();
+    let mut p = Pager::open(0);
+    rows(&mut p, &n, 40, 6);
+    let count = p.page.as_ref().unwrap().sections().len();
+    for folds in 0u32..1 << count {
+        p.folded = (0..count).filter(|i| folds & (1 << i) != 0).collect();
+        let walk: Vec<usize> = std::iter::successors(Some(0), |&l| p.next_shown(l)).collect();
+        for (index, &line) in walk.iter().enumerate() {
+            p.scroll = line;
+            assert_eq!(p.shown_index(), (index, walk.len()), "{folds:b} {line}");
+            p.scroll_to_index(index);
+            assert_eq!(p.scroll, line.min(p.max_scroll()), "{folds:b} {index}");
+        }
+    }
 }
 
 /// A heading's marker shows only while the mouse is over its gutter,

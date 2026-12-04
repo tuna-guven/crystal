@@ -9,7 +9,7 @@ use crate::notes::Notes;
 use crate::settings::Settings;
 use crate::ui::grid::{Grid, Mods, Style};
 use crate::ui::layout::Rect;
-use crate::ui::widgets::status_line;
+use crate::ui::widgets::{Bar, status_line};
 
 /// Draws `notice` on the bottom line; after a click on a web link
 /// (`WEB_LINK`), the link's address `web` before it, checked again, so a
@@ -54,16 +54,20 @@ impl Pager {
         let area = grid.area();
         let (top, rest) = area.split_top(1);
         let (body, bottom) = rest.split_bottom(1);
+        // The scrollbar's column, at the right edge: kept even while no
+        // bar shows, so the text never moves when one does.
+        let (screen, bar_area) = body.split_left(body.width.saturating_sub(1));
         // In the readable column no section is indented, so the text is
         // centered as it is (decision 0078).
-        let body = settings.readable_column(body, GUTTER);
-        let kept = kept_column(rest, body);
+        let body = settings.readable_column(screen, GUTTER);
+        let kept = kept_column(screen, body);
         let width = body.width.saturating_sub(GUTTER).saturating_sub(kept);
         let indented = settings.readable.is_none();
         self.rows = usize::from(body.height).max(1);
         // What the mouse can point at: only what this frame draws.
         self.drawn.clear();
         self.clickable.clear();
+        self.bar = None;
         let previewing = self.preview == Some(self.note) && editor_text.is_some();
         // A note just opened: its `[!type]-` callouts start folded (MD9).
         let opened = self.page.is_none();
@@ -180,6 +184,13 @@ impl Pager {
                     grid.put_str(x + used, y, " …", style, width - used);
                 }
                 line = self.next_shown(index);
+            }
+            // The scrollbar, in shown lines: a folded section counts as
+            // its heading.
+            let (first, total) = self.shown_index();
+            self.bar = Bar::new(bar_area, first, self.rows, total);
+            if let Some(bar) = self.bar {
+                bar.draw(grid);
             }
         }
         match self.notice {

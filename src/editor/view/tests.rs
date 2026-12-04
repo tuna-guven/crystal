@@ -19,10 +19,14 @@ use crate::ui::layout::Rect;
 const SELECTED: Style = Style::PLAIN.fg(SELECTED_FG).bg(SELECTED_BG);
 use proptest::prelude::*;
 
+/// The rows drawn, the scrollbar's column (the last, between the title
+/// and the key line) left out: `bar` shows it.
 pub(super) fn rows(grid: &Grid) -> Vec<String> {
-    (0..grid.height())
+    let height = grid.height();
+    (0..height)
         .map(|y| {
-            let row: String = (0..grid.width())
+            let body = y > 0 && y + 1 < height;
+            let row: String = (0..grid.width() - u16::from(body))
                 .map(|x| grid.cell(x, y).unwrap().symbol())
                 .collect();
             row.trim_end().to_owned()
@@ -161,11 +165,12 @@ fn cells_map_to_what_is_drawn_there() {
 /// cursor on that row; past the last row's end is the text's end.
 #[test]
 fn past_a_wrapped_row_is_its_last_grapheme() {
-    // 6 columns, no gutter: 5 for the text and one kept free.
+    // 7 columns, no gutter: 5 for the text, one kept free, one for the
+    // scrollbar.
     let mut ed = Editor::new("abcdef").unwrap();
     let mut view = View::default();
-    drawn(&mut ed, &mut view, 6, 4);
-    assert_eq!(rows(&drawn(&mut ed, &mut view, 6, 4))[1..3], ["abcde", "f"]);
+    drawn(&mut ed, &mut view, 7, 4);
+    assert_eq!(rows(&drawn(&mut ed, &mut view, 7, 4))[1..3], ["abcde", "f"]);
     let at = |x, y| view.position_at(ed.text(), x, y, false);
     assert_eq!(at(4, 1), Some(4));
     assert_eq!(at(5, 1), Some(4));
@@ -212,11 +217,12 @@ fn gutter_shows_line_numbers() {
 #[test]
 fn wraps_by_grapheme_and_expands_tabs() {
     let mut ed = Editor::new("abcdef\n\tx\n日本語").unwrap();
-    // 6 columns: 5 for text, one kept for the cursor.
-    let grid = drawn(&mut ed, &mut View::default(), 6, 7);
+    // 7 columns: 5 for text, one kept for the cursor, one for the
+    // scrollbar.
+    let grid = drawn(&mut ed, &mut View::default(), 7, 7);
     assert_eq!(
         rows(&grid)[..6],
-        [" work/", "abcde", "f", "    x", "日本", "語"]
+        [" work/p", "abcde", "f", "    x", "日本", "語"]
     );
     assert_eq!(cursor_cell(&grid), Some((0, 1)));
 }
@@ -460,8 +466,9 @@ fn the_selection_is_one_band() {
             })
             .collect()
     };
-    assert_eq!(blue(1), ".###################");
-    assert_eq!(blue(2), "####################");
+    // Edge to edge: up to the scrollbar's column, never on it.
+    assert_eq!(blue(1), ".##################.");
+    assert_eq!(blue(2), "###################.");
     // To the cursor's cell, `e`.
     assert_eq!(blue(3), "####................");
     assert_eq!(blue(4), "....................");
@@ -515,7 +522,8 @@ fn the_band_follows_the_mouse_right_of_the_text() {
                 .collect()
         };
         let (first, last) = (blue(y(&shown, "echo")), blue(y(&shown, "Checks")));
-        assert_eq!((first[0], first.last()), (50, Some(&59)), "{live}");
+        // To the right edge, the scrollbar's column (59) left out.
+        assert_eq!((first[0], first.last()), (50, Some(&58)), "{live}");
         assert_eq!(last.last(), Some(&55), "{live}");
     }
 }
@@ -604,9 +612,9 @@ fn scrolling_down_a_long_line_walks_it_once() {
         "{:?}",
         started.elapsed()
     );
-    // 77 characters a row: the gutter's `1 `, then one column kept
-    // for the cursor.
-    let column = u16::try_from(2 + 256 * 1024 % 77).unwrap();
+    // 76 characters a row: the gutter's `1 `, then one column kept
+    // for the cursor and one for the scrollbar.
+    let column = u16::try_from(2 + 256 * 1024 % 76).unwrap();
     assert_eq!(
         cursor_cell(&grid),
         Some((column, 50)),
@@ -622,7 +630,7 @@ proptest! {
     fn the_cursor_is_always_drawn_once(
         text in "[ab\t\n\r\u{1b}\u{202e}\u{200b}\u{301}日😀]{0,60}",
         moves in prop::collection::vec(0u8..6, 0..40),
-        width in 2u16..30,
+        width in 3u16..30,
         height in 3u16..12,
     ) {
         let mut ed = Editor::new(&text).unwrap();
@@ -657,7 +665,7 @@ proptest! {
     fn every_cell_maps_inside_the_text(
         text in "[ab\t\n\r\u{1b}\u{202e}\u{200b}\u{301}日😀]{0,60}",
         downs in 0usize..20,
-        width in 2u16..30,
+        width in 3u16..30,
         height in 3u16..12,
     ) {
         let mut ed = Editor::new(&text).unwrap();
@@ -693,7 +701,7 @@ proptest! {
     fn any_mouse_keeps_cursor_and_selection_valid(
         text in "[ab\t\n\r\u{202e}\u{301}日😀]{0,60}",
         events in prop::collection::vec((0u8..6, 0u16..40, 0u16..14, 0u64..600), 0..40),
-        width in 2u16..30,
+        width in 3u16..30,
         height in 3u16..12,
     ) {
         let mut ed = Editor::new(&text).unwrap();
@@ -1101,7 +1109,7 @@ fn live_inline_code_is_styled_as_in_the_viewer() {
     page.draw(&mut viewer, Rect::new(0, 0, 70, 6), 0);
     let mut ed = Editor::new(text).unwrap();
     ed.jump_to(text.len());
-    let live = drawn(&mut ed, &mut View::live(), 73, 8);
+    let live = drawn(&mut ed, &mut View::live(), 74, 8);
     for word in ["cp", "cb", "cs", "ci"] {
         let (x, y) = find(&viewer, word).unwrap();
         let want = style_at(&viewer, x, y);
@@ -1389,7 +1397,7 @@ fn live_footnotes_are_the_viewers() {
     let mut ed = Editor::new(text).unwrap();
     ed.jump_to(text.len());
     let mut view = View::live();
-    let live = drawn(&mut ed, &mut view, 73, 22);
+    let live = drawn(&mut ed, &mut view, 74, 22);
     for word in words {
         let seen = find(&viewer, word).map(|(x, y)| (x + GUTTER, y + 1));
         assert!(
@@ -1458,7 +1466,7 @@ fn live_callouts_are_the_viewers() {
     let mut ed = Editor::new(text).unwrap();
     ed.jump_to(text.len());
     let mut view = View::live();
-    let live = drawn(&mut ed, &mut view, 73, 50);
+    let live = drawn(&mut ed, &mut view, 74, 50);
     for word in words {
         let seen = find(&viewer, word).map(|(x, y)| (x + GUTTER, y + 1));
         assert!(
@@ -1503,7 +1511,7 @@ fn live_callouts_are_the_viewers() {
     // The cursor on the first line: its `[!tip]` as written, still on
     // the tint to the edge.
     ed.jump_to(3);
-    let edited = drawn(&mut ed, &mut view, 73, 30);
+    let edited = drawn(&mut ed, &mut view, 74, 30);
     assert_eq!(
         rows(&edited)[1],
         "    [!tip] Use alpha",
@@ -1569,7 +1577,7 @@ fn live_comments_are_shown_as_written() {
                     > [!secret] S\n> zulu\n\n%%\n\nafter";
     let mut ed = Editor::new(text).unwrap();
     ed.jump_to(text.len());
-    let live = drawn(&mut ed, &mut View::live(), 73, 22);
+    let live = drawn(&mut ed, &mut View::live(), 74, 22);
     let shown = rows(&live);
     assert_eq!(
         shown[1..14],
@@ -1597,7 +1605,7 @@ fn live_comments_are_shown_as_written() {
     assert!(dim("note") && dim("Gone") && dim("[!secret]"));
     assert!(!dim("before") && !dim("end") && !dim("after"));
     assert!(!shown.concat().contains("zulu"));
-    for (x, y) in (0..73).flat_map(|x| (0..22).map(move |y| (x, y))) {
+    for (x, y) in (0..74).flat_map(|x| (0..22).map(move |y| (x, y))) {
         assert_eq!(live.cell(x, y).unwrap().link(), 0, "({x}, {y})");
     }
 }
@@ -1633,7 +1641,7 @@ fn live_secrets_are_hidden_until_edited() {
     page.draw(&mut viewer, Rect::new(0, 0, 70, 20), 0);
     let mut ed = Editor::new(&text).unwrap();
     let mut view = View::live();
-    let live = drawn(&mut ed, &mut view, 73, 22);
+    let live = drawn(&mut ed, &mut view, 74, 22);
     let shown = rows(&live);
     assert_eq!(
         shown[1..10],
@@ -1659,13 +1667,13 @@ fn live_secrets_are_hidden_until_edited() {
     ] {
         assert!(!screen.contains(word), "{word}: {shown:#?}");
     }
-    for (x, y) in (0..73).flat_map(|x| (0..22).map(move |y| (x, y))) {
+    for (x, y) in (0..74).flat_map(|x| (0..22).map(move |y| (x, y))) {
         assert_eq!(live.cell(x, y).unwrap().link(), 0, "({x}, {y})");
     }
     // A press on the fixed line: the editor's, the cursor goes in.
     assert_eq!(view.mouse(&ed, MouseEvent::Press, 8, 4), Click::Editor);
     ed.jump_to(text.find("> ```").unwrap() + 2);
-    let shown = rows(&drawn(&mut ed, &mut view, 73, 22));
+    let shown = rows(&drawn(&mut ed, &mut view, 74, 22));
     assert!(shown.iter().any(|r| r.contains("zulu")), "{shown:#?}");
     assert!(shown.iter().any(|r| r.contains("whiskey")), "{shown:#?}");
     // The other one stays hidden.
@@ -2105,12 +2113,12 @@ fn live_tables_get_border_rows() {
     for _ in 0..5 {
         ed.key(Key::Down, &mut clip);
     }
-    // The box takes 9 columns: as in the viewer, it fits 10 (the
-    // last one kept for the cursor); in 9, a column would keep fewer
-    // than 3.
-    let grid = drawn(&mut ed, &mut View::live(), 10, 12);
+    // The box takes 9 columns: as in the viewer, it fits 11 (one
+    // kept for the cursor, the last the scrollbar's); in 10, a column
+    // would keep fewer than 3.
+    let grid = drawn(&mut ed, &mut View::live(), 11, 12);
     assert_eq!(body(&grid, 1), ["┌───┬───┐"]);
-    let grid = drawn(&mut ed, &mut View::live(), 9, 12);
+    let grid = drawn(&mut ed, &mut View::live(), 10, 12);
     assert_eq!(body(&grid, 1), ["| a | b"]);
 
     // After a heading (the viewer's blank row first), at the text's
@@ -2225,13 +2233,14 @@ fn line_row_is_where_the_line_starts() {
     assert_eq!(view.line_row(text, ed.cursor()), Some(2));
     assert_eq!(view.line_row(text, 8), Some(0));
     assert_eq!(view.line_row(text, 0), None, "off screen");
-    // 100 columns in rows of 19: the cursor's row is the sixth, the
-    // last of three shown.
+    // 100 columns in rows of 19 (23 less the gutter, the kept column
+    // and the scrollbar's): the cursor's row is the sixth, the last of
+    // three shown.
     let long = "x".repeat(100);
     let mut ed = Editor::new(&long).unwrap();
     ed.jump_to(100);
     let mut view = View::default();
-    drawn(&mut ed, &mut view, 22, 5);
+    drawn(&mut ed, &mut view, 23, 5);
     assert_eq!(view.line_row(&long, 100), Some(-3));
 }
 
@@ -2245,14 +2254,15 @@ fn live_wide_tables_wrap_cells_as_the_viewer() {
                     **main**, commit, and redo section three. Nothing is tagged yet. |\n\
                     | Hashes differ | Nothing was signed. |\n\nend";
     // The viewer's page 40 wide; the editor's text area too, right of
-    // the gutter and left of the kept column.
+    // the gutter and left of the kept column and the scrollbar's. The
+    // page's grid one column wider, the one `rows` leaves out.
     let page = crate::md::render::render(text, crate::md::render::Kind::Markdown, 40, true);
-    let mut viewer = Grid::new(40, 20);
+    let mut viewer = Grid::new(41, 20);
     page.draw(&mut viewer, Rect::new(0, 0, 40, 20), 0);
     let mut ed = Editor::new(text).unwrap();
     ed.jump_to(text.len());
     let mut view = View::live();
-    let live = drawn(&mut ed, &mut view, 43, 22);
+    let live = drawn(&mut ed, &mut view, 44, 22);
     let seen: Vec<String> = rows(&viewer).into_iter().take(13).collect();
     let shown: Vec<String> = rows(&live)[1..14]
         .iter()
@@ -2265,7 +2275,7 @@ fn live_wide_tables_wrap_cells_as_the_viewer() {
     assert_eq!(view.position_at(text, x, y, false), text.find("tagged"));
     // Fewer rows: the last ones, whatever row the top is.
     for height in 4..14usize {
-        let grid = drawn(&mut ed, &mut View::live(), 43, height as u16 + 2);
+        let grid = drawn(&mut ed, &mut View::live(), 44, height as u16 + 2);
         let tail = &rows(&live)[14 - height..14];
         assert_eq!(rows(&grid)[1..=height], *tail, "{height}");
     }
@@ -2570,7 +2580,7 @@ fn live_rows_are_the_viewers() {
     page.draw(&mut viewer, Rect::new(0, 0, 70, 50), 0);
     let mut ed = Editor::new(text).unwrap();
     ed.jump_to(text.len());
-    let live = drawn(&mut ed, &mut View::live(), 73, 52);
+    let live = drawn(&mut ed, &mut View::live(), 74, 52);
     for word in words {
         // The page alone: the pager puts its gutter left of it and
         // its title above.
@@ -2602,7 +2612,7 @@ fn live_properties_are_the_viewers() {
     let mut ed = Editor::new(text).unwrap();
     ed.jump_to(text.len());
     let mut view = View::live();
-    let live = drawn(&mut ed, &mut view, 73, 32);
+    let live = drawn(&mut ed, &mut view, 74, 32);
     for word in words {
         let seen = find(&viewer, word).map(|(x, y)| (x + GUTTER, y + 1));
         assert!(seen.is_some(), "{word} not in the viewer");
@@ -2611,7 +2621,7 @@ fn live_properties_are_the_viewers() {
     // The cursor on `up`: its line as written, and the closing fence;
     // the rows above stay where they were.
     ed.jump_to(text.find("up").unwrap());
-    let shown = rows(&drawn(&mut ed, &mut view, 73, 32));
+    let shown = rows(&drawn(&mut ed, &mut view, 74, 32));
     assert_eq!(
         shown[1..4],
         [
@@ -2622,7 +2632,7 @@ fn live_properties_are_the_viewers() {
     );
     assert_eq!(shown[10], "  ---");
     // Drawn from the top, the opening fence too.
-    let shown = rows(&drawn(&mut ed, &mut View::live(), 73, 32));
+    let shown = rows(&drawn(&mut ed, &mut View::live(), 74, 32));
     assert_eq!(shown[1..3], ["  ---", "  title    Zebra"]);
 }
 
@@ -2764,5 +2774,83 @@ proptest! {
             let drawn = cursor_cell(&grid).is_some() || ed.selection().is_some();
             prop_assert!(drawn, "key {k}: {:#?}", rows(&grid));
         }
+    }
+}
+
+/// The scrollbar's column on the text's rows: `↑`, the track with its
+/// thumb, `↓`; blank where no bar is drawn.
+fn bar(grid: &Grid) -> String {
+    let x = grid.width() - 1;
+    (1..grid.height() - 1)
+        .map(|y| grid.cell(x, y).unwrap().symbol())
+        .collect()
+}
+
+/// In both modes: a text longer than the screen shows a scrollbar in
+/// the last column, measured in bytes; a shorter one none. A press on
+/// an arrow scrolls as the wheel, on the track a screen; a drag of the
+/// thumb moves the screen with it, until the release; the cursor stays
+/// where it is all along.
+#[test]
+fn the_scrollbar_shows_and_scrolls_the_screen_not_the_cursor() {
+    let text: String = (1..=40).map(|i| format!("line {i:02}\n")).collect();
+    for live in [false, true] {
+        let new = || if live { View::live() } else { View::default() };
+        let mut short = Editor::new("one\ntwo").unwrap();
+        assert_eq!(bar(&drawn(&mut short, &mut new(), 30, 12)), " ".repeat(10));
+        let mut ed = Editor::new(&text).unwrap();
+        let mut view = new();
+        // Rows 1 to 10: `↑` on 1, the track on 2 to 9, `↓` on 10. A
+        // quarter of the text shown: a thumb of 2 rows at the top.
+        let grid = drawn(&mut ed, &mut view, 30, 12);
+        assert_eq!(bar(&grid), "↑┃┃││││││↓", "{live}");
+        let top = |ed: &mut Editor, view: &mut View| -> String {
+            let shown = rows(&drawn(ed, view, 30, 12));
+            shown[1].trim_start().rsplit(' ').next().unwrap().to_owned()
+        };
+        let press = |view: &mut View, ed: &Editor, event, row| {
+            assert_eq!(view.mouse(ed, event, 29, row), Click::Taken, "{live}");
+        };
+        // The arrows: three rows, as the wheel.
+        press(&mut view, &ed, MouseEvent::Press, 10);
+        assert_eq!(top(&mut ed, &mut view), "04", "{live}");
+        press(&mut view, &ed, MouseEvent::Press, 1);
+        assert_eq!(top(&mut ed, &mut view), "01", "{live}");
+        // The track below the thumb: a screen of 10 rows.
+        press(&mut view, &ed, MouseEvent::Press, 9);
+        assert_eq!(top(&mut ed, &mut view), "11", "{live}");
+        press(&mut view, &ed, MouseEvent::Press, 2);
+        assert_eq!(top(&mut ed, &mut view), "01", "{live}");
+        // The thumb held by its first row, dragged past the track's end:
+        // the last screen (the empty row after `line 40` last); past its
+        // start: the first; after the release, the editor's again.
+        press(&mut view, &ed, MouseEvent::Press, 2);
+        press(&mut view, &ed, MouseEvent::Drag, 11);
+        assert_eq!(top(&mut ed, &mut view), "32", "{live}");
+        let grid = drawn(&mut ed, &mut view, 30, 12);
+        assert!(bar(&grid).ends_with("┃┃↓"), "{live}: {}", bar(&grid));
+        press(&mut view, &ed, MouseEvent::Drag, 0);
+        assert_eq!(top(&mut ed, &mut view), "01", "{live}");
+        press(&mut view, &ed, MouseEvent::Release, 0);
+        assert_eq!(view.mouse(&ed, MouseEvent::Drag, 29, 9), Click::Editor);
+        // Halfway down the 6 rows the thumb moves on: halfway down.
+        top(&mut ed, &mut view);
+        press(&mut view, &ed, MouseEvent::Press, 2);
+        press(&mut view, &ed, MouseEvent::Drag, 5);
+        press(&mut view, &ed, MouseEvent::Release, 5);
+        assert_eq!(top(&mut ed, &mut view), "16", "{live}");
+        assert_eq!((ed.cursor(), ed.selection()), (0, None), "{live}");
+        // The thumb held, its release lost: a press on an arrow lets it
+        // go, so the next drag is the editor's.
+        let grid = drawn(&mut ed, &mut view, 30, 12);
+        let thumb = bar(&grid).chars().position(|c| c == '┃').unwrap();
+        press(
+            &mut view,
+            &ed,
+            MouseEvent::Press,
+            u16::try_from(thumb).unwrap() + 1,
+        );
+        press(&mut view, &ed, MouseEvent::Press, 10);
+        assert_eq!(view.mouse(&ed, MouseEvent::Drag, 29, 2), Click::Editor);
     }
 }

@@ -9,6 +9,7 @@ use super::*;
 use crate::md::render::LinkTarget;
 use crate::notes::{Form, Fragment, Notes};
 use crate::shell::keys::MouseEvent;
+use crate::ui::widgets::Hit;
 
 impl Pager {
     /// n: the next link (the first at or after the top row if none is
@@ -119,8 +120,10 @@ impl Pager {
     /// over a heading's row shows its marker, a press on the row folds or
     /// unfolds its section (a link in it excepted), a press on a `[[link]]` follows it as Enter
     /// does (on a web link it says to Ctrl+click), the wheel scrolls
-    /// `WHEEL_ROWS`. Anything else does nothing. A press, like a key,
-    /// clears the notice.
+    /// `WHEEL_ROWS`. On the scrollbar, a press on an arrow scrolls as the
+    /// wheel, on the track a screen, and a press on the thumb holds it
+    /// until the release: a drag moves the page with it. Anything else
+    /// does nothing. A press, like a key, clears the notice.
     pub(super) fn mouse(
         &mut self,
         event: MouseEvent,
@@ -137,9 +140,33 @@ impl Pager {
                 page.sections().iter().position(|s| s.line == line)
             })
             .filter(|_| self.backlinks.is_none());
+        let hit = self.bar.and_then(|bar| bar.hit(column, row));
         match event {
             MouseEvent::Move => self.hover = heading.map(|_| row),
+            MouseEvent::Press if hit.is_some() => {
+                self.notice = None;
+                self.web = None;
+                // Only a press on the thumb holds it.
+                self.grab = None;
+                match hit {
+                    Some(Hit::Up | Hit::Down) => {
+                        self.scroll_by(WHEEL_ROWS, hit == Some(Hit::Down));
+                    }
+                    Some(Hit::PageUp | Hit::PageDown) => {
+                        self.scroll_by(self.rows, hit == Some(Hit::PageDown));
+                    }
+                    Some(Hit::Thumb(grab)) => self.grab = Some(grab),
+                    None => {}
+                }
+            }
+            MouseEvent::Drag => {
+                if let (Some(grab), Some(bar)) = (self.grab, self.bar) {
+                    self.scroll_to_index(bar.first_at(row, grab));
+                }
+            }
+            MouseEvent::Release => self.grab = None,
             MouseEvent::Press => {
+                self.grab = None;
                 self.notice = None;
                 self.web = None;
                 let link = self

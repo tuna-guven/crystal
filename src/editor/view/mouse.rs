@@ -9,11 +9,15 @@ use super::*;
 use crate::editor::Editor;
 use crate::editor::live;
 use crate::shell::keys::MouseEvent;
+use crate::ui::widgets::Hit;
 
 impl View {
     /// The mouse, before the editor sees it: in both modes the wheel
     /// scrolls the screen, the cursor left where it is, even off screen
-    /// (not over the list of link suggestions). In live mode (steps LF2,
+    /// (not over the list of link suggestions), and so does the
+    /// scrollbar: a press on an arrow as the wheel, on the track a
+    /// screen; a press on the thumb holds it until the release, and a
+    /// drag moves the screen with it. In live mode (steps LF2,
     /// LF3), a motion report over a section heading's row shows its marker; a
     /// press in the gutter of that row folds or unfolds it; a press on a
     /// link not drawn as written is for the caller to follow. Anything
@@ -26,6 +30,46 @@ impl View {
             (MouseEvent::Press, _) => self.pointer = Some((column, column, None)),
             (MouseEvent::Drag, Some((press, _, _))) => self.pointer = Some((press, column, None)),
             _ => {}
+        }
+        let hit = self
+            .bar
+            .and_then(|bar| bar.hit(column, row))
+            .filter(|_| self.suggestion_at(column, row).is_none());
+        let text = editor.text();
+        // Only a press on the thumb holds it.
+        if event == MouseEvent::Press {
+            self.grab = None;
+        }
+        let taken = match (event, hit, self.grab, self.bar) {
+            (MouseEvent::Press, Some(Hit::Up | Hit::Down), _, _) => {
+                self.wheel(text, hit == Some(Hit::Down));
+                true
+            }
+            (MouseEvent::Press, Some(Hit::PageUp | Hit::PageDown), _, _) => {
+                self.page(text, hit == Some(Hit::PageDown));
+                true
+            }
+            (MouseEvent::Press, Some(Hit::Thumb(grab)), _, _) => {
+                self.grab = Some(grab);
+                true
+            }
+            (MouseEvent::Drag, _, Some(grab), Some(bar)) => {
+                // At the track's bottom: the text's end, however many
+                // bytes the last screen holds.
+                let at = bar.first_at(row, grab);
+                self.scroll_to(text, if bar.at_end(at) { text.len() } else { at });
+                true
+            }
+            (MouseEvent::Release, _, Some(_), _) => {
+                self.grab = None;
+                true
+            }
+            _ => false,
+        };
+        if taken {
+            self.pointer = None;
+            self.free = Some((editor.cursor(), editor.selection()));
+            return Click::Taken;
         }
         if wheel && self.suggestion_at(column, row).is_none() {
             self.pointer = None;

@@ -35,6 +35,7 @@ use crate::notes::Notes;
 use crate::shell::keys::Key;
 use crate::ui::grid::{Color, Mods, Style};
 use crate::ui::layout::Rect;
+use crate::ui::widgets::Bar;
 
 /// The title bar: the note's name in bold on the terminal's background.
 const TITLE: Style = Style::PLAIN.mods(Mods::BOLD);
@@ -146,6 +147,10 @@ pub struct Pager {
     web: Option<Zeroizing<String>>,
     /// The note whose text comes from the editor, not from the vault.
     preview: Option<usize>,
+    /// The scrollbar as last drawn, for clicks; `None` when not drawn.
+    bar: Option<Bar>,
+    /// A drag of the scrollbar's thumb: the row of the thumb it holds.
+    grab: Option<u16>,
 }
 
 impl Pager {
@@ -171,6 +176,8 @@ impl Pager {
             notice: None,
             web: None,
             preview: None,
+            bar: None,
+            grab: None,
         }
     }
 

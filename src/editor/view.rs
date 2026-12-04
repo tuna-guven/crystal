@@ -40,6 +40,12 @@
 //! walking the rows of the last frame again (`View::position_at`), the
 //! same walk drawing does: no map of cells is kept.
 //!
+//! The last column holds a scrollbar (`widgets::Bar`) while the text is
+//! longer than the screen, kept free while it is not. It measures in
+//! bytes: where the top row starts, how many the rows shown hold, the
+//! text's length. Exact at both ends and near in between; rows would be
+//! exact but cost a walk over the whole text on every frame.
+//!
 //! Scrolling works from the first row shown, so a key costs the rows on
 //! screen and the logical line around the cursor, not the whole note. The
 //! cursor's line is walked from its start on every key: linear in that
@@ -76,6 +82,7 @@ use table::draw_boxed;
 
 use crate::ui::grid::{Color, Mods, Style};
 use crate::ui::layout::Rect;
+use crate::ui::widgets::Bar;
 
 /// The title bar: the note's name in bold on the terminal's background.
 const TITLE: Style = Style::PLAIN.mods(Mods::BOLD);
@@ -198,6 +205,11 @@ pub struct View {
     /// the cursor moves. Columns only: the rows are the selection's ends',
     /// as live mode may lay the rows out anew after the press.
     pointer: Option<(u16, u16, Option<usize>)>,
+    /// The scrollbar as last drawn, in bytes of the text, for the mouse;
+    /// `None` when not drawn.
+    bar: Option<Bar>,
+    /// A drag of the scrollbar's thumb: the row of the thumb it holds.
+    grab: Option<u16>,
 }
 
 impl View {

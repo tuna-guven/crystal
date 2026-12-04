@@ -73,6 +73,62 @@ impl Pager {
         self.step(self.last_shown(), self.rows - 1, false)
     }
 
+    /// The lines the folds hide (those below each folded heading, up to
+    /// its section's end), as runs in order, overlapping ones merged.
+    /// Sorting the folds costs n log n in their number; walking the page
+    /// with `next_shown` would cost the lines times the folds, and a
+    /// note of many `[!type]-` callouts starts with as many folds.
+    fn hidden_runs(&self) -> Vec<std::ops::Range<usize>> {
+        let sections = self.page.as_ref().map_or(&[][..], Page::sections);
+        let lines = self.lines();
+        let mut folds: Vec<(usize, usize)> = self
+            .folded
+            .iter()
+            .filter_map(|&i| sections.get(i))
+            .map(|s| (s.line + 1, s.end.min(lines)))
+            .filter(|(start, end)| start < end)
+            .collect();
+        folds.sort_unstable();
+        let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
+        for (start, end) in folds {
+            match runs.last_mut() {
+                Some(last) if start <= last.end => last.end = last.end.max(end),
+                _ => runs.push(start..end),
+            }
+        }
+        runs
+    }
+
+    /// The scrollbar's measure: the top row's place among the shown
+    /// lines (from 0), and how many lines are shown, a folded section
+    /// counting as its heading.
+    pub(super) fn shown_index(&self) -> (usize, usize) {
+        let (mut before, mut hidden) = (0, 0);
+        for run in self.hidden_runs() {
+            hidden += run.len();
+            before += run.end.min(self.scroll).saturating_sub(run.start);
+        }
+        (
+            self.scroll.saturating_sub(before),
+            self.lines().saturating_sub(hidden),
+        )
+    }
+
+    /// Puts shown line `index` (from 0, as `shown_index` counts) on the
+    /// top row, within the page: where a drag of the scrollbar's thumb
+    /// goes. Each hidden run at or before the line pushes it past.
+    pub(super) fn scroll_to_index(&mut self, index: usize) {
+        let mut line = index;
+        for run in self.hidden_runs() {
+            if run.start > line {
+                break;
+            }
+            line += run.len();
+        }
+        let last = self.lines().saturating_sub(1);
+        self.scroll = self.shown_at(line.min(last)).min(self.max_scroll());
+    }
+
     /// Scrolls `count` shown lines down (or up), within the page.
     pub(super) fn scroll_by(&mut self, count: usize, down: bool) {
         self.scroll = self.step(self.scroll, count, down).min(self.max_scroll());

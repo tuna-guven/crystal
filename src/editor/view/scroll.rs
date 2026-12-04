@@ -56,6 +56,40 @@ impl View {
     /// past the last screen) or up (not before the text's first row), as
     /// the last frame laid the rows out; the cursor stays where it is.
     pub(super) fn wheel(&mut self, text: &str, down: bool) {
+        self.scroll_rows(text, WHEEL_ROWS, down);
+    }
+
+    /// A press on the scrollbar's track: a screen down or up, as the
+    /// wheel scrolls, the cursor staying where it is.
+    pub(super) fn page(&mut self, text: &str, down: bool) {
+        let rows = self.area.map_or(1, |area| usize::from(area.height));
+        self.scroll_rows(text, rows, down);
+    }
+
+    /// A drag of the scrollbar's thumb: the row holding byte `at` (or the
+    /// char boundary before it) on top, not past the last screen; the
+    /// cursor stays where it is.
+    pub(super) fn scroll_to(&mut self, text: &str, at: usize) {
+        let Some(area) = self.area else { return };
+        let (width, height) = (usize::from(area.width), usize::from(area.height));
+        let mut at = at.min(text.len());
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        let live = &self.look;
+        let last = top_for(text, text.len(), width, height, live);
+        self.top = if at >= last.line() {
+            last
+        } else if at == 0 {
+            live.first_row(0)
+        } else {
+            row_start(text, RowStart::text(at), width, live)
+        };
+    }
+
+    /// `count` rows down (not past the last screen) or up (not before the
+    /// text's first row), as the last frame laid the rows out.
+    fn scroll_rows(&mut self, text: &str, count: usize, down: bool) {
         let Some(area) = self.area else { return };
         if !text.is_char_boundary(self.top.line()) {
             return;
@@ -64,8 +98,8 @@ impl View {
         let live = &self.look;
         let shown = self::rows(text, self.top, width, live);
         if down {
-            let starts: Vec<RowStart> = shown.take(height + WHEEL_ROWS).map(|(s, _)| s).collect();
-            let step = starts.len().saturating_sub(height).min(WHEEL_ROWS);
+            let starts: Vec<RowStart> = shown.take(height + count).map(|(s, _)| s).collect();
+            let step = starts.len().saturating_sub(height).min(count);
             if let Some(&top) = starts.get(step) {
                 self.top = top;
             }
@@ -80,7 +114,7 @@ impl View {
             else {
                 return;
             };
-            self.top = top_for(text, anchor, width, drawn + WHEEL_ROWS + 1, live);
+            self.top = top_for(text, anchor, width, drawn + count + 1, live);
         }
     }
 
