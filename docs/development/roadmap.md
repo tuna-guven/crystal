@@ -19,7 +19,7 @@
 | PQ age crate, post-quantum vault | Done (steps PQ0 to PQ27 below, decision 0093): the `age` crate 0.13.0 replaces `src/age_v1/`; the vault key is a hybrid ML-KEM-768 + X25519 identity; Go age v1.4.0 opens Crystal's files and Crystal opens Go age's, both ways |
 | DH Vaults in `~/.crystal` | Done (steps DH0 to DH7 below, decision 0095): vaults move from `~/.local/share/crystal` to `~/.crystal`; the state stays in `~/.local/state/crystal` |
 | EM Errors name their cause | Done (steps EM0 to EM8 below): every age error, Crystal error and panic says what really happened, in one sentence |
-| BW Word passphrases | Done (steps BW0 to BW6 below): the generated passphrase is age's format, 10 BIP39 words |
+| BW Word passphrases | Done (steps BW0 to BW6 below): the generated passphrase is 10 BIP39 words joined by spaces |
 
 What runs today: `crystal init NAME` creates a vault in
 `~/.crystal/NAME` (decision 0095) (a passphrase and no recovery code, decision
@@ -54,9 +54,11 @@ Crockford base32. age makes it in `age::cli_common::Passphrase::random`
 pulling in process spawning and a second prompt for no security gain.
 Crystal makes the same format itself. Decided with the user:
 
-- Exactly age's format: 10 words from the BIP39 English list, all
-  lower case, joined by `-`, such as
-  `orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel`.
+- age's format, but with spaces between the words (the user's change
+  after BW6: age seals any text, so `age -d` opens the file with the
+  words as shown; only `age -p`'s suggestions use hyphens): 10 words
+  from the BIP39 English list, all lower case, such as
+  `orbit velvet cable plunge mixed sugar vacant rookie glove tunnel`.
   2048 = 2^11 words, so 110 bits (Crockford gave 100). At most 89 bytes
   (words are 3 to 8 letters).
 - The list is age 0.13.0's `assets/bip39-english.txt`, copied to
@@ -81,10 +83,11 @@ Crystal makes the same format itself. Decided with the user:
   0, I and L as 1) and its tests. A Crockford code typed exactly as
   shown still opens through the as-typed fallback; nothing else names it.
 - Shown on one line, exactly as sealed, between the same texts as now
-  ("Case, spaces and hyphens do not matter when typed" stays true); a
+  (the hint reads "case does not matter and hyphens may replace
+  spaces"); a
   narrow terminal wraps it itself, so a copy stays one line. Only the
   canonical form is ever written to the screen (`shown_code` keeps
-  that check: 10 list words and 9 hyphens, nothing else).
+  that check: 10 list words and 9 spaces, nothing else).
 - Everything else of 0083 stays: generated only, no type-back, shown
   once until Enter on the alternate screen for at most 5 minutes, Esc or
   the limit writes nothing, `passwd` checks the current passphrase
@@ -99,7 +102,7 @@ Crystal makes the same format itself. Decided with the user:
 | Step | Files | What |
 | --- | --- | --- |
 | BW0 (done) | `docs/development/roadmap.md` | This roadmap |
-| BW1 (done) | `docs/decisions.md` | Decision 0097: the generated passphrase is age's format, 10 BIP39 English words; 0083 deleted, 0097 stating all of it still in force; links to 0083 in other entries point at 0097 |
+| BW1 (done) | `docs/decisions.md` | Decision 0097: the generated passphrase is 10 BIP39 English words, as age makes them, joined by spaces; 0083 deleted, 0097 stating all of it still in force; links to 0083 in other entries point at 0097 |
 | BW2 (done) | `src/crypto/bip39-english.txt`, `src/crypto.rs` | The list; `Passphrase::generate` (14 bytes, 11 bits a word), `normalized` (case and separators), `shown_code` (canonical form only); `CROCKFORD`, `CODE_SYMBOLS`, `CODE_GROUP` replaced by `WORDS`, `WORD_COUNT`, `MAX_LEN` |
 | BW3 (done) | `src/crypto/tests.rs`, `src/unlock/tests.rs` | The list's shape; generated passphrases are canonical, 10 list words, distinct across draws; the bit split covers indices 0 and 2047; normalization cases and its proptests; unlock opens a passphrase typed in upper case or with spaces |
 | BW4 (done) | `src/lib.rs`, `src/unlock.rs`, `src/term/prompt.rs`, `tests/common/mod.rs`, `tests/vault.rs`, `tests/startup.rs` | Comments and texts (decision 0097); the pty helper finds the shown words; pty tests init, unlock and passwd with them |
@@ -111,15 +114,15 @@ value; the bit-split test sets each of the 110 bits alone and sees
 exactly one word change by that bit's weight. The Go age round trips
 (`scripts/check-go-age.sh`) now use a passphrase in this form, so Go age
 opening a Crystal scrypt file with one is checked; 3 of 3 pass. The
-screen's hint now reads "case does not matter and spaces may replace
-hyphens" (words need a separator). Security review: the draw is 14
+screen's hint now reads "case does not matter and hyphens may replace
+spaces" (words need a separator). Security review: the draw is 14
 kernel bytes, a `getrandom` failure stops `init` and `passwd` with its
 errno before anything is shown or written; each word index is 11 bits,
 uniform over 2048, none shared; the random bytes and both outputs are
 `Zeroizing`, sized for 89 bytes before the first push (generate writes
-at most 10 words of 8 letters and 9 hyphens; normalize checks the word
+at most 10 words of 8 letters and 9 spaces; normalize checks the word
 count and length before each push), so no reallocation copies a
-passphrase; only 10 list words joined by hyphens can reach the screen;
+passphrase; only 10 list words joined by spaces can reach the screen;
 typed input is lower-cased straight into the wiped buffer; the word
 lookup's timing depends on the typed words, observable only by a
 same-user process, which cannot attach (not dumpable). No dependency,

@@ -49,12 +49,12 @@ fn word_list_has_the_bip39_shape() {
     assert_eq!(prefixes.len(), words.len());
 }
 
-// decision 0097: age's format, 10 list words joined by hyphens.
+// decision 0097: as age makes them, 10 list words, joined by spaces.
 #[test]
 fn generated_passphrase_has_ages_form() {
     let code = Passphrase::generate().unwrap();
     let shown = text(&code);
-    let words: Vec<&str> = shown.split('-').collect();
+    let words: Vec<&str> = shown.split(' ').collect();
     assert_eq!(words.len(), WORD_COUNT);
     assert!(words.iter().all(|w| is_word(w.as_bytes())), "{shown}");
     assert!(shown.len() <= MAX_LEN);
@@ -99,17 +99,17 @@ fn eleven_bits_split_the_draw_exactly() {
 fn only_a_generated_passphrase_is_shown() {
     let code = Passphrase::generate().unwrap();
     assert_eq!(code.shown_code(), Some(bytes(&code)));
-    let shown = "orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel";
+    let shown = "orbit velvet cable plunge mixed sugar vacant rookie glove tunnel";
     assert_eq!(pass(shown).shown_code(), Some(shown.as_bytes()));
     for typed in [
-        "Orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel",
-        "orbit velvet cable plunge mixed sugar vacant rookie glove tunnel",
-        "orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove",
-        "orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel-zoo",
-        "orbit--velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel",
-        "orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel-",
-        "orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunne\x1b",
-        "orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnelx",
+        "Orbit velvet cable plunge mixed sugar vacant rookie glove tunnel",
+        "orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel",
+        "orbit velvet cable plunge mixed sugar vacant rookie glove",
+        "orbit velvet cable plunge mixed sugar vacant rookie glove tunnel zoo",
+        "orbit  velvet cable plunge mixed sugar vacant rookie glove tunnel",
+        "orbit velvet cable plunge mixed sugar vacant rookie glove tunnel ",
+        "orbit velvet cable plunge mixed sugar vacant rookie glove tunne\x1b",
+        "orbit velvet cable plunge mixed sugar vacant rookie glove tunnelx",
         "7KQM-3XHV-R9TD-2BWN-QF8A",
     ] {
         assert_eq!(pass(typed).shown_code(), None, "{typed}");
@@ -118,25 +118,25 @@ fn only_a_generated_passphrase_is_shown() {
 
 #[test]
 fn normalized_reads_words_typed_another_way() {
-    let shown = "orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel";
+    let shown = "orbit velvet cable plunge mixed sugar vacant rookie glove tunnel";
     let typed = |s: &str| pass(s).normalized().map(|p| text(&p).to_owned());
     assert_eq!(typed(shown), None, "already as generated");
     for other in [
-        "ORBIT-VELVET-CABLE-PLUNGE-MIXED-SUGAR-VACANT-ROOKIE-GLOVE-TUNNEL",
-        "orbit velvet cable plunge mixed sugar vacant rookie glove tunnel",
-        "  Orbit  Velvet - cable plunge-mixed sugar vacant rookie glove tunnel -",
-        "orbit--velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel",
+        "ORBIT VELVET CABLE PLUNGE MIXED SUGAR VACANT ROOKIE GLOVE TUNNEL",
+        "orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel",
+        "--Orbit--Velvet- -cable-plunge mixed-sugar-vacant-rookie-glove-tunnel- ",
+        "orbit  velvet cable plunge mixed sugar vacant rookie glove tunnel",
     ] {
         assert_eq!(typed(other).as_deref(), Some(shown), "{other}");
     }
     // Not 10 list words: tried as typed only.
     for other in [
-        "orbit velvet cable plunge mixed sugar vacant rookie glove",
-        "orbit velvet cable plunge mixed sugar vacant rookie glove tunnel zoo",
-        "orbit velvet cable plunge mixed sugar vacant rookie glove tunnelx",
-        "orbitvelvet cable plunge mixed sugar vacant rookie glove tunnel",
-        "orbit_velvet cable plunge mixed sugar vacant rookie glove tunnel",
-        "orbit\tvelvet cable plunge mixed sugar vacant rookie glove tunnel",
+        "orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove",
+        "orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel-zoo",
+        "orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnelx",
+        "orbitvelvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel",
+        "orbit_velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel",
+        "orbit\tvelvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel",
         "orbi velvet cable plunge mixed sugar vacant rookie glove tunnel",
         "Ärbit velvet cable plunge mixed sugar vacant rookie glove tunnel",
         "7KQM-3XHV-R9TD-2BWN-QF8A",
@@ -159,7 +159,7 @@ proptest! {
         let code = Passphrase::generate().unwrap();
         prop_assert!(code.normalized().is_none());
         let mut typed = String::new();
-        for (i, w) in text(&code).split('-').enumerate() {
+        for (i, w) in text(&code).split(' ').enumerate() {
             if i > 0 {
                 typed.push_str(&separators[i - 1]);
             }

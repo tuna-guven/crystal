@@ -34,7 +34,7 @@ Vaults live in one fixed place, `~/.crystal/NAME`, and are opened by name ([deci
 **`crystal init NAME`** (`init.rs`, [decision 0022](../decisions.md#0022), [decision 0078](../decisions.md#0078)) creates nothing until everything is known:
 
 1. `~/.crystal` is opened, or created (0700) if missing, with the checks under [Vault directory](#vault-directory); `NAME` must not exist in it, not even as a symlink.
-2. A new passphrase is generated and shown until Enter: age's format, 10 BIP39 English words joined by hyphens, 110 bits ([decision 0097](../decisions.md#0097)). Esc, or 5 minutes without Enter, stops here.
+2. A new passphrase is generated and shown until Enter: 10 BIP39 English words joined by spaces, as age makes them, 110 bits ([decision 0097](../decisions.md#0097)). Esc, or 5 minutes without Enter, stops here.
 3. Created, in order: the vault directory (0700), `VERSION`, a new identity and random `vault_id`, `identity.age`, and an empty `vault.age` at generation 1 (each 0600, through the atomic writer). The finished directory must pass the full vault check; then `NAME.pin` and the rollback counter are written.
 
 If a step in 3 fails, the files, the vault directory and the pin are removed again, and the error says so. `~/.crystal` itself is created before the prompts, like the state directory, and stays; a directory that existed before is never removed.

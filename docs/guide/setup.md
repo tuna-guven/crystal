@@ -150,9 +150,9 @@ crystal init diary
 
 `crystal init` first checks that `~/.crystal/diary` does not
 exist yet. Then it shows **the vault's passphrase**, made by Crystal
-([decision 0097](../decisions.md#0097)): ten words, in the format age
-itself generates, such as
-`orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel`. It
+([decision 0097](../decisions.md#0097)): ten words from the list age
+itself draws from, such as
+`orbit velvet cable plunge mixed sugar vacant rookie glove tunnel`. It
 protects this vault's
 `identity.age`, which travels with the vault, so anyone with a copy can
 guess offline; 110 random bits put that out of reach. Each vault gets its

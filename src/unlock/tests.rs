@@ -124,11 +124,11 @@ fn refuses_wrong_passphrase_and_unknown_name() {
 #[test]
 fn a_generated_passphrase_opens_however_it_is_typed() {
     let world = World::new("code");
-    let shown = "orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel";
+    let shown = "orbit velvet cable plunge mixed sugar vacant rookie glove tunnel";
     world.init_with("diary", &pass(shown));
     for typed in [
         shown,
-        "ORBIT VELVET CABLE PLUNGE MIXED SUGAR VACANT ROOKIE GLOVE TUNNEL",
+        "ORBIT-VELVET-CABLE-PLUNGE-MIXED-SUGAR-VACANT-ROOKIE-GLOVE-TUNNEL",
         " orbit velvet-cable plunge mixed sugar vacant rookie glove tunnel ",
     ] {
         assert!(world.unlock("diary", typed).is_ok(), "{typed}");
@@ -137,7 +137,7 @@ fn a_generated_passphrase_opens_however_it_is_typed() {
         world
             .unlock(
                 "diary",
-                "orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-zoo"
+                "orbit velvet cable plunge mixed sugar vacant rookie glove zoo"
             )
             .err(),
         Some(UnlockError::Identity(CryptoError::WrongPassphrase))
@@ -145,18 +145,18 @@ fn a_generated_passphrase_opens_however_it_is_typed() {
 }
 
 // A passphrase chosen by hand that happens to read as generated words
-// (only spaces) opens as typed, after the generated form fails.
+// (with hyphens) opens as typed, after the generated form fails.
 #[test]
 fn a_hand_chosen_passphrase_that_reads_as_a_code_opens() {
     let world = World::new("old");
-    let chosen = "orbit velvet cable plunge mixed sugar vacant rookie glove tunnel";
+    let chosen = "orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel";
     world.init_with("diary", &pass(chosen));
     assert!(world.unlock("diary", chosen).is_ok());
     assert_eq!(
         world
             .unlock(
                 "diary",
-                "orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel"
+                "orbit velvet cable plunge mixed sugar vacant rookie glove tunnel"
             )
             .err(),
         Some(UnlockError::Identity(CryptoError::WrongPassphrase))
@@ -170,7 +170,7 @@ fn check_passphrase_before_passwd() {
     let world = World::new("check");
     world.init_with(
         "diary",
-        &pass("orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel"),
+        &pass("orbit velvet cable plunge mixed sugar vacant rookie glove tunnel"),
     );
     let dir = open_vault_dir(&world.data, &name("diary")).unwrap();
     assert_eq!(

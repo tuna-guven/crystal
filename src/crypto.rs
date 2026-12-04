@@ -79,7 +79,7 @@ const MAX_WORD_LEN: usize = 8;
 /// Random bytes drawn for one passphrase: 112 bits, of which 110 are used.
 const RANDOM_BYTES: usize = (WORD_COUNT * WORD_BITS).div_ceil(8);
 
-/// The longest passphrase: 10 words of 8 letters and 9 hyphens.
+/// The longest passphrase: 10 words of 8 letters and 9 spaces.
 const MAX_LEN: usize = WORD_COUNT * MAX_WORD_LEN + WORD_COUNT - 1;
 
 /// The word at `index` in the list; None past its end.
@@ -364,9 +364,10 @@ impl Passphrase {
         Some(SecretString::from(text.to_owned()))
     }
 
-    /// A new passphrase in age's format (decision 0097): `WORD_COUNT`
-    /// words of the BIP39 English list, lower case, joined by `-`, such as
-    /// `orbit-velvet-cable-plunge-mixed-sugar-vacant-rookie-glove-tunnel`.
+    /// A new passphrase as age makes them (decision 0097), with spaces
+    /// between the words: `WORD_COUNT` words of the BIP39 English list,
+    /// lower case, such as
+    /// `orbit velvet cable plunge mixed sugar vacant rookie glove tunnel`.
     /// 14 bytes from the kernel's generator are read as a bit string, 11
     /// bits a word: 2048 is a power of two, so every word is equally
     /// likely. Both buffers are wiped; the output is sized for the longest
@@ -377,7 +378,7 @@ impl Passphrase {
         let mut words = Zeroizing::new(Vec::with_capacity(MAX_LEN));
         for i in 0..WORD_COUNT {
             if i > 0 {
-                words.push(b'-');
+                words.push(b' ');
             }
             // Never None: the index is below 2048, the list's length.
             let picked = word(eleven_bits(&random, i * WORD_BITS)).ok_or(Errno::INVAL)?;
@@ -401,7 +402,7 @@ impl Passphrase {
                 return None;
             }
             if count > 0 {
-                words.push(b'-');
+                words.push(b' ');
             }
             let start = words.len();
             words.extend(typed_word.iter().map(u8::to_ascii_lowercase));
@@ -414,12 +415,12 @@ impl Passphrase {
     }
 
     /// The bytes to show, only for a passphrase as generated (10 list
-    /// words joined by single hyphens): a typed passphrase can never reach
+    /// words joined by single spaces): a typed passphrase can never reach
     /// the screen through this, and nothing shown can be a terminal
     /// control.
     pub fn shown_code(&self) -> Option<&[u8]> {
         let mut parts = 0;
-        let shown = self.0.split(|b| *b == b'-').all(|w| {
+        let shown = self.0.split(|b| *b == b' ').all(|w| {
             parts += 1;
             is_word(w)
         }) && parts == WORD_COUNT;

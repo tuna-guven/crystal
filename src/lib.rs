@@ -402,7 +402,7 @@ const PROMPT: &str = "Passphrase: ";
 const NEW_CODE_BEFORE: &str = "The passphrase for this vault, made by Crystal:\r\n\r\n    ";
 const NEW_CODE_AFTER: &str = "\r\n\r\nStore it in your password manager now: it is the only \
                               way into the vault,\r\nand it is not shown again. When typed, case \
-                              does not matter and spaces may replace hyphens.\r\n\r\nEnter continues; Esc \
+                              does not matter and hyphens may replace spaces.\r\n\r\nEnter continues; Esc \
                               cancels and changes nothing.";
 
 /// A new passphrase (decision 0097): generated, then shown until Enter,

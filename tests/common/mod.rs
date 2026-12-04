@@ -150,13 +150,14 @@ pub fn init_steps() -> Vec<(&'static str, Vec<u8>)> {
     vec![(NEW_CODE, b"\r".to_vec())]
 }
 
-/// The new passphrase in `output`: the first run of 10 lower-case words
-/// of 3 to 8 letters joined by hyphens, age's format (decision 0097).
+/// The new passphrase in `output`: the first line holding only 10
+/// lower-case words of 3 to 8 letters joined by spaces (decision 0097).
 pub fn shown_code(output: &str) -> String {
     let is_word = |w: &str| (3..=8).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_lowercase());
     let found = output
-        .split(|c: char| !(c.is_ascii_lowercase() || c == '-'))
-        .find(|run| run.split('-').count() == 10 && run.split('-').all(is_word));
+        .split(|c: char| !(c.is_ascii_lowercase() || c == ' '))
+        .map(str::trim)
+        .find(|run| run.split(' ').count() == 10 && run.split(' ').all(is_word));
     found
         .unwrap_or_else(|| panic!("no passphrase shown: {output:?}"))
         .to_owned()

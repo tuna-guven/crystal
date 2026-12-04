@@ -573,7 +573,7 @@ fn a_vault_copied_to_another_device_opens_there() {
 /// decision 0097: init shows a generated passphrase, 10 words in age's
 /// format, and asks nothing else: no choice, no repeat, no recovery code
 /// (roadmap K0), and no `identity.backup.age`. It unlocks, also typed in
-/// upper case with spaces between the words.
+/// upper case with hyphens between the words.
 #[test]
 fn init_shows_a_generated_passphrase() {
     let home = private_home("init_code");
@@ -582,7 +582,7 @@ fn init_shows_a_generated_passphrase() {
     assert!(!dir.join("identity.backup.age").exists());
     let output = unlock_ok(&home, "diary", &pass);
     assert!(!output.contains(&pass), "{output}");
-    let typed = pass.replace('-', " ").to_uppercase();
+    let typed = pass.replace(' ', "-").to_uppercase();
     unlock_ok(&home, "diary", &typed);
 }
 

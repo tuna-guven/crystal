@@ -1370,12 +1370,12 @@ and header MAC are secure against an attacker who sees which check
 failed. Nothing catches a panic, and no error is dropped unseen
 ([0093](#0093)).
 
-## 0097 Crystal generates every new passphrase, in age's format {#0097}
+## 0097 Crystal generates every new passphrase: 10 BIP39 words {#0097}
 
 *2026-12-04.* Replaces 0083. Attempt limits cannot stop guessing of a
 copied `identity.age`, so `init` and `passwd` make the passphrase
-instead of asking: age's format (what `age -p` offers), 10 words from
-the BIP39 English list, lower case, joined by `-` (110 bits). The list
+instead of asking: 10 words from the BIP39 English list, lower case,
+as `age -p` makes them but joined by spaces, not hyphens (110 bits). The list
 is embedded (SHA-256 `2f5eed53…b24dbda`, the published list), each word
 drawn from 11 bits of 14 `getrandom` bytes, without bias; age's
 `cli-common` feature, which has a generator, is not used, as it brings
