@@ -27,7 +27,7 @@ Matches the [startup order](startup.md).
 
 1. Process hardening (section 4; [startup](startup.md) steps 1 to 4).
 2. Open `/dev/tty` directly and require a real terminal (step 5).
-3. Parse arguments (step 6): a vault name, not a path. Open `~/.local/share/crystal` and then `NAME` relative to it ([decision 0078](../decisions.md#0078)), and the state directory, as `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC` fds, and read `VERSION` (step 7). Paths are not canonicalized: the fds are what Crystal uses, and the vault and state fds are reused as the Landlock rule fds.
+3. Parse arguments (step 6): a vault name, not a path. Open `~/.crystal` and then `NAME` relative to it ([decision 0078](../decisions.md#0078)), and the state directory, as `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC` fds, and read `VERSION` (step 7). Paths are not canonicalized: the fds are what Crystal uses, and the vault and state fds are reused as the Landlock rule fds.
 4. Enter raw mode and the alternate screen on the `/dev/tty` fd.
 5. Apply Landlock (section 5; step 8).
 6. Apply the seccomp filter (section 6; step 9). Requires no_new_privs, which step 1 already set.
@@ -79,7 +79,7 @@ Rules (path beneath, from the directory fds opened at startup):
 
 | Path | Rights |
 |------|--------|
-| The opened vault, `~/.local/share/crystal/NAME` (not all of `~/.local/share/crystal`) | READ_FILE, READ_DIR, WRITE_FILE, TRUNCATE, MAKE_REG, REMOVE_FILE |
+| The opened vault, `~/.crystal/NAME` (not all of `~/.crystal`) | READ_FILE, READ_DIR, WRITE_FILE, TRUNCATE, MAKE_REG, REMOVE_FILE |
 | State dir (`~/.local/state/crystal`) | READ_FILE, READ_DIR, WRITE_FILE, TRUNCATE, MAKE_REG, REMOVE_FILE |
 | Extra read-only paths | Only those proven necessary in log mode (section 6), e.g. `/etc/localtime` |
 
@@ -133,7 +133,7 @@ Directory: `packaging/selinux/` containing `crystal.te`, `crystal.fc`, `crystal.
 
 - `crystal_t`: process domain (`userdom_user_application_domain`).
 - `crystal_exec_t`: label for `~/.local/bin/crystal`, a per-user install ([Installation](../guide/installation.md)). GNU `install` labels a new file from the loaded policy, so an install after the module is loaded gets `crystal_exec_t`; one made before keeps `home_bin_t`. `home_bin_t` is a *customizable type*, which a plain `restorecon` never changes, so every install MUST be followed by `restorecon -F ~/.local/bin/crystal`, before the optional `chattr +i` (an immutable file cannot be relabeled); otherwise Crystal silently runs outside `crystal_t` ([Setup, Installing](../guide/setup.md#installing)). The label is not an integrity check: a same-user process that can relabel files can also label a fake binary `crystal_exec_t`. That fake then runs confined in `crystal_t`, which limits it but does not stop it asking for the passphrase. Integrity comes from the optional immutable flag.
-- `crystal_vault_t`: label for `~/.local/share/crystal` and everything under it.
+- `crystal_vault_t`: label for `~/.crystal` and everything under it.
 - `crystal_state_t`: label for `~/.local/state/crystal`.
 - No config type: Crystal reads no config file; settings will live inside `vault.age` ([decision 0078](../decisions.md#0078)).
 
@@ -143,9 +143,9 @@ Every rule was checked against what the code does; `audit2allow` output was neve
 
 - Domain transition `unconfined_t` -> `crystal_t` on exec of `crystal_exec_t` (`unconfined_run_to`), with use of the user's terminals (`/dev/tty`, `user_devpts_t`) and the shell's inherited fds.
 - The process: `setrlimit` (core and memlock limits), `sigstop` and `signal` to itself (the suspend), its own signal pipes, and listing its own `/proc/self/fd` (the inherited-fd check before the sandbox).
-- The walk from `HOME`: `search` and `getattr` only on `user_home_dir_t`, `gconf_home_t` (`~/.local`, `~/.local/state`) and `data_home_t` (`~/.local/share`). Crystal opens these with `O_PATH` and never lists them, so no `read` is granted: `crystal_t` cannot list anything outside its two trees.
+- The walk from `HOME`: `search` only on `user_home_dir_t`, `search` and `getattr` on `gconf_home_t` (`~/.local`, `~/.local/state`); `~/.crystal` sits directly in `HOME` ([decision 0095](../decisions.md#0095)). Crystal opens these with `O_PATH` and never lists them, so no `read` is granted: `crystal_t` cannot list anything outside its two trees.
 - Manage dirs and files of `crystal_vault_t` and `crystal_state_t` (reads, atomic writes, `crystal init` and `crystal rm`).
-- Creating `~/.local/share/crystal` and `~/.local/state/crystal`: `write` and `add_name` on the parent plus a named `type_transition` to `crystal_vault_t` or `crystal_state_t`. Creating anything else there needs `create` on another type, which `crystal_t` lacks; there is no `read` or `remove_name`, so nothing there can be listed, renamed or removed. `filetrans_pattern` is not used: it grants full read and write on the parent. Missing parents (`~/.local`, `share`, `state`) are not created under this policy.
+- Creating `~/.crystal` and `~/.local/state/crystal`: `write` and `add_name` on the parent (`HOME`, `user_home_dir_t`; `~/.local/state`, `gconf_home_t`) plus a named `type_transition` to `crystal_vault_t` for `.crystal` or `crystal_state_t` for `crystal`. Creating anything else there needs `create` on the parent's type, which `crystal_t` lacks; there is no `read` or `remove_name`, so nothing in `HOME` or `~/.local/state` can be listed, renamed or removed. `filetrans_pattern` and `userdom_user_home_dir_filetrans` are not used: they grant full read and write on the parent. Missing parents of the state (`~/.local`, `state`) are not created under this policy.
 - Deny by omission: all network classes, `execute` on anything (no plugin until Phase 8), every other file in the home directory, D-Bus, X11/Wayland sockets, `ptrace`, `userns_create`, `execmem`. No `unconfined_domain()` and no broad `*_home_t` macros.
 - Phase 8 only: executing the age plugin for hardware-key unlock, as narrowly as possible (one plugin type, no transition to anything broader). Crystal sets `PR_SET_NO_NEW_PRIVS` in startup step 2, so a transition to a plugin domain needs `nnp_transition` or a bounded plugin domain.
 
@@ -153,11 +153,11 @@ Every rule was checked against what the code does; `audit2allow` output was neve
 
 ```
 HOME_DIR/\.local/bin/crystal              --  gen_context(system_u:object_r:crystal_exec_t,s0)
-HOME_DIR/\.local/share/crystal(/.*)?          gen_context(system_u:object_r:crystal_vault_t,s0)
+HOME_DIR/\.crystal(/.*)?                      gen_context(system_u:object_r:crystal_vault_t,s0)
 HOME_DIR/\.local/state/crystal(/.*)?          gen_context(system_u:object_r:crystal_state_t,s0)
 ```
 
-Vaults exist only in `~/.local/share/crystal`, so the static rule covers every vault; no per-vault `semanage` rule is ever needed.
+Vaults exist only in `~/.crystal`, so the static rule covers every vault; no per-vault `semanage` rule is ever needed.
 
 ### 7.4 Building, installing, checking
 
@@ -171,7 +171,7 @@ Installing and checking need root (`run0`, or a root shell):
 
 ```sh
 semodule -i crystal.pp
-restorecon -RFv ~/.local/bin/crystal ~/.local/share/crystal ~/.local/state/crystal
+restorecon -RFv ~/.local/bin/crystal ~/.crystal ~/.local/state/crystal
 semanage permissive -a crystal_t     # while developing only
 # exercise a full session, then list each distinct denial once:
 ausearch -m AVC,USER_AVC -c crystal -i -ts <start time>
@@ -193,7 +193,7 @@ What it does:
 - Checks the name with Crystal's own rule (1 to 64 of `A-Z a-z 0-9 - _`, starting with a letter or digit) before using it in a path, so a bad name binds nothing; then requires the vault and `~/.local/state/crystal` to exist. It never creates them: a directory made by the shell would get the wrong SELinux label (`crystal init` creates both).
 - `--unshare-all --die-with-parent`: new user, PID, network, IPC, UTS and cgroup namespaces.
 - `--clearenv --setenv HOME`: Crystal reads only `HOME` (its environment allowlist).
-- Binds `~/.local/bin/crystal` read-only, `--proc /proc` (the inherited-fd check reads `/proc/self/fd`) and `--dev /dev` (`/dev/tty`); recreates an empty `~/.local/share/crystal` with mode 0700 (`--perms 0700 --dir`) and binds into it only this vault, plus the state directory. The other vaults do not exist inside the sandbox.
+- Binds `~/.local/bin/crystal` read-only, `--proc /proc` (the inherited-fd check reads `/proc/self/fd`) and `--dev /dev` (`/dev/tty`); recreates an empty `~/.crystal` with mode 0700 (`--perms 0700 --dir`) and binds into it only this vault, plus the state directory. The other vaults do not exist inside the sandbox.
 - No `/tmp`, no `/etc`, no D-Bus, Wayland, X11 or audio sockets. `--new-session` is not used: it breaks job control, and `TIOCSTI` is killed by seccomp (section 6). `RLIMIT_MEMLOCK` is inherited, so the [Setup](../guide/setup.md) limit still applies.
 - Opens existing vaults only; run `crystal init` and `rm` directly.
 
@@ -211,7 +211,7 @@ Status checks are made by the test process from outside, through `/proc/<pid>/st
 
 - [x] Reading `$HOME/.ssh/id_ed25519` (a fixture in the test's temporary HOME) fails with `EACCES` (`reading_outside_the_vault_is_denied`)
 - [x] Writing outside the vault and state dirs fails with `EACCES`, and nothing appears (`writing_outside_the_vault_is_denied`)
-- [x] Another vault in the same `~/.local/share/crystal` is unreachable (`another_vault_is_unreachable`). Mutation-checked: without Landlock all three report `ALLOWED`
+- [x] Another vault in the same `~/.crystal` is unreachable (`another_vault_is_unreachable`). Mutation-checked: without Landlock all three report `ALLOWED`
 - [x] `socket(AF_INET, ...)` is killed (`seccomp_kills_forbidden_syscalls`), and denied by Landlock alone (`landlock_alone_stops_network_signals_and_exec`, `EACCES`)
 - [x] Binding a UDP socket to `127.0.0.1` (any port) fails under Landlock alone with `EACCES` (`landlock-udp`, ABI 10); a connect or send would bind first and need the same right. Mutation-checked: with the ruleset at ABI 9 the bind was `ALLOWED` and the test failed ([decision 0077](../decisions.md#0077))
 - [x] Connecting to a pathname UNIX socket (a live fixture socket the test itself can connect to) fails under Landlock alone with `EACCES`; with seccomp, `socket` dies first

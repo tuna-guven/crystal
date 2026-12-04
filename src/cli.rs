@@ -18,7 +18,7 @@ usage: crystal unlock NAME        open the vault NAME
        crystal passwd NAME        change the passphrase (and the vault's key)
        crystal rm NAME            delete a vault for good
        crystal help
-Vaults live in ~/.local/share/crystal.";
+Vaults live in ~/.crystal.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {

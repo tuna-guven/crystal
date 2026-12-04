@@ -47,7 +47,7 @@ One process, one crypto boundary: everything above the age layer handles plainte
                                      |  ciphertext only
                                      v
                   +------------------------------------+
-                  | ~/.local/share/crystal/NAME        |
+                  | ~/.crystal/NAME                    |
                   | vault.age and identity*.age only   |
                   +------------------------------------+
                                      |  copied, never decrypted

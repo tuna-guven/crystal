@@ -73,7 +73,7 @@ impl fmt::Display for Removed {
             Self::KeptOthers(n) => write!(
                 f,
                 "The vault's files were deleted. {n} other file(s) that Crystal did not make are \
-                 still in its directory in ~/.local/share/crystal, so the directory stays."
+                 still in its directory in ~/.crystal, so the directory stays."
             ),
         }
     }
@@ -179,7 +179,7 @@ mod tests {
         }
 
         fn vault(&self, n: &str) -> PathBuf {
-            self.home.join(".local/share/crystal").join(n)
+            self.home.join(".crystal").join(n)
         }
 
         fn state_files(&self) -> Vec<String> {

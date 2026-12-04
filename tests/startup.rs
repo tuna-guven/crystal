@@ -5,7 +5,7 @@
 //! message instead.
 //!
 //! Every run gets its own HOME under cargo's test directory, so the tests
-//! never create or touch the real ~/.local/share/crystal or
+//! never create or touch the real ~/.crystal or
 //! ~/.local/state/crystal.
 
 mod common;
@@ -16,16 +16,14 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// Creates HOME/.local/share/crystal, every level 0700, without a vault:
+/// Creates HOME/.crystal, mode 0700, without a vault:
 /// enough for startup steps 1 to 7. Tests of those steps, signals and the
 /// terminal guard pass the debug-only `--skip-unlock-for-test`, so they
 /// reach the guard without a vault; tests/vault.rs covers unlock.
 fn make_data_dir(home: &Path) {
-    let data = home.join(".local/share/crystal");
+    let data = home.join(".crystal");
     std::fs::create_dir_all(&data).unwrap();
-    for dir in [".local", ".local/share", ".local/share/crystal"] {
-        set_mode(&home.join(dir), 0o700);
-    }
+    set_mode(&home.join(".crystal"), 0o700);
 }
 
 /// Runs crystal with `args` (shell words) in a new pseudo-terminal, with
@@ -137,7 +135,7 @@ fn rejects_bare_vault_name() {
     assert!(!home.join(".local/state").exists());
 }
 
-/// Step 6: a vault name that could escape ~/.local/share/crystal is
+/// Step 6: a vault name that could escape ~/.crystal is
 /// refused, not echoed, and nothing is created.
 #[test]
 fn rejects_unsafe_vault_name() {
@@ -211,7 +209,7 @@ fn running_binary_is_hardened() {
     assert!(output.contains("exit=0"), "{output:?}");
 }
 
-/// Step 7: a normal run needs ~/.local/share/crystal and never creates
+/// Step 7: a normal run needs ~/.crystal and never creates
 /// it, nor anything else. It must be a real directory, ours, mode 0700,
 /// reached without a symlink. (Owned by another user needs root to set up;
 /// the vault unit test foreign_owned_directories_are_refused covers that
@@ -220,7 +218,7 @@ fn running_binary_is_hardened() {
 #[cfg_attr(not(debug_assertions), ignore = "uses a debug-only test hook")]
 fn data_dir_checks() {
     let home = fresh_home("data_dir");
-    let data = home.join(".local/share/crystal");
+    let data = home.join(".crystal");
 
     let (ok, output) = run_in_pty("unlock --skip-unlock-for-test diary", Some(&home));
     assert!(!ok && output.contains("there is no vault yet"), "{output}");
@@ -234,34 +232,25 @@ fn data_dir_checks() {
     set_mode(&data, 0o755);
     let (ok, output) = run_in_pty("unlock --skip-unlock-for-test diary", Some(&home));
     assert!(
-        !ok && output.contains("~/.local/share/crystal has mode 755, need 700"),
+        !ok && output.contains("~/.crystal has mode 755, need 700"),
         "{output}"
     );
     assert_eq!(mode(&data), 0o755, "Crystal must not change the mode");
 
-    // A symlink in place of ~/.local/share/crystal.
+    // A symlink in place of ~/.crystal.
     let elsewhere = home.join("elsewhere");
     std::fs::rename(&data, &elsewhere).unwrap();
     set_mode(&elsewhere, 0o700);
     symlink(&elsewhere, &data).unwrap();
     let (ok, output) = run_in_pty("unlock --skip-unlock-for-test diary", Some(&home));
     assert!(
-        !ok && output.contains("~/.local/share/crystal is a symlink or not a directory"),
+        !ok && output.contains("~/.crystal is a symlink or not a directory"),
         "{output}"
     );
 
-    // A symlink in place of ~/.local/share, pointing at a valid layout.
-    let real_share = home.join("real-share");
-    std::fs::rename(home.join(".local/share"), &real_share).unwrap();
-    std::fs::remove_file(real_share.join("crystal")).unwrap();
-    std::fs::rename(&elsewhere, real_share.join("crystal")).unwrap();
-    symlink(&real_share, home.join(".local/share")).unwrap();
-    let (ok, output) = run_in_pty("unlock --skip-unlock-for-test diary", Some(&home));
-    assert!(
-        !ok && output.contains("a parent of ~/.local/share/crystal is a symlink"),
-        "{output}"
-    );
-    // Refused before the state directory was touched.
+    // Refused before the state directory was touched. (~/.crystal sits
+    // directly in HOME, so it has no parent to replace; the state
+    // directory's parents are checked in refuses_state_dir_parent_symlink.)
     assert!(!home.join(".local/state").exists());
 }
 
@@ -363,7 +352,7 @@ fn init_then_rm_end_to_end() {
     let pass = init_vault(&home, "diary");
 
     // Acceptance: the layout matches docs/design/storage.md.
-    let data = home.join(".local/share/crystal");
+    let data = home.join(".crystal");
     let vault = data.join("diary");
     assert_eq!((mode(&data), mode(&vault)), (0o700, 0o700));
     let mut files: Vec<String> = std::fs::read_dir(&vault)
@@ -446,10 +435,7 @@ fn init_cancelled_leaves_no_vault() {
         let steps = [(NEW_CODE, cancel.to_vec())];
         let (ok, output) = dialog(&format!("'{BIN}' init diary"), &home, &steps);
         assert!(!ok && output.contains("cancelled"), "step {cut}: {output}");
-        assert!(
-            !home.join(".local/share/crystal/diary").exists(),
-            "step {cut}"
-        );
+        assert!(!home.join(".crystal/diary").exists(), "step {cut}");
         assert!(
             !home.join(".local/state/crystal/diary.pin").exists(),
             "step {cut}"

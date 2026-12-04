@@ -279,8 +279,8 @@ file, a stored link table, CSV and self-describing encodings.
 
 ## 0036 Backups with dedicated tools; restoring an older vault {#0036}
 
-*2026-11-08.* Crystal has no backup code: back up `~/.local/share/crystal`
-with restic, borg or any file-level tool ([Backups](design/backups.md));
+*2026-11-08.* Crystal has no backup code: back up `~/.crystal`
+([0095](#0095)) with restic, borg or any file-level tool ([Backups](design/backups.md));
 the atomic writer means a backup taken during a save holds a whole old
 or new `vault.age`, and one backup plus the passphrase restores
 everything. Every save is a fresh ciphertext, so deduplication stores
@@ -699,7 +699,7 @@ both, is a direct dependency for its constants only (the syscall and
 *2026-11-16.* `packaging/selinux/` holds a policy module: the user's
 shell runs `~/.local/bin/crystal` (`crystal_exec_t`) in `crystal_t`,
 which may use the terminal, manage `crystal_vault_t`
-(`~/.local/share/crystal`) and `crystal_state_t`
+(`~/.crystal` since [0095](#0095)) and `crystal_state_t`
 (`~/.local/state/crystal`), create those two directories by name, and
 only search the directories on the way there. Nothing else: no network,
 no exec, no other file, no IPC, no executable memory. It is the layer

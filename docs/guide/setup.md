@@ -38,7 +38,7 @@ relabel:
 mkdir -p /tmp/crystal-selinux && cp packaging/selinux/crystal.{te,fc,if} /tmp/crystal-selinux/
 make -C /tmp/crystal-selinux -f /usr/share/selinux/devel/Makefile crystal.pp
 run0 semodule -i /tmp/crystal-selinux/crystal.pp
-restorecon -RFv ~/.local/bin/crystal ~/.local/share/crystal ~/.local/state/crystal
+restorecon -RFv ~/.local/bin/crystal ~/.crystal ~/.local/state/crystal
 ```
 
 While a vault is open, `ps -eZ | grep crystal` shows `crystal_t`.
@@ -49,9 +49,9 @@ the state directory exist, with no network ([Sandboxing, section
 8](../design/sandboxing.md)). It runs `~/.local/bin/crystal`, so it needs the
 install above; copy it anywhere on your `PATH` if you like. Use `crystal`
 directly for `init`, `passwd` and `rm`. The
-policy creates `~/.local/share/crystal` and `~/.local/state/crystal`
-itself, but not missing parents: `~/.local/share` and `~/.local/state`
-must exist (a normal desktop session has both).
+policy creates `~/.crystal` and `~/.local/state/crystal` itself, but
+not missing parents of the state: `~/.local/state` must exist (a normal
+desktop session has it).
 
 **Trade-off.** Any program running as you can write to `~/.local/bin`, so
 it could replace Crystal with a fake that asks for your passphrase. Every
@@ -107,7 +107,7 @@ the command: `crystal unlock diary 5>&-`. List what is open with
 
 Vaults are opened by name: `crystal unlock diary`. Names are 1 to 64 characters
 from `A-Z a-z 0-9 - _`, starting with a letter or digit. Every vault lives
-in `~/.local/share/crystal/NAME`; there is no option to put it elsewhere
+in `~/.crystal/NAME`; there is no option to put it elsewhere
 and no config file; settings will be kept inside the vault ([On-disk layout](../design/storage.md#on-disk-layout)).
 
 ```text
@@ -118,13 +118,17 @@ crystal rm NAME              delete a vault for good
 crystal help
 ```
 
-`~/.local/share/crystal` and every vault in it must be yours and mode
-0700; `~/.local` and `~/.local/share` must be yours and not writable by
-group or others; none of them may be a symlink. Crystal checks this at
+`~/.crystal` and every vault in it must be yours and mode 0700, and
+none of them may be a symlink. Crystal checks this at
 every start and never fixes a mode itself.
 
+Vaults made before Crystal moved them to `~/.crystal` (decision 0095)
+are in `~/.local/share/crystal`; they predate the post-quantum key and
+no Crystal opens them any more, so that folder can be deleted.
+
 To sync a vault between devices (Syncthing, for example), sync its
-directory `~/.local/share/crystal/NAME`. A vault that arrives on a new
+directory `~/.crystal/NAME`, or all of `~/.crystal`: the rollback
+counters stay in `~/.local/state/crystal`, which is never synced. A vault that arrives on a new
 device is opened with `crystal unlock NAME`; the first unlock there pins it and
 says so.
 
@@ -144,7 +148,7 @@ you keep one version and move the other out of the vault directory.
 crystal init diary
 ```
 
-`crystal init` first checks that `~/.local/share/crystal/diary` does not
+`crystal init` first checks that `~/.crystal/diary` does not
 exist yet. Then it shows **the vault's passphrase**, made by Crystal
 ([decision 0083](../decisions.md#0083)): 20 symbols in groups of four,
 such as `7KQM-3XHV-R9TD-2BWN-QF8A`. It protects this vault's
@@ -164,7 +168,7 @@ the vault: there is no recovery code and no reset
 ([decision 0064](../decisions.md#0064)). A forgotten passphrase loses
 the notes on every device, and a backup does not help, since it opens
 only with the same passphrase.
-Only then is anything created: `~/.local/share/crystal` (mode 0700) if
+Only then is anything created: `~/.crystal` (mode 0700) if
 needed, the vault directory (0700) and its three files (0600). If a step
 fails, what was created is removed again.
 
@@ -198,7 +202,7 @@ the vault with the recovery code on your paper. Crystal ignores it, and
 yourself and destroy the paper:
 
 ```sh
-rm ~/.local/share/crystal/diary/identity.backup.age
+rm ~/.crystal/diary/identity.backup.age
 ```
 
 Copies already in a backup or on another device still open with the old
@@ -258,13 +262,13 @@ point.
 ### Backups
 
 Crystal has no backup code; use restic, borg or any file-level tool on
-`~/.local/share/crystal` ([Backups](../design/backups.md)). Since deleting
+`~/.crystal` ([Backups](../design/backups.md)). Since deleting
 is final, set this up together with Crystal. With restic and an external
 drive:
 
 ```sh
 restic init --repo /run/media/$USER/backup/crystal      # its own password, not Crystal's
-restic --repo /run/media/$USER/backup/crystal backup ~/.local/share/crystal
+restic --repo /run/media/$USER/backup/crystal backup ~/.crystal
 restic --repo /run/media/$USER/backup/crystal forget --keep-daily 7 --keep-weekly 5 --keep-monthly 12 --prune
 restic --repo /run/media/$USER/backup/crystal check
 ```

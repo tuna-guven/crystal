@@ -2,10 +2,10 @@
 
 ## On-disk layout
 
-Vaults live in one fixed place, `~/.local/share/crystal/NAME`, and are opened by name ([decision 0078](../decisions.md#0078)). There is no option to put a vault elsewhere; to sync or back up a vault, point Syncthing or restic at its directory.
+Vaults live in one fixed place, `~/.crystal/NAME`, and are opened by name ([decisions 0078](../decisions.md#0078) and [0095](../decisions.md#0095)). There is no option to put a vault elsewhere; to sync or back up a vault, point Syncthing or restic at its directory.
 
 ```text
-~/.local/share/crystal/        mode 0700; created by the first crystal init
+~/.crystal/                    mode 0700; created by the first crystal init
   NAME/                        one vault, mode 0700
     VERSION                    plaintext: the newest blob format in this directory
     identity.age               vault post-quantum identity, encrypted to the vault's passphrase
@@ -17,14 +17,14 @@ Vaults live in one fixed place, `~/.local/share/crystal/NAME`, and are opened by
 
 ## Vault directory
 
-- *Finding a vault:* `HOME` is the only input (startup step 3). `~/.local/share/crystal` is reached from `HOME` one component at a time with `O_NOFOLLOW`, so a symlink anywhere is refused; `.local` and `share` must be yours and not group- or world-writable; `crystal` and the vault directory must be yours and mode 0700. The vault directory must hold a valid [`VERSION`](#version). NAME follows the vault name rules (startup step 6), so it can never be a path.
-- *Listing:* `crystal` with no argument, and completion, list the directories in `~/.local/share/crystal`.
+- *Finding a vault:* `HOME` is the only input (startup step 3). `~/.crystal` sits directly in `HOME` and is opened with `O_NOFOLLOW`, as is the vault directory in it, so a symlink is refused; both must be yours and mode 0700 ([decision 0095](../decisions.md#0095)). The vault directory must hold a valid [`VERSION`](#version). NAME follows the vault name rules (startup step 6), so it can never be a path.
+- *Listing:* `crystal` with no argument, and completion, list the directories in `~/.crystal`.
 - *Pin* (`NAME.pin`): 64 lowercase hex digits of the `vault_id` and a newline, a fixed public format written by the atomic writer ([decision 0012](../decisions.md#0012)). `crystal init` writes it; on a device without it (a vault synced or restored here), the first unlock writes it and says so. Unlock refuses a vault whose `vault_id` differs from the pin, so one of your vaults cannot be swapped in for another under its name.
 - *One passphrase per vault:* the one that seals its `identity.age`. Unlock runs scrypt once.
 - *`crystal passwd NAME`* ([decision 0065](../decisions.md#0065)): asks for the current passphrase and checks it, shows the generated new one ([decision 0083](../decisions.md#0083); a failure after that says it was not set), unlocks as `crystal unlock` does (pin, counter, `restore` question), then moves the vault to a new identity under the new passphrase in three writes: `vault.age` sealed to the old and the new recipient, `identity.age`, then `vault.age` to the new recipient alone. After a crash at any point the vault opens with the old or the new passphrase; a failure says which. Copies of the old `identity.age` open nothing saved afterwards; copies of the old `vault.age` still open with the old passphrase.
 - *No recovery code* ([decision 0064](../decisions.md#0064)): a forgotten passphrase loses the vault. An older vault may still hold `identity.backup.age`, sealed to a recovery code Crystal used to make; unlock ignores it, and it should be deleted by hand, since it still opens the vault with that code.
 - *`crystal rm NAME`:* asks for the name again, says that only a backup can bring the vault back, then removes `VERSION`, `identity.age`, `vault.age`, an older vault's `identity.backup.age`, `vault.sync-conflict-*.age`, leftover atomic-writer temp files, the directory, and the vault's `.pin` and `.gen`. Any other file stays, and so does the directory, and the message says so. There is no trash ([decision 0078](../decisions.md#0078)).
-- *SELinux:* the policy labels `~/.local/share/crystal` statically; every vault is covered ([Sandboxing](sandboxing.md)).
+- *SELinux:* the policy labels `~/.crystal` statically; every vault is covered ([Sandboxing](sandboxing.md)).
 - *Settings:* they will live inside `vault.age`, encrypted and authenticated with the notes ([decision 0078](../decisions.md#0078)); there is no config file. Until then a setting is kept in memory only and every unlock starts from its default. The auto-lock time is fixed at 5 minutes and colors follow the terminal's theme ([0048](../decisions.md#0048)). No setting may loosen security.
 
 ## Key design
@@ -33,11 +33,11 @@ Vaults live in one fixed place, `~/.local/share/crystal/NAME`, and are opened by
 
 **`crystal init NAME`** (`init.rs`, [decision 0022](../decisions.md#0022), [decision 0078](../decisions.md#0078)) creates nothing until everything is known:
 
-1. `~/.local/share/crystal` is opened, or created (0700) if missing, with the checks under [Vault directory](#vault-directory); `NAME` must not exist in it, not even as a symlink.
+1. `~/.crystal` is opened, or created (0700) if missing, with the checks under [Vault directory](#vault-directory); `NAME` must not exist in it, not even as a symlink.
 2. A new passphrase is generated and shown until Enter: 20 Crockford base32 symbols, 100 bits, `XXXX-XXXX-XXXX-XXXX-XXXX` ([decision 0083](../decisions.md#0083)). Esc, or 5 minutes without Enter, stops here.
 3. Created, in order: the vault directory (0700), `VERSION`, a new identity and random `vault_id`, `identity.age`, and an empty `vault.age` at generation 1 (each 0600, through the atomic writer). The finished directory must pass the full vault check; then `NAME.pin` and the rollback counter are written.
 
-If a step in 3 fails, the files, the vault directory and the pin are removed again, and the error says so. `~/.local/share/crystal` itself is created before the prompts, like the state directory, and stays; a directory that existed before is never removed.
+If a step in 3 fails, the files, the vault directory and the pin are removed again, and the error says so. `~/.crystal` itself is created before the prompts, like the state directory, and stays; a directory that existed before is never removed.
 
 ## Vault contents
 

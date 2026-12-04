@@ -44,7 +44,7 @@ impl World {
         Self { home, data, state }
     }
 
-    /// `crystal init NAME`: the vault in ~/.local/share/crystal/NAME.
+    /// `crystal init NAME`: the vault in ~/.crystal/NAME.
     fn init(&self, n: &str) -> PathBuf {
         self.init_with(n, &pass("pw"))
     }
@@ -53,7 +53,7 @@ impl World {
     fn init_with(&self, n: &str, pw: &Passphrase) -> PathBuf {
         let plan = init::plan(&self.data, &name(n)).unwrap();
         init::create(plan, &name(n), pw, &self.data, &self.state).unwrap();
-        self.home.join(".local/share/crystal").join(n)
+        self.home.join(".crystal").join(n)
     }
 
     fn vault_id(&self, n: &str) -> VaultId {
@@ -313,7 +313,7 @@ fn sync_conflict_names() {
 fn refuses_unsafe_vault_directories() {
     let world = World::new("unsafe_dir");
     let vault = world.init("diary");
-    let data = world.home.join(".local/share/crystal");
+    let data = world.home.join(".crystal");
     symlink(&vault, data.join("alias")).unwrap();
     assert_eq!(
         world.refused("alias"),

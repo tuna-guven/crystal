@@ -31,7 +31,7 @@ if [ "${#name}" -gt 64 ]; then
 fi
 
 bin=$HOME/.local/bin/crystal
-vault=$HOME/.local/share/crystal/$name
+vault=$HOME/.crystal/$name
 state=$HOME/.local/state/crystal
 # Not created here: a directory made by this shell would get the wrong
 # SELinux label. crystal init creates both.
@@ -47,14 +47,14 @@ done
 # No /tmp, no /etc: Crystal is static and uses neither. No D-Bus, Wayland,
 # X11 or audio sockets. --new-session is not used: it breaks job control,
 # and TIOCSTI is killed by Crystal's seccomp filter anyway.
-# --perms 0700 --dir recreates an empty ~/.local/share/crystal, so the
+# --perms 0700 --dir recreates an empty ~/.crystal, so the
 # other vaults do not exist inside the sandbox.
 exec bwrap \
     --unshare-all --die-with-parent \
     --clearenv --setenv HOME "$HOME" \
     --ro-bind "$bin" "$bin" \
     --proc /proc --dev /dev \
-    --perms 0700 --dir "$HOME/.local/share/crystal" \
+    --perms 0700 --dir "$HOME/.crystal" \
     --bind "$vault" "$vault" \
     --bind "$state" "$state" \
     "$bin" unlock "$@" "$name"

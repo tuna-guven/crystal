@@ -1,5 +1,5 @@
 //! `crystal init NAME` (docs/design/storage.md, "Key design"; decision
-//! 0078): create a vault in `~/.local/share/crystal/NAME`.
+//! 0078): create a vault in `~/.crystal/NAME`.
 //!
 //! Everything that can be checked is checked before anything is created:
 //! the vault directory must not exist, and the passphrase is asked for
@@ -249,7 +249,7 @@ mod tests {
         }
 
         fn data_path(&self) -> PathBuf {
-            self.home.join(".local/share/crystal")
+            self.home.join(".crystal")
         }
 
         fn state_path(&self) -> PathBuf {

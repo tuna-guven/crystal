@@ -21,7 +21,7 @@ fn home_with_vault(test: &str) -> (PathBuf, PathBuf) {
 }
 
 fn vault_path(home: &Path, name: &str) -> PathBuf {
-    home.join(".local/share/crystal").join(name)
+    home.join(".crystal").join(name)
 }
 
 fn pass_step(pass: &str) -> Vec<(&'static str, Vec<u8>)> {
@@ -538,11 +538,9 @@ fn first_unlock_on_a_device_says_so_once() {
 fn a_vault_copied_to_another_device_opens_there() {
     let (first, vault) = home_with_vault("copy_a");
     let home = private_home("copy_b");
-    let data = home.join(".local/share/crystal");
+    let data = home.join(".crystal");
     std::fs::create_dir_all(&data).unwrap();
-    for dir in [".local", ".local/share", ".local/share/crystal"] {
-        set_mode(&home.join(dir), 0o700);
-    }
+    set_mode(&home.join(".crystal"), 0o700);
     let copy = data.join("diary");
     std::fs::create_dir(&copy).unwrap();
     set_mode(&copy, 0o700);
@@ -1024,7 +1022,7 @@ fn auto_lock_says_when_edits_are_lost() {
 fn suspend_locks_first_then_stops() {
     let (home, _) = home_with_vault("suspend_lock");
     let cmd = format!(
-        "v=.local/share/crystal/diary/vault.age; before=$(sha256sum < $v); \
+        "v=.crystal/diary/vault.age; before=$(sha256sum < $v); \
          '{BIN}' unlock diary & p=$!; ( sleep 6; kill -TSTP $p; sleep 1; \
          echo state=$(cut -d' ' -f3 /proc/$p/stat); \
          [ \"$(sha256sum < $v)\" != \"$before\" ] && echo saved=yes || echo saved=no; \

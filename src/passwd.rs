@@ -311,7 +311,7 @@ mod tests {
         }
 
         fn vault(&self) -> PathBuf {
-            self.home.join(".local/share/crystal/diary")
+            self.home.join(".crystal/diary")
         }
 
         fn dir(&self) -> VaultDir {

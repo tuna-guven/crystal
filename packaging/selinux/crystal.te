@@ -16,7 +16,7 @@ type crystal_t;
 type crystal_exec_t;
 userdom_user_application_domain(crystal_t, crystal_exec_t)
 
-# ~/.local/share/crystal and everything beneath: the vaults.
+# ~/.crystal and everything beneath: the vaults (decision 0095).
 type crystal_vault_t;
 userdom_user_home_content(crystal_vault_t)
 
@@ -25,7 +25,7 @@ type crystal_state_t;
 userdom_user_home_content(crystal_state_t)
 
 gen_require(`
-	type data_home_t;
+	type user_home_dir_t;
 	type gconf_home_t;
 ')
 
@@ -83,14 +83,13 @@ domain_use_interactive_fds(crystal_t)
 # Files: walk from HOME, then only Crystal's own two trees
 #
 
-# HOME, then .local and .local/state (gconf_home_t) and .local/share
-# (data_home_t): search, and getattr for the owner and mode checks of
+# HOME (search only), then .local and .local/state (gconf_home_t):
+# search, and getattr for the owner and mode checks of
 # vault::open_home_subdir. Crystal opens them with O_PATH (never listed),
 # so no read is granted: crystal_t cannot list anything outside its two
-# trees.
+# trees. ~/.crystal sits directly in HOME, with no parent between.
 userdom_search_user_home_dirs(crystal_t)
 allow crystal_t gconf_home_t:dir { getattr search_dir_perms };
-allow crystal_t data_home_t:dir { getattr search_dir_perms };
 
 # The vaults and the state: everything Crystal does there (create, read,
 # atomic writes through rename, remove; crystal rm removes a vault's
@@ -100,15 +99,19 @@ manage_files_pattern(crystal_t, crystal_vault_t, crystal_vault_t)
 manage_dirs_pattern(crystal_t, crystal_state_t, crystal_state_t)
 manage_files_pattern(crystal_t, crystal_state_t, crystal_state_t)
 
-# crystal init creates ~/.local/share/crystal, and any run may create
+# crystal init creates ~/.crystal in HOME, and any run may create
 # ~/.local/state/crystal: each gets Crystal's label at creation, by name.
 # write and add_name allow adding an entry, but creating anything there
 # needs create on the new object's type, which crystal_t has only for
-# these two directories. No read, no remove_name: nothing in those
-# directories can be listed, renamed or removed. Missing parents (.local,
-# share, state) are not created under this policy; the user's session
-# normally has them (setup guide).
-allow crystal_t data_home_t:dir { write add_name };
+# its own two types, and the name transitions give that type only to a
+# directory named .crystal in HOME and crystal in .local/state; any
+# other new entry would get the parent's type and be denied. No read, no
+# remove_name: nothing in HOME or .local/state can be listed, renamed or
+# removed. (refpolicy's userdom_user_home_dir_filetrans is not used: it
+# grants rw_dir_perms on HOME, listing and remove_name included.)
+# Missing parents of the state (.local, state) are not created under
+# this policy; the user's session normally has them (setup guide).
+allow crystal_t user_home_dir_t:dir { write add_name };
 allow crystal_t gconf_home_t:dir { write add_name };
-type_transition crystal_t data_home_t:dir crystal_vault_t "crystal";
+type_transition crystal_t user_home_dir_t:dir crystal_vault_t ".crystal";
 type_transition crystal_t gconf_home_t:dir crystal_state_t "crystal";

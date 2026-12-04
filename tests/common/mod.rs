@@ -107,7 +107,7 @@ pub fn pty_dialog(cmd: &str, home: &Path, steps: &[(&str, &[u8])]) -> (bool, Str
             continue;
         }
         if *keys == SYNC_DIARY {
-            let dir = home.join(".local/share/crystal/diary");
+            let dir = home.join(".crystal/diary");
             std::fs::copy(dir.join("vault.age"), dir.join("synced")).unwrap();
             std::fs::rename(dir.join("synced"), dir.join("vault.age")).unwrap();
             continue;

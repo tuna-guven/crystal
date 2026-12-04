@@ -2,7 +2,7 @@
 
 Crystal defends notes at rest and during use against storage, sync, theft and malicious content; it does not defend against root, kernel compromise or a hostile terminal emulator.
 
-**Assets:** note content; note metadata (titles, links, tags, note count, sizes); vault names (the directory names in `~/.local/share/crystal`); the vault identity key; the user's passphrase or hardware key.
+**Assets:** note content; note metadata (titles, links, tags, note count, sizes); vault names (the directory names in `~/.crystal`); the vault identity key; the user's passphrase or hardware key.
 
 | Adversary | Capability | Scope | Primary defense |
 | --- | --- | --- | --- |

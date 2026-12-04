@@ -51,7 +51,7 @@ fn open(home: &Path) -> Session {
 }
 
 fn vault(home: &Path) -> PathBuf {
-    home.join(".local/share/crystal/diary")
+    home.join(".crystal/diary")
 }
 
 fn new_note(title: &str, body: &str) -> Change {

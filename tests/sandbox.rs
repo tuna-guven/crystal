@@ -26,11 +26,9 @@ fn home_with_vault(test: &str) -> PathBuf {
 }
 
 fn make_vault(home: &Path, name: &str) {
-    let vault = home.join(".local/share/crystal").join(name);
+    let vault = home.join(".crystal").join(name);
     std::fs::create_dir_all(&vault).unwrap();
-    for dir in [".local", ".local/share", ".local/share/crystal"] {
-        set_mode(&home.join(dir), 0o700);
-    }
+    set_mode(&home.join(".crystal"), 0o700);
     set_mode(&vault, 0o700);
     std::fs::write(vault.join("VERSION"), "2\n").unwrap();
 }
@@ -76,14 +74,14 @@ fn writing_outside_the_vault_is_denied() {
 }
 
 /// Only the opened vault is reachable: another vault next to it, in the
-/// same ~/.local/share/crystal, is not (decision 0078).
+/// same ~/.crystal, is not (decision 0078).
 #[test]
 #[cfg_attr(not(debug_assertions), ignore = "uses a debug-only test hook")]
 fn another_vault_is_unreachable() {
     let home = home_with_vault("sandbox_other_vault");
     make_vault(&home, "other");
     // Positive control: the other vault is there.
-    assert!(home.join(".local/share/crystal/other/VERSION").is_file());
+    assert!(home.join(".crystal/other/VERSION").is_file());
     assert!(run_check(&home, "other-vault").ends_with(EACCES));
 }
 
@@ -177,7 +175,7 @@ fn landlock_alone_stops_network_signals_and_exec() {
         let line = run_check(&home, check);
         assert!(line.ends_with(expected), "{check}: {line}");
     }
-    assert!(!home.join(".local/share/crystal/diary/sub").exists());
+    assert!(!home.join(".crystal/diary/sub").exists());
 }
 
 /// Decisions 0010, 0077: without Landlock ABI 10, Crystal refuses to

@@ -447,7 +447,7 @@ fn home_dir() -> Result<std::ffi::OsString, Box<dyn Error>> {
     harden::env_var(harden::EnvVar::Home).ok_or_else(|| "HOME is unset".into())
 }
 
-/// `crystal init NAME`: create a vault in ~/.local/share/crystal, then exit
+/// `crystal init NAME`: create a vault in ~/.crystal, then exit
 /// (docs/design/storage.md, "Key design"). The name is checked first; then
 /// the new passphrase is generated and shown; only then is anything
 /// created, and a failure removes it again.
@@ -652,7 +652,7 @@ fn try_forbidden_for_test(
     use std::os::fd::AsFd;
     use std::os::unix::process::CommandExt;
     let home = std::path::PathBuf::from(harden::env_var(harden::EnvVar::Home).unwrap_or_default());
-    let vault = home.join(".local/share/crystal/diary");
+    let vault = home.join(".crystal/diary");
     let read = OFlags::RDONLY | OFlags::CLOEXEC;
     let create = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
     let owner = Mode::RUSR | Mode::WUSR;
@@ -660,7 +660,7 @@ fn try_forbidden_for_test(
         C::ReadOutside => Ok(openat(CWD, home.join(".ssh/id_ed25519"), read, owner).map(drop)?),
         C::WriteOutside => Ok(openat(CWD, home.join("outside"), create, owner).map(drop)?),
         C::OtherVault => {
-            let other = home.join(".local/share/crystal/other/VERSION");
+            let other = home.join(".crystal/other/VERSION");
             Ok(openat(CWD, other, read, owner).map(drop)?)
         }
         C::Socket | C::LandlockTcp => std::net::TcpStream::connect(("127.0.0.1", 9)).map(drop),

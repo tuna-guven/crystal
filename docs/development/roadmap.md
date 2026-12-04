@@ -17,10 +17,10 @@
 | 8 Keys and release | In progress: K0, K1, K4 and R1 to R4 done (decisions 0064 to 0069); both acceptance checks pass (identical hashes, the signature verifies). Next: H0, the hardware-key unlock decision |
 | AR Audit and refactor | In progress (steps AR0 to AR11 below): no new features; code made easy to audit, hostile-input tests, hardening |
 | PQ age crate, post-quantum vault | Done (steps PQ0 to PQ27 below, decision 0093): the `age` crate 0.13.0 replaces `src/age_v1/`; the vault key is a hybrid ML-KEM-768 + X25519 identity; Go age v1.4.0 opens Crystal's files and Crystal opens Go age's, both ways |
-| DH Vaults in `~/.crystal` | In progress (steps DH0 to DH7 below; DH0 to DH2 done): vaults move from `~/.local/share/crystal` to `~/.crystal`; the state stays in `~/.local/state/crystal` |
+| DH Vaults in `~/.crystal` | Done (steps DH0 to DH7 below, decision 0095): vaults move from `~/.local/share/crystal` to `~/.crystal`; the state stays in `~/.local/state/crystal` |
 
 What runs today: `crystal init NAME` creates a vault in
-`~/.local/share/crystal/NAME` (a passphrase and no recovery code, decision
+`~/.crystal/NAME` (decision 0095) (a passphrase and no recovery code, decision
 0064), `crystal passwd NAME` changes the passphrase and the vault key
 (decision 0065), `crystal rm NAME` deletes a vault, and `crystal unlock NAME` unlocks the vault
 into the Crystal shell, which knows `ls`, `search`, `links`, `edit`,
@@ -81,11 +81,34 @@ creating needs the `create` permission on the new entry's type, which
 | DH0 (done) | `docs/development/roadmap.md` | This roadmap |
 | DH1 (done) | `docs/decisions.md` | Decision 0095: vaults in `~/.crystal/NAME`, the state where it is, no migration; 0078 cut to what still holds and naming 0095 |
 | DH2 (done) | `src/vault.rs` | `DATA_DIR` is `~/.crystal`; `DataDir` walks `HOME` → `.crystal` with no parents; doc comments and its tests (the levels `init` creates) |
-| DH3 | `src/cli.rs`, `src/init.rs`, `src/lib.rs`, `src/rm.rs`, `src/vault/vault_dir.rs`, `src/passwd.rs`, `src/session/tests.rs`, `src/unlock/tests.rs` | The help text, messages and comments; unit-test homes |
-| DH4 | `tests/common/mod.rs`, `tests/sandbox.rs`, `tests/startup.rs`, `tests/vault.rs` | The test homes and the paths they check |
-| DH5 | `packaging/crystal-sandboxed.sh`, `packaging/selinux/crystal.fc`, `packaging/selinux/crystal.te` | The bwrap binds; the label for `~/.crystal`, the home-directory transition above, the `data_home_t` rule gone |
-| DH6 | `docs/` (storage, setup guide, sandboxing, startup, syscalls, threat model, leakage, overview, architecture, backups; this file's status) | Every path; a note in the setup guide that the old folder can be deleted |
-| DH7 | — | Security review (the walk, SELinux, bwrap, a symlink or a group-writable `~/.crystal` refused); every check in CLAUDE.md; `git grep '\.local/share'` empty except the decision history |
+| DH3 (done) | `src/cli.rs`, `src/init.rs`, `src/lib.rs`, `src/rm.rs`, `src/vault/vault_dir.rs`, `src/passwd.rs`, `src/session/tests.rs`, `src/unlock/tests.rs` | The help text, messages and comments; unit-test homes |
+| DH4 (done) | `tests/common/mod.rs`, `tests/sandbox.rs`, `tests/startup.rs`, `tests/vault.rs` | The test homes and the paths they check; the test of a symlinked `~/.local/share` goes (`~/.crystal` has no parent), the state's parents keep theirs (`refuses_state_dir_parent_symlink`) |
+| DH5 (done) | `packaging/crystal-sandboxed.sh`, `packaging/selinux/crystal.fc`, `packaging/selinux/crystal.te` | The bwrap binds; the label for `~/.crystal`, the home-directory transition above, the `data_home_t` rule gone |
+| DH6 (done) | `docs/` (storage, setup guide, sandboxing, startup, syscalls, threat model, leakage, overview, architecture, backups; this file's status) | Every path; a note in the setup guide that the old folder can be deleted |
+| DH7 (done) | — | Security review (the walk, SELinux, bwrap, a symlink or a group-writable `~/.crystal` refused); every check in CLAUDE.md; `git grep '\.local/share'` empty except the decision history |
+
+DH7 review (2026-12-04), no findings:
+
+- The walk: `HOME` → `.crystal` with `O_NOFOLLOW`, then owner and mode
+  checked on the opened fd, so nothing can be swapped in between the
+  check and the use. A symlink at `~/.crystal`, or a mode other than
+  0700, is refused, and nothing is ever created through a symlink
+  (`dot_crystal_symlink_or_open_mode_is_refused`, `data_dir_checks`).
+  `HOME` is followed and not checked, as before. A directory in
+  `~/.crystal` that Crystal did not make is never opened as a vault:
+  each needs its own mode 0700 and a valid `VERSION`.
+- Landlock binds the opened vault and state fds, so another vault in
+  `~/.crystal` stays unreachable (`another_vault_is_unreachable`).
+- SELinux: the module compiles (`make -f
+  /usr/share/selinux/devel/Makefile`, in a scratch copy). The new
+  `write` and `add_name` on `user_home_dir_t` cannot create, list,
+  rename or remove anything but `.crystal`; refpolicy's
+  `userdom_user_home_dir_filetrans` is deliberately not used. Not loaded
+  here: installing needs `run0` (the user's step, setup guide).
+- bwrap: an empty `~/.crystal` with only the opened vault bound in;
+  `sh -n` passes. Not run here (the S10 check was skipped by the user).
+- `git grep '\.local/share'` shows only decision history, the dated S10
+  check and the setup guide's note on the old folder.
 
 ## Steps PQ0 to PQ27 (the age crate and a post-quantum vault key)
 

@@ -1,4 +1,4 @@
-//! Opening a vault directory, `~/.local/share/crystal/NAME`
+//! Opening a vault directory, `~/.crystal/NAME`
 //! (decision 0078, docs/design/storage.md, "Vault
 //! directory"). The data directory was reached from HOME one component at
 //! a time without following symlinks (`DataDir`); the vault is one more
@@ -34,10 +34,7 @@ pub enum OpenVaultError {
 impl fmt::Display for OpenVaultError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoSuchVault => write!(
-                f,
-                "there is no vault with that name in ~/.local/share/crystal"
-            ),
+            Self::NoSuchVault => write!(f, "there is no vault with that name in ~/.crystal"),
             Self::NotARealDirectory => {
                 write!(f, "the vault is a symlink or not a directory")
             }
@@ -135,12 +132,12 @@ mod tests {
         VaultName::new(OsString::from(s)).unwrap()
     }
 
-    /// HOME with ~/.local/share/crystal and an empty vault directory
+    /// HOME with ~/.crystal and an empty vault directory
     /// `diary` (mode 0700) holding a valid VERSION.
     fn setup(test: &str) -> (PathBuf, DataDir, PathBuf) {
         let home = fresh_home(test);
         let data = DataDir::create(Some(home.as_os_str())).unwrap();
-        let vault = home.join(".local/share/crystal/diary");
+        let vault = home.join(".crystal/diary");
         fs::create_dir(&vault).unwrap();
         fs::set_permissions(&vault, fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(vault.join("VERSION"), b"1\n").unwrap();
@@ -165,7 +162,7 @@ mod tests {
     #[test]
     fn refuses_a_symlink_or_a_file() {
         let (home, data, vault) = setup("symlink");
-        let data_path = home.join(".local/share/crystal");
+        let data_path = home.join(".crystal");
         symlink(&vault, data_path.join("link")).unwrap();
         fs::write(data_path.join("file"), b"").unwrap();
         for n in ["link", "file"] {

@@ -1,6 +1,6 @@
 # Backups
 
-Crystal has no backup code. Back up `~/.local/share/crystal` with a dedicated tool, such as restic or borg ([decision 0036](../decisions.md#0036)). They already do deduplication, encrypted repositories, retention and verification, and do them well; Crystal stays small.
+Crystal has no backup code. Back up `~/.crystal` with a dedicated tool, such as restic or borg ([decision 0036](../decisions.md#0036)). They already do deduplication, encrypted repositories, retention and verification, and do them well; Crystal stays small.
 
 Deleting a note or a vault is final ([decision 0078](../decisions.md#0078)), so a backup is part of setting up Crystal, not an extra.
 
@@ -8,7 +8,7 @@ Deleting a note or a vault is final ([decision 0078](../decisions.md#0078)), so 
 
 | Path | Holds | Needed for |
 | --- | --- | --- |
-| `~/.local/share/crystal/NAME/` | `VERSION`, `identity.age`, `vault.age`: ciphertext and a format number | Everything |
+| `~/.crystal/NAME/` | `VERSION`, `identity.age`, `vault.age`: ciphertext and a format number | Everything |
 
 A backup opens only with the passphrase that sealed its `identity.age`. There is no recovery code ([decision 0064](../decisions.md#0064)): a forgotten passphrase cannot be restored from any backup, so keep it in a password manager.
 
@@ -24,7 +24,7 @@ Do not back up `~/.local/state/crystal`: its pin and rollback counters belong to
 
 ## Restoring
 
-1. Restore `~/.local/share/crystal/NAME` with your tool (into an empty place, or over the current vault).
+1. Restore `~/.crystal/NAME` with your tool (into an empty place, or over the current vault).
 2. Run `crystal unlock NAME`. If the restored vault is older than the newest version this device has seen, Crystal stops and explains that it is older: restored from a backup, or put back by someone else. Type `restore` to accept it, and only if you restored it yourself. The rollback counter then starts again from the restored version ([Storage, Rollback](storage.md#rollback)).
 3. On a new device, there is no counter yet: the first unlock accepts the vault and pins it.
 
@@ -34,7 +34,7 @@ The setup guide walks through it ([Setup](../guide/setup.md)); in short:
 
 ```sh
 restic init --repo /run/media/you/backup/crystal
-restic --repo /run/media/you/backup/crystal backup ~/.local/share/crystal
+restic --repo /run/media/you/backup/crystal backup ~/.crystal
 restic --repo /run/media/you/backup/crystal forget --keep-daily 7 --keep-weekly 5 --keep-monthly 12 --prune
 restic --repo /run/media/you/backup/crystal check
 ```
