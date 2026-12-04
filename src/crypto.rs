@@ -22,7 +22,10 @@
         clippy::expect_used,
         clippy::panic,
         clippy::unreachable,
-        clippy::cast_possible_truncation
+        clippy::cast_possible_truncation,
+        // Decision 0093: no error is dropped unseen (`let _ =`, `.ok();`).
+        clippy::let_underscore_must_use,
+        clippy::unused_result_ok
     )
 )]
 
@@ -221,7 +224,7 @@ impl fmt::Display for CryptoError {
             Self::NoRecipients => "no recipients to encrypt to",
             Self::EncryptFailed => "encryption failed",
             Self::RandomFailed => {
-                "the kernel's random generator did not answer; Crystal does not go on without it"
+                "the kernel's random generator did not answer; nothing was made or encrypted"
             }
         })
     }

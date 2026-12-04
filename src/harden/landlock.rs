@@ -60,7 +60,7 @@ pub fn restrict(vault: BorrowedFd<'_>, state: BorrowedFd<'_>) -> Result<(), Hard
         // TSYNC: every thread. Crystal has one; defense in depth.
         .and_then(|ruleset| ruleset.all_threads(true))
         .and_then(|ruleset| ruleset.restrict_self())
-        .map_err(HardenError::Landlock)?;
+        .map_err(|_| HardenError::Landlock)?;
     // Hard-requirement mode should make anything else impossible; check
     // anyway, so a crate bug cannot leave Crystal running unconfined.
     if status.ruleset != RulesetStatus::FullyEnforced || !status.all_threads {

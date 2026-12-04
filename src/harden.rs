@@ -8,7 +8,7 @@ use std::fmt;
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::os::fd::BorrowedFd;
-use std::panic::{self, Location};
+use std::panic;
 
 use rustix::fs::{CWD, Dir, Mode, OFlags, openat};
 use rustix::io::Errno;
@@ -46,13 +46,14 @@ pub enum HardenError {
     /// (decision 0010). The crate cannot tell which without `unsafe`.
     LandlockTooOld,
     /// Creating, filling or enforcing the ruleset failed. The crate's
-    /// error names only rights and errnos: Crystal passes fds, no paths.
-    Landlock(::landlock::RulesetError),
+    /// error is dropped: its details are internals, and Crystal refuses to
+    /// run either way.
+    Landlock,
     /// The kernel took the ruleset but reports it as not fully enforced.
     LandlockNotEnforced,
     /// Building or applying the seccomp filter failed. The crate's error
-    /// names only syscall numbers, errnos and pids.
-    Seccomp(seccompiler::Error),
+    /// (syscall numbers, filter details) is dropped, as for Landlock.
+    Seccomp,
 }
 
 impl fmt::Display for HardenError {
@@ -80,11 +81,11 @@ impl fmt::Display for HardenError {
                  docs/design/sandboxing.md, section 5.4",
                 landlock::REQUIRED_ABI
             ),
-            Self::Landlock(e) => write!(f, "Landlock failed: {e}"),
+            Self::Landlock => write!(f, "Landlock failed; Crystal refuses to run"),
             Self::LandlockNotEnforced => {
                 write!(f, "Landlock is not fully enforced; Crystal refuses to run")
             }
-            Self::Seccomp(e) => write!(f, "seccomp failed: {e}"),
+            Self::Seccomp => write!(f, "seccomp failed; Crystal refuses to run"),
         }
     }
 }
@@ -96,17 +97,18 @@ fn step_failed(step: &'static str) -> impl FnOnce(Errno) -> HardenError {
 }
 
 /// Startup step 1: replace the default panic hook. The default hook prints
-/// the panic message, which could contain note text; this one prints only
-/// where the panic happened.
+/// the panic message, which could contain note text, and where the panic
+/// happened; this one prints one fixed line, so a panic gives no one any
+/// internal detail (no message, file, line or backtrace).
 #[expect(clippy::disallowed_methods, reason = "the panic report goes to stderr")]
 pub fn install_panic_hook() {
-    panic::set_hook(Box::new(|info| {
+    panic::set_hook(Box::new(|_| {
         // The hook runs before unwinding drops the terminal guard; restore
         // first, or the guard would clear this message off the screen.
         crate::term::restore_terminal();
         // Ignore write errors: panicking inside the hook would abort and
         // skip the Drop impls that zeroize memory.
-        let _ = write_panic_report(&mut io::stderr(), info.location());
+        let _ = write_panic_report(&mut io::stderr());
     }));
 }
 
@@ -233,32 +235,24 @@ fn check_memlock_floor(hard_limit: Option<u64>) -> Result<(), HardenError> {
     }
 }
 
-/// Takes only the location, never the payload, so note text cannot reach it.
-fn write_panic_report(out: &mut impl Write, location: Option<&Location<'_>>) -> io::Result<()> {
-    match location {
-        Some(loc) => writeln!(
-            out,
-            "crystal: internal error at {}:{}",
-            loc.file(),
-            loc.line()
-        ),
-        None => writeln!(out, "crystal: internal error"),
-    }
+/// Fixed text: neither the panic's payload (note text could reach it) nor
+/// its location (Crystal's internals) is ever shown.
+fn write_panic_report(out: &mut impl Write) -> io::Result<()> {
+    out.write_all(PANIC_REPORT.as_bytes())
 }
+
+/// The whole panic report.
+const PANIC_REPORT: &str = "crystal: internal error; Crystal stopped\n";
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn panic_report_is_location_only() {
-        let loc = Location::caller();
+    fn panic_report_is_fixed_text() {
         let mut out = Vec::new();
-        write_panic_report(&mut out, Some(loc)).unwrap();
-        assert_eq!(
-            String::from_utf8(out).unwrap(),
-            format!("crystal: internal error at {}:{}\n", loc.file(), loc.line())
-        );
+        write_panic_report(&mut out).unwrap();
+        assert_eq!(out, b"crystal: internal error; Crystal stopped\n");
     }
 
     // Changes the whole test process (dumpable, rlimit, umask) and this
@@ -317,12 +311,5 @@ mod tests {
         let names: [&[u8]; 7] = [b".", b"..", b"0", b"1", b"2", b"3", b"7"];
         assert_eq!(stray_fds(names.into_iter(), 3), vec![7]);
         assert_eq!(stray_fds(names[..6].iter().copied(), 3), Vec::<i32>::new());
-    }
-
-    #[test]
-    fn panic_report_without_location() {
-        let mut out = Vec::new();
-        write_panic_report(&mut out, None).unwrap();
-        assert_eq!(out, b"crystal: internal error\n");
     }
 }

@@ -15,7 +15,10 @@
         clippy::expect_used,
         clippy::panic,
         clippy::unreachable,
-        clippy::cast_possible_truncation
+        clippy::cast_possible_truncation,
+        // Decision 0093: no error is dropped unseen (`let _ =`, `.ok();`).
+        clippy::let_underscore_must_use,
+        clippy::unused_result_ok
     )
 )]
 

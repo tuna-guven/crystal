@@ -156,8 +156,8 @@ fn program(own_pid: u32) -> Result<BpfProgram, BackendError> {
 /// Builds the filter and applies it to every thread, for good.
 pub fn restrict() -> Result<(), HardenError> {
     let own_pid = rustix::process::getpid().as_raw_pid().unsigned_abs();
-    let program = program(own_pid).map_err(|e| HardenError::Seccomp(e.into()))?;
-    seccompiler::apply_filter_all_threads(&program).map_err(HardenError::Seccomp)
+    let program = program(own_pid).map_err(|_| HardenError::Seccomp)?;
+    seccompiler::apply_filter_all_threads(&program).map_err(|_| HardenError::Seccomp)
 }
 
 /// Debug builds only: make the kernel look as if it had no Landlock, for
@@ -172,9 +172,9 @@ pub fn hide_landlock_for_test() -> Result<(), HardenError> {
         .into_iter()
         .collect();
     let filter = SeccompFilter::new(rules, SeccompAction::Allow, enosys, TargetArch::x86_64)
-        .map_err(|e| HardenError::Seccomp(e.into()))?;
-    let program = BpfProgram::try_from(filter).map_err(|e| HardenError::Seccomp(e.into()))?;
-    seccompiler::apply_filter_all_threads(&program).map_err(HardenError::Seccomp)
+        .map_err(|_| HardenError::Seccomp)?;
+    let program = BpfProgram::try_from(filter).map_err(|_| HardenError::Seccomp)?;
+    seccompiler::apply_filter_all_threads(&program).map_err(|_| HardenError::Seccomp)
 }
 
 #[cfg(test)]

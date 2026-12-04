@@ -517,7 +517,8 @@ fn terminal_guard_restores_terminal() {
 }
 
 /// Phase 1 acceptance: a forced panic leaves a clean, restored terminal,
-/// prints only the location, on the normal screen, and never the message.
+/// prints one fixed line on the normal screen, and never the message, the
+/// file or the line where it happened.
 #[test]
 #[cfg_attr(not(debug_assertions), ignore = "uses a debug-only test hook")]
 fn forced_panic_leaves_clean_terminal() {
@@ -542,8 +543,12 @@ fn forced_panic_leaves_clean_terminal() {
         .find("\x1b[2J\x1b[?1049l")
         .expect("never left the alternate screen");
     let report = output
-        .find("crystal: internal error at src/lib.rs:")
-        .expect("no location report");
+        .find("crystal: internal error; Crystal stopped\r\n")
+        .expect("no panic report");
+    assert!(
+        !output.contains(".rs") && !output.contains("src/"),
+        "panic location leaked: {output:?}"
+    );
     assert!(
         leave < report,
         "report printed on the alternate screen: {output:?}"

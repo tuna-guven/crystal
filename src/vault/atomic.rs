@@ -194,6 +194,11 @@ fn commit(
     if let Err(e) = committed {
         drop(file);
         // Best effort: if this fails too, the next write's sweep removes it.
+        // The write's own error `e` is what the caller gets.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "cleanup after a failed write; its error is returned below"
+        )]
         let _ = unlinkat(dir, tmp.as_c_str(), AtFlags::empty());
         return Err(e);
     }

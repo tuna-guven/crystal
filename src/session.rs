@@ -22,6 +22,13 @@
 //! directory sync and the rollback counter. Then the vault is saved, and
 //! the error says so (`SaveError::is_saved`).
 
+// Decision 0093: an age error passes through here on its way to the
+// user, and none may be dropped unseen (`let _ =`, `.ok();`).
+#![cfg_attr(
+    not(test),
+    deny(clippy::let_underscore_must_use, clippy::unused_result_ok)
+)]
+
 use std::fmt;
 
 use rustix::io::Errno;

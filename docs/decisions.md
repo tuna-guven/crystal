@@ -1339,7 +1339,11 @@ maps every age error to a fixed `CryptoError` without formatting it
 identity is read, with no migration of older vaults. age panics if the
 kernel's random generator fails, so Crystal checks the generator before
 every operation that draws random bytes and stops with `RandomFailed`:
-nothing is made or encrypted without it. Accepted cost: 123 crates in the binary instead of 50, age's
+nothing is made or encrypted without it. No age error is dropped
+unseen: each reaches the user as fixed text, clippy denies `let _ =` and
+`.ok();` on results in every module an age result passes through, and a
+panic inside age ends the process with Crystal's fixed panic report
+([0094](#0094); nothing catches panics). Accepted cost: 123 crates in the binary instead of 50, age's
 translations and NIST curves among them, unused; `deny.toml` allows
 Apache-2.0 again (`self_cell`) and ignores RUSTSEC-2026-0374
 (`basic-toml`, unmaintained, build time only); the tree is held by
@@ -1349,3 +1353,12 @@ stanza from rand's thread-local generator, whose first use on musl calls
 `SIG_SETMASK` with an 8-byte set (24 syscalls). Plugins and
 hardware keys still need a decision of their own (they need `execve`,
 which the sandbox denies). Replaces 0003, 0042, 0043 and 0051.
+
+## 0094 Errors and panics reveal no internals {#0094}
+
+A panic prints one fixed line, `crystal: internal error; Crystal
+stopped`, after restoring the terminal: no payload, file, line or
+backtrace. Errors are fixed text and never carry another crate's error
+text (age, Landlock and seccomp failures included); they name only what
+the user can act on: the vault file, an errno, the memlock limit,
+inherited fd numbers.

@@ -43,7 +43,7 @@ Rules:
 
 Module: `harden` ([startup](startup.md) steps 1 to 4; already implemented in Phase 1).
 
-- Panic hook prints the source location only, after restoring the terminal.
+- Panic hook prints one fixed line, never the payload or the source location, after restoring the terminal ([decision 0094](../decisions.md#0094)).
 - `setrlimit(RLIMIT_CORE, 0)` soft and hard: no core dumps containing plaintext.
 - `prctl(PR_SET_DUMPABLE, 0)`: blocks ptrace and `/proc/<pid>/mem` reads from same-user processes.
 - `prctl(PR_SET_NO_NEW_PRIVS, 1)`: set this early, so Landlock and seccomp need nothing more.

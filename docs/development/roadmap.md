@@ -227,6 +227,18 @@ The crypto boundary (`src/crypto.rs`):
   draws random bytes goes through one of those two, and that no
   `catch_unwind` exists (`git grep catch_unwind src`), so age's own
   panic on a failed draw ends the process.
+- [ ] No age error goes unseen: every wrapper of `CryptoError`
+  (`UnlockError`, `VaultError`, `SaveError`, `PasswdError`, `InitError`)
+  shows its message; clippy denies `let_underscore_must_use` and
+  `unused_result_ok` in every module an age result passes through
+  (`crypto`, `vault`, `unlock`, `session`, `passwd`, `init`,
+  `app::editing`), so a new module on that path gets the same block. A
+  panic in age prints `crystal: internal error; Crystal stopped` after
+  the terminal is restored, with no location (decision 0094), and exits
+  101 (`tests/startup.rs`). Within age,
+  errors that become `None` (a `pq` stanza that does not open, wrong
+  tags) still end as `NoMatchingKeys` or `InvalidHeader`, never as
+  success; recheck that on an age update.
 
 Sandbox and memory:
 

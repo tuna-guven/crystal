@@ -13,6 +13,13 @@
 //! The rollback counter follows each `vault.age`. Nothing is merged: a
 //! `vault.age` that changed on disk since it was read is never replaced.
 
+// Decision 0093: an age error passes through here on its way to the
+// user, and none may be dropped unseen (`let _ =`, `.ok();`).
+#![cfg_attr(
+    not(test),
+    deny(clippy::let_underscore_must_use, clippy::unused_result_ok)
+)]
+
 use std::fmt;
 
 use rustix::io::Errno;

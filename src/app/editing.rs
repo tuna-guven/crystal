@@ -3,6 +3,13 @@
 //! lock), follow a link into another note, save a new `^id` into the note
 //! it names (decision 0075), and keep the screen where it was.
 
+// Decision 0093: an age error passes through here on its way to the
+// user, and none may be dropped unseen (`let _ =`, `.ok();`).
+#![cfg_attr(
+    not(test),
+    deny(clippy::let_underscore_must_use, clippy::unused_result_ok)
+)]
+
 use zeroize::Zeroizing;
 
 use super::*;
