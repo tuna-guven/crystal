@@ -396,3 +396,50 @@ fn errors_never_show_content() {
 fn endless_number_is_named() {
     assert_eq!(decode(&[0xff; 8]).err(), Some(CodecError::BadNumber));
 }
+
+// decision 0096: postcard's errors map by variant to their own causes,
+// and every codec error is one distinct sentence (found by mutation
+// testing: no test read the mapping or the messages).
+#[test]
+fn each_codec_error_names_its_own_cause() {
+    use postcard::Error as P;
+    assert_eq!(
+        decode_failed(&P::DeserializeUnexpectedEnd),
+        CodecError::CutShort
+    );
+    assert_eq!(decode_failed(&P::DeserializeBadUtf8), CodecError::BadUtf8);
+    assert_eq!(
+        decode_failed(&P::DeserializeBadVarint),
+        CodecError::BadNumber
+    );
+    for e in [
+        P::DeserializeBadBool,
+        P::DeserializeBadChar,
+        P::DeserializeBadOption,
+        P::DeserializeBadEnum,
+    ] {
+        assert_eq!(decode_failed(&e), CodecError::BadValue);
+    }
+    assert_eq!(decode_failed(&P::SerdeDeCustom), CodecError::Malformed);
+
+    let all = [
+        CodecError::Encode("writing it"),
+        CodecError::CutShort,
+        CodecError::BadUtf8,
+        CodecError::BadNumber,
+        CodecError::BadValue,
+        CodecError::Malformed,
+        CodecError::TrailingBytes,
+        CodecError::UnknownFormat,
+        CodecError::TooManyNotes,
+        CodecError::TooManyTags,
+        CodecError::FieldTooLong,
+        CodecError::DuplicateId,
+        CodecError::Name(crate::model::name::NameError::Empty),
+        CodecError::DuplicateName,
+        CodecError::NewerThanVersion,
+    ];
+    let messages: std::collections::HashSet<String> = all.iter().map(ToString::to_string).collect();
+    assert_eq!(messages.len(), all.len());
+    assert!(messages.iter().all(|m| !m.is_empty() && !m.contains('\n')));
+}

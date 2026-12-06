@@ -93,7 +93,8 @@ impl std::error::Error for TtyError {}
 impl Tty {
     /// Startup step 5: require a real terminal and open it directly.
     pub fn open() -> Result<Self, TtyError> {
-        // CLOEXEC: the age plugin must not inherit the terminal.
+        // CLOEXEC: no program could inherit the terminal (Crystal starts
+        // none; this keeps it so if one ever did).
         // NOCTTY: opening never makes it our controlling terminal.
         let flags = OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NOFOLLOW;
         let fd = openat(CWD, "/dev/tty", flags, Mode::empty()).map_err(TtyError::Open)?;

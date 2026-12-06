@@ -214,4 +214,24 @@ mod tests {
             assert!(!e.to_string().contains("diary"), "{e}");
         }
     }
+
+    // decision 0096: every refusal is one distinct sentence of fixed text,
+    // never the vault's name (found by mutation testing: no test read
+    // these messages).
+    #[test]
+    fn each_refusal_is_one_distinct_sentence() {
+        let all = [
+            OpenVaultError::NoSuchVault,
+            OpenVaultError::NotARealDirectory,
+            OpenVaultError::NotOwned,
+            OpenVaultError::BadMode(0o755),
+            OpenVaultError::Version(VersionError::Missing),
+            OpenVaultError::Open(rustix::io::Errno::ACCESS),
+            OpenVaultError::Stat(rustix::io::Errno::ACCESS),
+        ];
+        let messages: std::collections::HashSet<String> =
+            all.iter().map(ToString::to_string).collect();
+        assert_eq!(messages.len(), all.len());
+        assert!(messages.iter().all(|m| !m.is_empty() && !m.contains('\n')));
+    }
 }

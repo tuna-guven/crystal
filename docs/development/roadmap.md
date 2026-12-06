@@ -43,6 +43,47 @@ keys never break a live table (decision 0086).
 cursor's, as in Obsidian's live preview (live mode); a text note shows
 as written.
 
+## Security review QA1 to QA9 (2026-12-06; done)
+
+A whole-crate review of what changed since AR11 (the age crate, word
+passphrases, `~/.crystal`, scrollbars, error messages), asked without new
+refactoring. Passes: QA1 crypto, QA2 vault I/O, QA3 startup and sandbox,
+QA4 leakage, QA5 terminal in and out, QA6 editor and viewer, QA7 shell,
+search and CLI, QA8 tools, QA9 this record.
+
+Fixed:
+- A damaged age header was reported as "not an age v1 file": age gives
+  `UnknownFormat` for a stanza or MAC line with a character outside
+  base64, so a file that starts with `age-encryption.org/v1` now reads
+  `BadHeader` (decision 0096: the real cause). It also made
+  `each_damage_reports_its_own_cause` fail about one run in ten (a bit
+  flip in random base64); the test now sets characters instead.
+- Mutation testing on the changed code of `crypto`, `vault`, `unlock`,
+  `passwd`, `init`, `rm` and `session` (187 mutants) found 15 changes no
+  test noticed. Most important: which bits each passphrase word takes,
+  where a slip would cost most of the 110 bits and still give list words;
+  `Passphrase::from_random` is now checked against the BIP39 vectors.
+  Also `MAX_LEN` (no reallocation of a passphrase), the `MAX_CIPHERTEXT`
+  boundary, every age and postcard error mapping, and two error messages
+  no test read. Left, as equivalent or untestable: `eleven_bits`'s `|`
+  (no bits overlap), two fuzzing-only lines, `require_kernel_random`
+  (a getrandom failure cannot be made in a test), `encrypt`'s capacity
+  hint (ciphertext), `normalized`'s early `None` (`None` either way).
+- Text that still described the age plugin, which no longer exists
+  (decision 0093: no `plugin` feature, no child process at all):
+  `architecture.md` (unlock is inside the sandbox), `startup.md`, two
+  code comments. The `rt_sigprocmask` comment and `syscalls.md` row now
+  say `SIG_SETMASK` may also unblock (only the calling thread's mask).
+
+Checked without findings: no unwrap, expect or panic in production code
+(the three `panic!` are debug-only crash hooks, absent from the release
+binary, whose strings were searched); every message formats only errnos,
+error kinds, fixed text or Crystal's own errors; the `~/.crystal` walk
+(fd-relative, no symlinks, owner and mode on the open fd); the scrollbar
+arithmetic (no zero divisor, no u16 overflow); the trust-boundary
+property tests at 20,000 cases; `zalloc` unchanged since Miri passed; the
+release build reproducible (two clean builds, one SHA-256, no home path).
+
 ## Steps BW0 to BW6 (age's word passphrase)
 
 Asked 2026-12-04, before the first `crystal init` on the new vault
@@ -169,7 +210,8 @@ Messages, `CryptoError` (decryption; an armored file is `BadHeader`):
 | `ExcessiveWork { required, target }` | `WorkFactorTooHigh` | the passphrase file asks for scrypt work 2^N, above this device's limit 2^M (a higher RLIMIT_MEMLOCK raises it; see docs/guide/setup.md) |
 | `InvalidHeader` | `BadHeader` | the age header is malformed |
 | `InvalidMac` | `BadMac` | the age header's MAC does not match: the header was changed |
-| `UnknownFormat` | `NotAge` | the file is not an age v1 file |
+| `UnknownFormat`, on a file that does not start with `age-encryption.org/v1` | `NotAge` | the file is not an age v1 file |
+| `UnknownFormat`, on a file that does (age gives it for a stanza or MAC line it cannot parse, such as a character outside base64; found by the QA review) | `BadHeader` | the age header is malformed |
 | `Io` (`UnexpectedEof`, in the header or the nonce) | `HeaderTruncated` | the file ends before its encrypted payload starts |
 | `Io` (any other kind) | `HeaderReadFailed` | reading the age header failed |
 | `KeyDecryptionFailed`, a variant age adds later | `AgeUnexpected` | age reported an error Crystal does not expect here |

@@ -33,7 +33,7 @@ One process, one crypto boundary: everything above the age layer handles plainte
 | +----------------------------------------------------------------------+ |
 | | Crypto (the age crate)     <== CRYPTO BOUNDARY                       | |
 | | identity boxed, wiped on drop; decrypts on unlock, encrypts on save  | |
-| | unlocked by passphrase (scrypt) or YubiKey plugin, before sandbox    | |
+| | unlocked by passphrase (scrypt), inside the sandbox                  | |
 | +----------------------------------------------------------------------+ |
 |                                    ^                                     |
 |                                    |  ciphertext                         |
@@ -58,7 +58,7 @@ One process, one crypto boundary: everything above the age layer handles plainte
                   +------------------------------------+
 ```
 
-The unlock step runs before the sandbox because age plugins are separate binaries; once the vault identity is in memory, exec is denied for the rest of the session.
+Unlock runs inside the sandbox: Landlock and seccomp are in force before the passphrase prompt ([decision 0059](../decisions.md#0059)), and Crystal starts no other process at any point (the age crate is built without its `plugin` feature, [decision 0093](../decisions.md#0093)), so exec is denied for the whole unlock and session.
 
 The editor ([decision 0045](../decisions.md#0045)) is modeless, with common Ctrl keys. It edits one note in a zeroizing buffer that it grows by hand and an undo log, both wiped when it closes; only Ctrl+C and Ctrl+X copy into Crystal's clipboard. Ctrl+E saves and shows the editor's text in the pager, the cursor's line on the row it had, and back to what the pager showed, the cursor left where it is; Ctrl+Q saves and closes. After `[[` it suggests notes in a list under the cursor, filtered as you type and linked with Enter, Tab or a click; the list holds only note indexes and draws the session's names through the grid ([decision 0045](../decisions.md#0045)). After `[[name#` it lists that note's headings and after `#^` its paragraphs; choosing a paragraph without an id gives it a new `^id`, in another note saved at once through the usual save before the link is written ([decision 0075](../decisions.md#0075)). A click places the cursor, a drag selects, a double click selects a word and a triple click a line, and the wheel scrolls the screen, the cursor left where it is, even off screen, until a key or a click moves it; the mouse is captured while the editor or the pager shows, never in the shell or a prompt, so copying out of them takes Shift+drag; in the pager a click follows an internal link or folds a heading's section, and the mouse moving counts as no activity for auto-lock ([decision 0076](../decisions.md#0076)) ([decision 0073](../decisions.md#0073)). A save seals the whole vault to the recipient through the atomic writer; when `vault.age` changed on disk since Crystal read it, the save is refused and nothing is written (checked just before the write, not atomically with it). Unlock keeps only the vault's recipient for saving and wipes the identity; nothing is ever merged.
 

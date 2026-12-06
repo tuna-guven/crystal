@@ -94,6 +94,47 @@ fn eleven_bits_split_the_draw_exactly() {
     assert_eq!(word(2048), None);
 }
 
+// The words come from the random bytes exactly as BIP39 reads entropy:
+// the first ten words of the published BIP39 English vectors (Trezor's
+// python-mnemonic test vectors) for 16-byte entropies, from their first 14
+// bytes. A slip in which bits a word takes would cost the passphrase most
+// of its 110 bits and still give list words (found by mutation testing).
+#[test]
+fn words_come_from_the_bits_as_bip39_reads_them() {
+    for (byte, want) in [
+        (
+            0x00,
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon",
+        ),
+        (
+            0x7f,
+            "legal winner thank year wave sausage worth useful legal winner",
+        ),
+        (
+            0x80,
+            "letter advice cage absurd amount doctor acoustic avoid letter advice",
+        ),
+        (0xff, "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo"),
+    ] {
+        let words = Passphrase::from_random(&[byte; RANDOM_BYTES]).unwrap();
+        assert_eq!(text(&words), want, "entropy {byte:#04x}");
+    }
+}
+
+// The passphrase buffers are sized once, for the longest passphrase the
+// list allows, so neither generating nor normalizing reallocates and
+// leaves an unwiped copy (found by mutation testing).
+#[test]
+fn max_len_fits_the_longest_passphrase() {
+    let longest = WORD_LIST.lines().map(str::len).max().unwrap();
+    assert_eq!(MAX_LEN, WORD_COUNT * longest + WORD_COUNT - 1);
+    let long_word = WORD_LIST.lines().find(|w| w.len() == longest).unwrap();
+    let typed = vec![long_word.to_ascii_uppercase(); WORD_COUNT].join("-");
+    let normalized = pass(&typed).normalized().unwrap();
+    assert_eq!(normalized.0.len(), MAX_LEN);
+    assert_eq!(normalized.0.capacity(), MAX_LEN);
+}
+
 // Only a passphrase as generated can be shown.
 #[test]
 fn only_a_generated_passphrase_is_shown() {
@@ -464,6 +505,10 @@ fn size_limits_are_checked_first() {
     assert_eq!(err, CryptoError::CiphertextTooLarge);
     let err = decrypt_with_passphrase(&huge, &pass("pw")).unwrap_err();
     assert_eq!(err, CryptoError::CiphertextTooLarge);
+    // Exactly the limit is read (and refused for what it holds): the limit
+    // is the largest file, not one byte less (found by mutation testing).
+    let at_limit = decrypt_with_identity(&huge[..MAX_CIPHERTEXT], &id).unwrap_err();
+    assert_eq!(at_limit, CryptoError::BadHeader);
     let err = encrypt_to_recipients(&huge[..MAX_PLAINTEXT + 1], &[&id.recipient()]).err();
     assert_eq!(err, Some(CryptoError::PlaintextTooLarge));
 
@@ -601,6 +646,42 @@ fn armored_files_are_refused() {
 // from a file, a key or a passphrase (and none of age's translated
 // messages) reaches a message. Each cause has its own message. The match
 // makes a new variant fail to compile here until it is listed.
+// decision 0096: each age error maps to its own cause, also the ones
+// Crystal's calls never meet with in-memory files and its own recipients
+// (age's variants only, never its text; found by mutation testing).
+#[test]
+fn every_age_error_maps_to_its_own_cause() {
+    use CryptoError as C;
+    use age::{DecryptError as D, EncryptError as E};
+    use std::io::{Error, ErrorKind};
+    assert_eq!(map_encrypt_error(E::MissingRecipients), C::NoRecipients);
+    assert_eq!(
+        map_encrypt_error(E::MixedRecipientAndPassphrase),
+        C::RecipientsRefused
+    );
+    assert_eq!(
+        map_encrypt_error(E::LegacyEncryptionDisabled),
+        C::RecipientsRefused
+    );
+    assert_eq!(
+        map_encrypt_error(E::Io(Error::other("x"))),
+        C::EncryptWriteFailed
+    );
+    let io = |kind: ErrorKind| D::Io(Error::from(kind));
+    for expect in [Expect::Key, Expect::Passphrase] {
+        let map = |e: &D, is_v1| map_decrypt_error(e, expect, is_v1);
+        assert_eq!(map(&io(ErrorKind::UnexpectedEof), true), C::HeaderTruncated);
+        assert_eq!(map(&io(ErrorKind::BrokenPipe), true), C::HeaderReadFailed);
+        assert_eq!(map(&D::UnknownFormat, false), C::NotAge);
+        assert_eq!(map(&D::UnknownFormat, true), C::BadHeader);
+        assert_eq!(map(&D::InvalidMac, true), C::BadMac);
+    }
+    assert_eq!(
+        map_payload_error(ErrorKind::BrokenPipe),
+        C::PayloadReadFailed
+    );
+}
+
 #[test]
 fn error_messages_are_one_distinct_sentence_each() {
     let file = sealed_with("pw", b"secret");
@@ -738,9 +819,26 @@ fn each_damage_reports_its_own_cause() {
     assert_eq!(open(b"hello world"), C::BadHeader);
     let v2 = [b"age-encryption.org/v2".as_slice(), &file[21..]].concat();
     assert_eq!(open(&v2), C::NotAge);
-    assert_eq!(flipped(mac + 6), C::BadMac);
-    // A damaged pq stanza looks like one for another key (see NotForThisKey).
-    assert_eq!(flipped(body + 2), C::NotForThisKey);
+    // A stanza or MAC character set to `with` (not a random bit flip: the
+    // stanza's characters are random, and a flip turns 6 of the 64 base64
+    // letters into non-base64 ones, which was a flaky test).
+    let set = |at: usize, with: u8| {
+        let mut bad = file.clone();
+        bad[at] = if bad[at] == with { with + 1 } else { with };
+        open(&bad)
+    };
+    // A MAC that still parses but does not match.
+    assert_eq!(set(mac + 6, b'B'), C::BadMac);
+    // A damaged pq stanza that still parses looks like one for another key
+    // (see NotForThisKey).
+    assert_eq!(set(body + 2, b'B'), C::NotForThisKey);
+    // One that no longer parses is a malformed header, as is a MAC line
+    // with a character outside base64: age says `UnknownFormat`, but the
+    // file starts as age v1, so not `NotAge` (found by QA8).
+    for c in *b"*.@{" {
+        assert_eq!(set(body + 2, c), C::BadHeader, "stanza {:?}", c as char);
+        assert_eq!(set(mac + 6, c), C::BadHeader, "MAC {:?}", c as char);
+    }
     let other = VaultIdentity::generate().unwrap();
     assert_eq!(
         decrypt_with_identity(&file, &other).unwrap_err(),

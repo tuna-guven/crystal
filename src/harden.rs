@@ -162,8 +162,8 @@ pub fn lock_down_process() -> Result<(), HardenError> {
 /// Startup step 2, last part: refuse to run with any file descriptor above
 /// stdin, stdout and stderr already open. Landlock does not restrict fds
 /// opened before it, and seccomp allows read and write, so an inherited
-/// socket or directory fd would bypass the sandbox; the age plugin would
-/// inherit it too. Closing an fd Crystal does not own needs `unsafe`
+/// socket or directory fd would bypass the sandbox. Closing an fd Crystal
+/// does not own needs `unsafe`
 /// (rustix has no safe close_range), so Crystal fails closed instead.
 /// Must run before Crystal opens any fd of its own.
 pub fn refuse_inherited_fds() -> Result<(), HardenError> {

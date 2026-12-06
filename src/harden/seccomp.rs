@@ -110,9 +110,10 @@ fn conditional(own_pid: u32) -> Result<Vec<(i64, Vec<SeccompRule>)>, BackendErro
     // thread-local; its first use registers a destructor, and musl blocks
     // the application's signals around that and restores the mask:
     // `SIG_BLOCK`, then `SIG_SETMASK`, with the kernel's 8-byte signal set.
-    // Only this thread's own mask can change, and only these two ways;
-    // `SIG_UNBLOCK` and any other size kill. Found by the first save under
-    // the filter (the pty tests), not by reading code.
+    // Only this thread's own mask can change, and only these two ways
+    // (`SIG_SETMASK` can also unblock: harmless, the mask is the calling
+    // thread's alone); `SIG_UNBLOCK` and any other size kill. Found by the
+    // first save under the filter (the pty tests), not by reading code.
     let sigset_size = 8;
     let rt_sigprocmask = vec![
         rule(vec![

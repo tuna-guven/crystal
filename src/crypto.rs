@@ -230,11 +230,15 @@ pub enum CryptoError {
     /// unlock run for minutes or exhaust locked memory.
     WorkFactorTooHigh { required: u8, allowed: u8 },
     /// age `InvalidHeader`: a malformed header or stanza, or a scrypt
-    /// stanza mixed with other stanzas.
+    /// stanza mixed with other stanzas; also age `UnknownFormat` on a file
+    /// that starts with the age v1 version line (see `NotAge`).
     BadHeader,
     /// age `InvalidMac`: the header's MAC does not match.
     BadMac,
-    /// age `UnknownFormat`: not an age v1 file.
+    /// age `UnknownFormat` on a file that does not start with the age v1
+    /// version line: another format or version. (On a file that does, age
+    /// reports `UnknownFormat` for a header it cannot parse, such as a
+    /// stanza or MAC with a character outside base64: that is `BadHeader`.)
     NotAge,
     /// age `Io` while reading the header or the 16-byte payload nonce
     /// that follows it, `UnexpectedEof`.
@@ -375,13 +379,22 @@ impl Passphrase {
     pub fn generate() -> Result<Self, Errno> {
         let mut random = Zeroizing::new([0u8; RANDOM_BYTES]);
         fill_random(&mut random[..])?;
+        Self::from_random(&random)
+    }
+
+    /// The passphrase `random` picks: word `i` is bits `11 i` to
+    /// `11 i + 10` of it, read as one big-endian bit string, as BIP39 reads
+    /// its entropy, so every bit is used once and the published BIP39
+    /// vectors check it (`crypto::tests`). Apart from `generate`, only the
+    /// tests call it.
+    fn from_random(random: &[u8; RANDOM_BYTES]) -> Result<Self, Errno> {
         let mut words = Zeroizing::new(Vec::with_capacity(MAX_LEN));
         for i in 0..WORD_COUNT {
             if i > 0 {
                 words.push(b' ');
             }
             // Never None: the index is below 2048, the list's length.
-            let picked = word(eleven_bits(&random, i * WORD_BITS)).ok_or(Errno::INVAL)?;
+            let picked = word(eleven_bits(random, i * WORD_BITS)).ok_or(Errno::INVAL)?;
             words.extend_from_slice(picked.as_bytes());
         }
         Ok(Self(words))
@@ -622,6 +635,9 @@ pub fn decrypt_with_identity(
     decrypt(ciphertext, &*identity.0, Expect::Key)
 }
 
+/// The first line of every age v1 file (the age spec, "Header").
+const AGE_V1_LINE: &[u8] = b"age-encryption.org/v1\n";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Expect {
     Passphrase,
@@ -642,11 +658,12 @@ fn decrypt(
     if ciphertext.len() > MAX_CIPHERTEXT {
         return Err(CryptoError::CiphertextTooLarge);
     }
-    let decryptor =
-        age::Decryptor::new_buffered(ciphertext).map_err(|e| map_decrypt_error(&e, expect))?;
+    let is_v1 = ciphertext.starts_with(AGE_V1_LINE);
+    let decryptor = age::Decryptor::new_buffered(ciphertext)
+        .map_err(|e| map_decrypt_error(&e, expect, is_v1))?;
     let mut reader = decryptor
         .decrypt(std::iter::once(identity))
-        .map_err(|e| map_decrypt_error(&e, expect))?;
+        .map_err(|e| map_decrypt_error(&e, expect, is_v1))?;
     let mut plaintext = Zeroizing::new(Vec::with_capacity(ciphertext.len()));
     reader
         .read_to_end(&mut plaintext)
@@ -655,13 +672,15 @@ fn decrypt(
 }
 
 /// age's decryption error to Crystal's, by variant only (decision 0096):
-/// the error itself is dropped unformatted. `ExcessiveWork` carries age's
+/// the error itself is dropped unformatted. `is_v1`: the file starts with
+/// the age v1 version line, so age's `UnknownFormat` means a header it
+/// could not parse (`BadHeader`), not another format (`NotAge`). `ExcessiveWork` carries age's
 /// `required` and this run's own limit (age's `target` is its timed
 /// estimate, which Crystal overrides). age marks the enum
 /// `non_exhaustive`, so a variant it adds later lands in the last arm, a
 /// refusal; read age's changelog on every update
 /// (docs/development/roadmap.md, the age review checklist).
-fn map_decrypt_error(e: &age::DecryptError, expect: Expect) -> CryptoError {
+fn map_decrypt_error(e: &age::DecryptError, expect: Expect, is_v1: bool) -> CryptoError {
     use age::DecryptError as E;
     match (e, expect) {
         (E::DecryptionFailed, Expect::Passphrase) => CryptoError::WrongPassphrase,
@@ -673,6 +692,7 @@ fn map_decrypt_error(e: &age::DecryptError, expect: Expect) -> CryptoError {
         },
         (E::InvalidHeader, _) => CryptoError::BadHeader,
         (E::InvalidMac, _) => CryptoError::BadMac,
+        (E::UnknownFormat, _) if is_v1 => CryptoError::BadHeader,
         (E::UnknownFormat, _) => CryptoError::NotAge,
         (E::Io(io), _) if io.kind() == std::io::ErrorKind::UnexpectedEof => {
             CryptoError::HeaderTruncated
