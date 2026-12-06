@@ -548,19 +548,43 @@ fn the_scrollbar_shows_and_takes_the_mouse() {
     assert_eq!(bar(&mut p, &n, &mut grid), " ".repeat(10));
 }
 
-/// The scrollbar's measure from merged fold runs is the walk over the
-/// shown lines (`next_shown`, the reference), for every set of folds of
-/// a nested outline and every top row; a drag to a shown line's place
-/// puts that line on top (within the last screen).
+/// The kept fold runs (step VF1) agree with what a fold hides by
+/// definition (a line inside a folded section, below its heading), for
+/// every set of folds of a nested outline: the shown lines `next_shown`
+/// walks and `prev_shown` walks back, `shown_at` of every line (the
+/// shown line at or above it), the scrollbar's measure at every top row,
+/// and a drag to a shown line's place puts that line on top (within the
+/// last screen).
 #[test]
-fn the_measure_from_fold_runs_is_the_walk() {
+fn steps_and_the_measure_follow_the_folds() {
     let n = outline();
     let mut p = Pager::open(0);
     rows(&mut p, &n, 40, 6);
-    let count = p.page.as_ref().unwrap().sections().len();
-    for folds in 0u32..1 << count {
-        p.folded = (0..count).filter(|i| folds & (1 << i) != 0).collect();
+    let sections = p.page.as_ref().unwrap().sections().to_vec();
+    let lines = p.page.as_ref().unwrap().line_count();
+    for folds in 0u32..1 << sections.len() {
+        p.folded = (0..sections.len())
+            .filter(|i| folds & (1 << i) != 0)
+            .collect();
+        p.refold();
+        let hidden = |line: usize| {
+            sections
+                .iter()
+                .enumerate()
+                .any(|(i, s)| folds & (1 << i) != 0 && s.line < line && line < s.end)
+        };
+        let shown: Vec<usize> = (0..lines).filter(|&line| !hidden(line)).collect();
         let walk: Vec<usize> = std::iter::successors(Some(0), |&l| p.next_shown(l)).collect();
+        assert_eq!(walk, shown, "{folds:b}");
+        let last = *shown.last().unwrap();
+        let mut back: Vec<usize> =
+            std::iter::successors(Some(last), |&l| p.prev_shown(l)).collect();
+        back.reverse();
+        assert_eq!(back, shown, "{folds:b}");
+        for line in 0..lines {
+            let at = shown.iter().rev().find(|&&s| s <= line).copied();
+            assert_eq!(Some(p.shown_at(line)), at, "{folds:b} {line}");
+        }
         for (index, &line) in walk.iter().enumerate() {
             p.scroll = line;
             assert_eq!(p.shown_index(), (index, walk.len()), "{folds:b} {line}");
@@ -1031,4 +1055,50 @@ fn resize_rerenders() {
     let narrow = rows(&mut p, &n, 12, 6);
     assert_ne!(wide[1], narrow[1]);
     assert!(narrow.iter().all(|r| r.chars().count() <= 12));
+}
+
+/// A key in the viewer costs the same however many headings or folds
+/// the note has (step VF3): each row found its heading by a scan of
+/// every section, and each step over folds checked every fold, so a
+/// note of many `[!type]-` callouts (each starting folded) took 95 ms a
+/// key at 8 MiB. Measured as growth, not against a clock: the same keys
+/// on a note 8 times as long must take under 4 times as long (they took
+/// 8 times as long before).
+#[test]
+fn viewer_keys_do_not_grow_with_the_note() {
+    use std::time::{Duration, Instant};
+    let keys = |kb: usize, unit: &str| -> Duration {
+        let text = unit.repeat((kb << 10) / unit.len());
+        let n = notes(vec![note(1, "", "n", &text)]);
+        let mut p = Pager::open(0);
+        let mut grid = Grid::new(80, 24);
+        p.draw(&mut grid, &n, None, Settings { readable: None });
+        (0..3)
+            .map(|_| {
+                let started = Instant::now();
+                for key in [
+                    || Key::Char('j'),
+                    || Key::PageDown,
+                    || Key::End,
+                    || Key::Home,
+                ] {
+                    for _ in 0..5 {
+                        let _ = p.key(key(), &n);
+                        p.draw(&mut grid, &n, None, Settings { readable: None });
+                    }
+                }
+                started.elapsed()
+            })
+            .min()
+            .unwrap_or_default()
+    };
+    for unit in ["> [!note]- t\n> x\n\n", "# h\n"] {
+        let small = keys(32, unit).max(Duration::from_millis(1));
+        let large = keys(256, unit);
+        let growth = large.as_secs_f64() / small.as_secs_f64();
+        assert!(
+            growth < 4.0,
+            "{unit:?}: 8 times the note took {growth:.1} times as long ({large:?})"
+        );
+    }
 }

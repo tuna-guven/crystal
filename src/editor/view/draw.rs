@@ -8,7 +8,6 @@ use zeroize::Zeroizing;
 
 use super::*;
 use crate::editor::Editor;
-use crate::editor::live;
 use crate::editor::live::layout::on;
 use crate::editor::suggest::Source;
 use crate::md::render::CODE;
@@ -235,7 +234,9 @@ impl View {
         // The viewer's column, sections unindented in it as there, so
         // Ctrl+E does not move the text sideways.
         let indented = settings.readable.is_none();
-        let parsed = live.then(|| live::parse(editor.text(), indented));
+        // The editor's kept parse (step PT8): parsed again only after an
+        // edit, or when the readable column turns on or off.
+        let parsed = live.then(|| editor.parsed(indented));
         // The scrollbar's column, at the right edge, as in the viewer:
         // kept even while no bar shows, so the text never moves.
         let (screen, bar_area) = body.split_left(body.width.saturating_sub(1));
@@ -325,7 +326,7 @@ impl View {
             }
             let cursor = editor.cursor();
             let selection = editor.selection().unwrap_or(cursor..cursor);
-            self.look = Look::new(parsed, text, cursor, &selection, &mut self.folds, width);
+            self.look = Look::new(&parsed, text, cursor, &selection, &mut self.folds, width);
         }
         // Back from the viewer (Ctrl+E): its screen, the cursor left where
         // it is, on screen or not.

@@ -122,8 +122,14 @@ pub struct Pager {
     indented: bool,
     /// The shown line on the top row.
     scroll: usize,
-    /// Folded sections, as indices into the page's sections.
+    /// Folded sections, as indices into the page's sections, in order
+    /// (step VF1): whether one is folded is a binary search.
     folded: Vec<usize>,
+    /// The lines the folds hide, as runs in order, overlapping ones
+    /// merged (`refold`): made again whenever `folded` or the page
+    /// changes, so stepping over folds reads them by binary search
+    /// instead of checking every fold on every line.
+    runs: Vec<std::ops::Range<usize>>,
     /// The `[!secret]` callouts shown (MD11), by number; hidden again when
     /// the note is left (Ctrl+E and lock drop the pager).
     secrets: Vec<usize>,
@@ -163,6 +169,7 @@ impl Pager {
             indented: false,
             scroll: 0,
             folded: Vec::new(),
+            runs: Vec::new(),
             secrets: Vec::new(),
             stale: false,
             rows: 1,

@@ -93,6 +93,7 @@ impl Pager {
             self.page = None;
             self.scroll = 0;
             self.folded.clear();
+            self.runs.clear();
             self.secrets.clear();
         }
         self.selected = None;
@@ -105,6 +106,7 @@ impl Pager {
                 self.note = note;
                 self.page = None;
                 self.folded.clear();
+                self.runs.clear();
                 self.secrets.clear();
                 self.selected = None;
                 (self.scroll, self.jump) = match spot {

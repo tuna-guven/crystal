@@ -74,7 +74,7 @@ pub struct Line {
 }
 
 /// The note's lines, in order, and the pieces their prefixes use.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Layout {
     pub lines: Vec<Line>,
     pub pieces: Vec<Piece>,

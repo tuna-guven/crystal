@@ -910,3 +910,56 @@ proptest! {
         }
     }
 }
+
+/// Live mode parses the text once per change (steps PT1 to PT9): keys
+/// that only move the cursor, through a table's cells and out of it,
+/// and the screen drawn after them, all use the kept parse; an edit or
+/// an undo makes one new parse, kept in turn. Before, each key in a
+/// table parsed the whole note about four times (512 KiB: 335 ms a key).
+#[test]
+fn moves_reuse_the_kept_parse_and_edits_make_one() {
+    use crate::editor::view::View;
+    use crate::settings::Settings;
+    use crate::ui::grid::Grid;
+    // Already padded, so leaving it changes nothing.
+    let text = "before\n\n| a   | bbbb |\n| --- | ---- |\n| cc  | d    |\n\nafter";
+    let (mut ed, mut clip) = editor(text);
+    ed.set_live(true);
+    let mut view = View::live();
+    let mut draw = |ed: &mut Editor| {
+        let mut grid = Grid::new(40, 12);
+        view.draw(&mut grid, ed, "n", Settings { readable: None });
+    };
+    draw(&mut ed);
+    let kept = ed.parsed(true);
+    for key in [
+        Key::Down,
+        Key::Down,
+        Key::Right,
+        Key::Tab,
+        Key::Down,
+        Key::Down,
+    ] {
+        ed.key(key, &mut clip);
+        draw(&mut ed);
+    }
+    assert_eq!(ed.text(), text, "only moves");
+    assert!(Rc::ptr_eq(&kept, &ed.parsed(true)), "moves parse nothing");
+    // Into a cell and typing: one new parse, kept for the draw after.
+    keys(&mut ed, &mut clip, [Key::Up, Key::Up, Key::Char('x')]);
+    assert_ne!(ed.text(), text);
+    let typed = ed.parsed(true);
+    assert!(!Rc::ptr_eq(&kept, &typed), "an edit parses again");
+    draw(&mut ed);
+    assert!(Rc::ptr_eq(&typed, &ed.parsed(true)), "the draw uses it");
+    ed.key(Key::Ctrl('z'), &mut clip);
+    assert_eq!(ed.text(), text);
+    assert!(!Rc::ptr_eq(&typed, &ed.parsed(true)), "undo parses again");
+    // The table code takes either indent; the readable column's draw
+    // wants its own, made once.
+    let any = ed.parsed_any();
+    assert!(Rc::ptr_eq(&any, &ed.parsed(true)));
+    let unindented = ed.parsed(false);
+    assert!(Rc::ptr_eq(&unindented, &ed.parsed_any()));
+    assert!(Rc::ptr_eq(&unindented, &ed.parsed(false)));
+}

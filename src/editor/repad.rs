@@ -9,7 +9,9 @@
 //! cells but pipes, spaces and tabs (the parser ignores cells past the
 //! header's, so their text would be lost), a row of no cells; and the
 //! padded text is parsed again, every cell's text must come out the same
-//! and in the same order, or nothing is written. The padded text holds
+//! and in the same order, or nothing is written. The table is found in
+//! the editor's kept parse of the note (step PT5); that check parses the
+//! padded text, every time. The padded text holds
 //! note text: it lives in a `Zeroizing` string, never in `format!`.
 
 use std::ops::Range;
@@ -18,7 +20,7 @@ use pulldown_cmark::Alignment;
 use zeroize::Zeroizing;
 
 use super::live::layout::Table;
-use super::live::{self, cell_reach, line_end};
+use super::live::{self, Parsed, cell_reach, line_end};
 use super::view::measurable;
 use crate::ui::grid::display_width;
 
@@ -60,10 +62,17 @@ impl Repad {
     }
 }
 
+/// `repad_in`, parsing `text` itself.
+#[cfg(test)]
+pub fn repad(text: &str, at: usize) -> Option<Repad> {
+    repad_in(text, at, &live::parse(text, true))
+}
+
 /// The table whose lines hold `at`, padded; `None` outside a table, for
 /// a table refused (see the module's header), or one already padded.
-pub fn repad(text: &str, at: usize) -> Option<Repad> {
-    let layout = live::parse(text, true).layout;
+/// `parsed` is `text`'s parse.
+pub fn repad_in(text: &str, at: usize, parsed: &Parsed) -> Option<Repad> {
+    let layout = &parsed.layout;
     let line_start = |i: usize| layout.lines.get(i).map_or(text.len(), |l| l.markup.start);
     let table = layout.tables.iter().find(|table| {
         let end = table

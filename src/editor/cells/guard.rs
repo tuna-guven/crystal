@@ -19,16 +19,20 @@
 //! Markdown reads them: that is not this check's to stop.
 //!
 //! An edit on lines with no `|` costs a scan of those lines; one on a
-//! table's lines parses the note once (as `Cells::around` does) and the
-//! table twice, before and after. A copy of the table's text, edited,
+//! table's lines reads the editor's kept parse of the note (as
+//! `Cells::around_in` does, step PT4) and parses the table twice, before
+//! and after. A copy of the table's text, edited,
 //! is wiped when dropped.
 
 use std::ops::Range;
+use std::rc::Rc;
 
 use pulldown_cmark::{Event, Tag};
 use zeroize::Zeroizing;
 
-use super::super::live::{self, line_end};
+#[cfg(test)]
+use super::super::live;
+use super::super::live::{Parsed, line_end};
 
 /// A selection over parts of cells, rows or the table's edge.
 pub const CROSSES: &str =
@@ -47,9 +51,10 @@ struct Span {
     body: Vec<Range<usize>>,
 }
 
-/// The note's tables (`live::parse`, as the view boxes them).
-fn spans(text: &str) -> Vec<Span> {
-    let layout = live::parse(text, true).layout;
+/// The note's tables, from `parsed`, `text`'s parse (as the view boxes
+/// them).
+fn spans(text: &str, parsed: &Parsed) -> Vec<Span> {
+    let layout = &parsed.layout;
     let line_start = |i: usize| layout.lines.get(i).map_or(text.len(), |l| l.markup.start);
     layout
         .tables
@@ -75,7 +80,19 @@ fn spans(text: &str) -> Vec<Span> {
 /// Whether replacing `range` of `text` with `insert` keeps every table
 /// whole (see the module comment); `Err` holds the notice to show. A
 /// range past the text or not on char boundaries is refused.
+#[cfg(test)]
 pub fn check(text: &str, range: Range<usize>, insert: &str) -> Result<(), &'static str> {
+    check_in(text, range, insert, || Rc::new(live::parse(text, true)))
+}
+
+/// `check`, with `parse` giving `text`'s parse, asked for only when the
+/// lines the edit touches hold a `|`.
+pub fn check_in(
+    text: &str,
+    range: Range<usize>,
+    insert: &str,
+    parse: impl FnOnce() -> Rc<Parsed>,
+) -> Result<(), &'static str> {
     if range.start > range.end
         || !text.is_char_boundary(range.start)
         || !text.is_char_boundary(range.end)
@@ -88,7 +105,7 @@ pub fn check(text: &str, range: Range<usize>, insert: &str) -> Result<(), &'stat
     if !text[first..line_end(text, last)].contains('|') {
         return Ok(());
     }
-    for table in spans(text) {
+    for table in spans(text, &parse()) {
         if range.end < table.start || range.start > table.end {
             continue;
         }
@@ -363,7 +380,7 @@ mod tests {
             insert in "[a |\\\\\n>#-]{0,4}",
         ) {
             // From two bytes before the table to two after its end.
-            let span = &spans(TABLE)[0];
+            let span = &spans(TABLE, &live::parse(TABLE, true))[0];
             let mut start = span.start - 2 + from % (span.end - span.start + 5);
             while !TABLE.is_char_boundary(start) {
                 start -= 1;

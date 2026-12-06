@@ -28,6 +28,11 @@
 //! typed link matches, `ids` new block ids); `menu` the block menu of a
 //! right click in live mode (`place` where a block goes); `live` live
 //! mode's parse and line layout; `view` the screen.
+//!
+//! Live mode's parse of the text is kept until the text changes
+//! (`parsed`, step PT2): tables, their guard, re-padding and the screen
+//! share it, so a key that moves the cursor parses nothing and an edit
+//! parses once.
 
 mod brackets;
 pub mod buffer;
@@ -39,7 +44,9 @@ mod repad;
 pub mod suggest;
 pub mod view;
 
+use std::cell::Cell;
 use std::ops::Range;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
@@ -47,6 +54,15 @@ use crate::shell::keys::Key;
 use crate::ui::clipboard::Clipboard;
 use brackets::pair_of;
 use buffer::{Buffer, EditError};
+
+/// Live mode's parse of the text (`live::parse`), with the text's version
+/// and the indent it was made at (step PT2). Offsets and styles only,
+/// never note text.
+struct Kept {
+    version: u64,
+    indent: bool,
+    parsed: Rc<live::Parsed>,
+}
 
 /// What the session does after a key.
 #[derive(Debug, PartialEq, Eq)]
@@ -138,6 +154,10 @@ pub struct Editor {
     /// Shown in live mode (`set_live`): in a table, keys move through
     /// its cells (`cells`).
     live: bool,
+    /// The last parse (`parsed`), while its version is the text's. A
+    /// `Cell`, taken and put back, so a lookup through `&self` can never
+    /// fail on a borrow.
+    kept: Cell<Option<Kept>>,
 }
 
 impl Editor {
@@ -166,6 +186,7 @@ impl Editor {
             own: None,
             markdown: true,
             live: false,
+            kept: Cell::new(None),
         })
     }
 
@@ -184,6 +205,36 @@ impl Editor {
 
     pub fn text(&self) -> &str {
         self.buffer.as_str()
+    }
+
+    /// The text parsed for live mode, its sections indented or not
+    /// (`live::parse`): the kept parse while the text is unchanged, else
+    /// a new one, kept (step PT2).
+    pub fn parsed(&self, indent: bool) -> Rc<live::Parsed> {
+        self.kept_parse(Some(indent))
+    }
+
+    /// The kept parse, whatever its indent: tables, their guard and
+    /// re-padding read only offsets and cells, which the indent never
+    /// changes (it only sets columns).
+    pub(crate) fn parsed_any(&self) -> Rc<live::Parsed> {
+        self.kept_parse(None)
+    }
+
+    fn kept_parse(&self, indent: Option<bool>) -> Rc<live::Parsed> {
+        let version = self.buffer.version();
+        let kept = self.kept.take();
+        let wanted = indent.or(kept.as_ref().map(|k| k.indent)).unwrap_or(true);
+        let parsed = match kept {
+            Some(k) if k.version == version && k.indent == wanted => k.parsed,
+            _ => Rc::new(live::parse(self.text(), wanted)),
+        };
+        self.kept.set(Some(Kept {
+            version,
+            indent: wanted,
+            parsed: Rc::clone(&parsed),
+        }));
+        parsed
     }
 
     pub fn cursor(&self) -> usize {

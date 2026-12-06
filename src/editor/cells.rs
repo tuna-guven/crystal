@@ -3,10 +3,11 @@
 //! text and never onto the hidden pipes or the padding between them.
 //!
 //! Pure: the text and a position in, positions out. The cells come from
-//! the same parse the view draws from (`live::parse`, `Layout::tables`),
-//! made again on a key, never kept, so nothing has to follow edits; the
-//! parse runs only when the cursor's line holds a `|`, so other keys cost
-//! nothing. Every cell the layout records is a place of its row (a short
+//! the same parse the view draws from (`live::parse`, `Layout::tables`):
+//! the editor's kept one (`Editor::parsed_any`, step PT3), made again
+//! only after the text changes, so nothing has to follow edits. It is
+//! asked for only when the cursor's line holds a `|`, so other keys never
+//! parse. Every cell the layout records is a place of its row (a short
 //! row's missing cells are left out there). The `|---|` line has no
 //! cells. A body row the parser continues without any `|`
 //! (a lazy row) is not found from its own line: keys move there as on
@@ -23,10 +24,13 @@
 pub mod guard;
 
 use std::ops::Range;
+use std::rc::Rc;
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::live::{self, cell_reach, line_end};
+#[cfg(test)]
+use super::live;
+use super::live::{Parsed, cell_reach, line_end};
 
 /// Where Left or Right goes from a position in a table (`Cells::step`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,15 +88,23 @@ pub struct Cells {
 }
 
 impl Cells {
-    /// The table whose lines hold `at`, if `at`'s line holds a `|` and the
-    /// parse finds a table there.
+    /// `around_in`, parsing `text` itself.
+    #[cfg(test)]
     pub fn around(text: &str, at: usize) -> Option<Self> {
+        Self::around_in(text, at, || Rc::new(live::parse(text, true)))
+    }
+
+    /// The table whose lines hold `at`, if `at`'s line holds a `|` and the
+    /// parse finds a table there. `parse` gives `text`'s parse, asked for
+    /// only past the `|` check.
+    pub fn around_in(text: &str, at: usize, parse: impl FnOnce() -> Rc<Parsed>) -> Option<Self> {
         let at = at.min(text.len());
         let start = text.get(..at)?.rfind('\n').map_or(0, |i| i + 1);
         if !text[start..line_end(text, start)].contains('|') {
             return None;
         }
-        let layout = live::parse(text, true).layout;
+        let parsed = parse();
+        let layout = &parsed.layout;
         let line_start = |i: usize| layout.lines.get(i).map_or(text.len(), |l| l.markup.start);
         layout.tables.iter().find_map(|table| {
             let first = line_start(table.lines.start);
@@ -350,13 +362,25 @@ impl Cells {
 /// its pipes, so a drag starts and ends in cells), and rows copied
 /// without their table's header get the header and the `|---|` line in
 /// front, so the copy pastes as a table.
+#[cfg(test)]
 pub fn copied(text: &str, range: Range<usize>) -> (Option<Range<usize>>, Range<usize>) {
+    copied_in(text, range, || Rc::new(live::parse(text, true)))
+}
+
+/// `copied`, with `parse` giving `text`'s parse, asked for only when the
+/// range holds a `|` or a line break.
+pub fn copied_in(
+    text: &str,
+    range: Range<usize>,
+    parse: impl FnOnce() -> Rc<Parsed>,
+) -> (Option<Range<usize>>, Range<usize>) {
     let (mut start, mut end) = (range.start.min(text.len()), range.end.min(text.len()));
     if start >= end || !text[start..end].contains(['|', '\n']) {
         return (None, start..end);
     }
     let line_of = |at: usize| text[..at].rfind('\n').map_or(0, |i| i + 1);
-    let layout = live::parse(text, true).layout;
+    let parsed = parse();
+    let layout = &parsed.layout;
     let line_start = |i: usize| layout.lines.get(i).map_or(text.len(), |l| l.markup.start);
     // Each table: its first line's start, its body's first line's start,
     // the start of its `|---|` line, and its last line's end.

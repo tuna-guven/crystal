@@ -85,6 +85,10 @@ pub struct Buffer {
     logged: usize,
     /// The changes since `take_changes` last ran.
     changes: Vec<Change>,
+    /// Counts every change to the text (an edit, undo or redo): whatever
+    /// was worked out from the text at one count still holds while the
+    /// count is the same (the editor's kept parse, `Editor::parsed`).
+    version: u64,
 }
 
 impl Buffer {
@@ -102,11 +106,18 @@ impl Buffer {
             redo: Vec::new(),
             logged: 0,
             changes: Vec::new(),
+            version: 0,
         })
     }
 
     pub fn as_str(&self) -> &str {
         &self.text
+    }
+
+    /// The text's version: it changes whenever the text does, and only
+    /// then.
+    pub fn version(&self) -> u64 {
+        self.version
     }
 
     /// The changes made since the last call, in order (edits, undo, redo).
@@ -213,6 +224,9 @@ impl Buffer {
     /// caller has checked boundaries and the limit (undo and redo return
     /// to texts that were within it).
     fn apply(&mut self, at: usize, remove: usize, insert: &str) {
+        // Wrapping: 2^64 changes never happen, and no overflow check
+        // can panic.
+        self.version = self.version.wrapping_add(1);
         self.changes.push(Change {
             at,
             removed: remove,
@@ -285,6 +299,33 @@ mod tests {
         assert_eq!(b.as_str(), "goodbye");
         typed(&mut b, 7, "!");
         assert_eq!(b.as_str(), "goodbye!");
+    }
+
+    /// The version changes with every edit, undo and redo, and with
+    /// nothing else: not a refused edit, an empty one, a commit, or an
+    /// undo or redo with nothing to do (step PT1).
+    #[test]
+    fn version_changes_exactly_when_the_text_does() {
+        let mut b = Buffer::new("é").unwrap();
+        let mut last = b.version();
+        let mut changed = |b: &Buffer| {
+            let now = b.version();
+            std::mem::replace(&mut last, now) != now
+        };
+        assert!(b.undo().is_none() && b.redo().is_none());
+        assert_eq!(b.replace(1..1, "x"), Err(EditError::NotABoundary));
+        b.replace(0..0, "").unwrap();
+        b.commit();
+        assert!(!changed(&b), "nothing changed");
+        typed(&mut b, 0, "a");
+        assert!(changed(&b), "an edit");
+        b.undo().unwrap();
+        assert!(changed(&b), "undo");
+        b.redo().unwrap();
+        assert!(changed(&b), "redo");
+        b.replace(0..1, "").unwrap();
+        assert!(changed(&b), "a deletion");
+        assert_eq!(b.as_str(), "é");
     }
 
     #[test]

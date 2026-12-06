@@ -254,7 +254,14 @@ pub fn tables(
         // its cells.
         for i in table.lines.clone() {
             let line = &lines[i];
-            let cells = table.rows.iter().find(|(row, _)| *row == i);
+            // Rows are in line order: found by binary search, not a scan
+            // of the rows per line, which made a long table's every frame
+            // quadratic (128 KiB of rows: 140 ms).
+            let cells = table
+                .rows
+                .binary_search_by_key(&i, |&(row, _)| row)
+                .ok()
+                .and_then(|k| table.rows.get(k));
             let mut first = layout.prefix(&line.first).to_vec();
             let end = line_end(text, line.markup.start);
             let rows = match cells {

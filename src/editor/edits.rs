@@ -29,9 +29,15 @@ impl Editor {
 
     /// The selection as a copy takes it (`cells::copied`): a table's rows
     /// whole, its header in front. Sized first, so growing leaves no
-    /// unwiped copy behind.
+    /// unwiped copy behind. The kept parse only where live mode draws the
+    /// note; a larger note's parse is dropped at once, not kept until the
+    /// next edit.
     pub(super) fn copy_of(&self, range: Range<usize>) -> Zeroizing<String> {
-        let (head, copy) = cells::copied(self.text(), range);
+        let parse = || match self.guards_tables() {
+            true => self.parsed_any(),
+            false => std::rc::Rc::new(live::parse(self.text(), true)),
+        };
+        let (head, copy) = cells::copied_in(self.text(), range, parse);
         let head = head.map_or("", |h| &self.text()[h]);
         let copy = &self.text()[copy];
         let mut text = Zeroizing::new(String::with_capacity(head.len() + copy.len()));
@@ -93,12 +99,13 @@ impl Editor {
 
     /// Whether replacing `range` with `text` would break a table in live
     /// mode (`cells::guard`, decision 0086): if so, says why. Every edit a
-    /// key makes asks this first (`replace_selection`, `wrap`).
+    /// key makes asks this first (`replace_selection`, `wrap`), on the
+    /// kept parse (step PT7).
     pub(super) fn breaks_table(&mut self, range: Range<usize>, text: &str) -> bool {
         if !self.guards_tables() {
             return false;
         }
-        match cells::guard::check(self.text(), range, text) {
+        match cells::guard::check_in(self.text(), range, text, || self.parsed_any()) {
             Ok(()) => false,
             Err(notice) => {
                 self.notice = Some(notice);

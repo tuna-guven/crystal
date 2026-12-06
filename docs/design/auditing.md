@@ -101,18 +101,26 @@ each cheap on short lines, so no ordinary test noticed. Both had the same
 shape, and the rule against it is:
 
 **Code run once per row, event, match or position never searches back to
-the start, or forward to the end, of its line or text.** Red flags inside
-such a loop: `rfind('\n')`, `find('\n')`, `text[..at]` searched or
-counted, `.lines().nth(…)`, `split_inclusive` from a fixed start,
-`lines::count(&text[..at])`. Once per frame or once per note is fine.
-Use instead:
+the start, or forward to the end, of its line or text, nor scans a whole
+list for its own entry.** Red flags inside such a loop: `rfind('\n')`,
+`find('\n')`, `text[..at]` searched or counted, `.lines().nth(…)`,
+`split_inclusive` from a fixed start, `lines::count(&text[..at])`,
+`.iter().find(…)` or `.position(…)` over a list as long as the note (a
+table's rows, the sections, the folds). Once per frame or once per note
+is fine. Use instead:
 
 - a cursor that only moves forward, keeping what it found (the line
   counter `model::lines::Counter` keeps the line's start, end and answer);
 - an index built once, such as a list of line starts searched by binary
-  search (the editor's row starts);
+  search (the editor's row starts; a live table's rows, the viewer's
+  sections and the runs its folds hide, all in line order);
 - only the bytes that decide the answer (`md::math_fence` reads only the
   blanks next to its `$$`).
+
+A key does no whole-note work it can reuse: live mode's parse is kept
+by the editor until the text changes (`Editor::parsed`), so moving the
+cursor parses nothing and an edit parses once, and the viewer keeps the
+lines its folds hide until a fold or the page changes.
 
 A new hostile shape that once made a pass slow goes into `md::render`'s
 `SHAPES`, which every growth test runs.

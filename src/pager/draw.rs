@@ -95,6 +95,8 @@ impl Pager {
                     .filter(|(_, s)| s.callout == Some(true));
                 self.folded.extend(folded.map(|(i, _)| i));
             }
+            // The lines may have moved (a new width): the runs again.
+            self.refold();
         }
         if let (Some(jump), Some(page)) = (self.jump.take(), &self.page) {
             let line = match &jump {
@@ -158,9 +160,11 @@ impl Pager {
             for y in body.y..body.bottom() {
                 let Some(index) = line else { break };
                 self.drawn.push(index);
-                let section = page.sections().iter().position(|s| s.line == index);
+                // By binary search, not a scan of every section per row
+                // (step VF2).
+                let section = scroll::section_on(page.sections(), index);
                 if let Some(i) = section.filter(|_| self.hover == Some(y)) {
-                    let mark = if self.folded.contains(&i) { ">" } else { "v" };
+                    let mark = if self.is_folded(i) { ">" } else { "v" };
                     grid.put_str(gutter.x, y, mark, MARKER, gutter.width);
                 }
                 let x = text_area.x;
@@ -172,10 +176,7 @@ impl Pager {
                     self.selected,
                     &mut self.clickable,
                 );
-                let folded = self
-                    .folded
-                    .iter()
-                    .any(|&i| page.sections().get(i).is_some_and(|s| s.line == index));
+                let folded = self.folded_on(index);
                 // On the background under it: a folded callout's tint
                 // (CB3c), with no gap in its box.
                 if folded {

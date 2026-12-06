@@ -16,7 +16,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use super::Editor;
 use super::buffer::EditError;
 use super::cells::{Cells, Step, Tab};
-use super::repad::repad;
+use super::repad::repad_in;
 use super::view::LIVE_MAX;
 
 impl Editor {
@@ -114,12 +114,13 @@ impl Editor {
 
     /// The table whose lines hold `at`, in live mode (step TB3), as the
     /// view boxes it: none above `LIVE_MAX`, where the view draws the
-    /// text as written.
+    /// text as written. From the kept parse (step PT6): moving through a
+    /// table parses nothing.
     pub(super) fn cells_at(&self, at: usize) -> Option<Cells> {
         if !self.live || self.text().len() > LIVE_MAX {
             return None;
         }
-        Cells::around(self.text(), at)
+        Cells::around_in(self.text(), at, || self.parsed_any())
     }
 
     /// Left and Right: one grapheme; in a table in live mode, through its
@@ -253,7 +254,7 @@ impl Editor {
         if !self.live || self.text().len() > LIVE_MAX {
             return;
         }
-        let Some(pad) = repad(self.text(), at) else {
+        let Some(pad) = repad_in(self.text(), at, &self.parsed_any()) else {
             return;
         };
         let cursor = pad.map(self.cursor);

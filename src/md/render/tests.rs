@@ -4,6 +4,7 @@
 use super::*;
 use crate::md::callout::SECRET_LINE;
 use crate::md::link::clickable;
+use crate::settings::Settings;
 use crate::ui::grid::{Grid, display_width, is_forbidden};
 use std::time::{Duration, Instant};
 
@@ -1045,7 +1046,9 @@ fn deep_nesting_is_bounded() {
 /// delimiters against secrets, a callout's line per nested quote, the
 /// frontmatter's first line per event, many note links (LK9). Review
 /// AV6: one long line (the line counter), runs of `$` (math fences);
-/// brackets, emphasis and a table row in one long paragraph.
+/// brackets, emphasis and a table row in one long paragraph. A table of
+/// many rows, whose every row live mode looked up by a scan of them all
+/// (step PT8).
 const SHAPES: &[(&str, &str, &str)] = &[
     ("", "_www.a", ""),
     ("", "(www.a.a", "ä"),
@@ -1061,13 +1064,15 @@ const SHAPES: &[(&str, &str, &str)] = &[
     ("", "[", ""),
     ("", "*a", ""),
     ("", "|a", "\n|-|\n"),
+    ("x\n\n|a|b|\n|-|-|\n", "|a|b|\n", ""),
 ];
 
 /// A pass over a note's whole text, by name.
 type Pass = (&'static str, fn(&str));
 
-/// The passes a note's whole text goes through: the viewer's and live
-/// mode's.
+/// The passes a note's whole text goes through: the viewer's, live
+/// mode's parse, and live mode's screen drawn from it (an editor opened
+/// on the text, the cursor at its start).
 const PASSES: &[Pass] = &[
     ("render", |text| {
         let page = render(text, Kind::Markdown, 80, true);
@@ -1075,6 +1080,12 @@ const PASSES: &[Pass] = &[
     }),
     ("live", |text| {
         let _ = crate::editor::live::parse(text, true);
+    }),
+    ("live screen", |text| {
+        let mut editor = crate::editor::Editor::new(text).expect("within the body limit");
+        editor.set_live(true);
+        let mut grid = Grid::new(80, 24);
+        crate::editor::view::View::live().draw(&mut grid, &mut editor, "n", Settings::default());
     }),
 ];
 
@@ -1123,10 +1134,31 @@ fn hostile_shapes_take_linear_time() {
     }
 }
 
+// A long table drawn in live mode, from 32 to 256 KiB of rows: each of
+// its lines once looked up its row by a scan of them all (step PT8), and
+// 64 KiB is too small in a debug build to show it (14 times as long,
+// where 256 KiB took 27 times as long). Every frame boxes the whole
+// table, so that was every key.
+#[test]
+fn a_long_table_draws_in_linear_time() {
+    let shape = ("x\n\n|a|b|\n|-|-|\n", "|a|b|\n", "");
+    let screen = PASSES
+        .iter()
+        .find(|&&(name, _)| name == "live screen")
+        .map(|&(_, pass)| pass)
+        .expect("a pass of that name");
+    let (growth, took) = growth(shape, 32 << 10, screen);
+    assert!(
+        growth < GROWTH_LIMIT,
+        "8 times the rows took {growth:.1} times as long ({took:?})"
+    );
+}
+
 // The same at a note's largest size (`MAX_BODY_BYTES`, 8 MiB), from 1
 // MiB, in a release build: what was quadratic there took minutes to hours
 // with the vault open (review AV6). Live mode only takes notes up to
-// `LIVE_MAX` (1 MiB), so it is measured from 128 KiB.
+// `LIVE_MAX` (1 MiB), so it is measured from 128 KiB, just under it:
+// over it, the editor draws the text as written.
 #[test]
 #[ignore = "minutes: scripts/long-tests.sh runs it in a release build"]
 fn hostile_shapes_take_linear_time_up_to_the_body_limit() {
@@ -1134,8 +1166,8 @@ fn hostile_shapes_take_linear_time_up_to_the_body_limit() {
     use crate::vault::codec::MAX_BODY_BYTES;
     for &shape in SHAPES {
         for &(name, pass) in PASSES {
-            let largest = if name == "live" {
-                LIVE_MAX
+            let largest = if name != "render" {
+                LIVE_MAX - 1024
             } else {
                 MAX_BODY_BYTES
             };

@@ -207,7 +207,7 @@ impl Look {
     /// (`table::tables`), which both need the lines hidden, and last the
     /// links a click follows.
     pub fn new(
-        parsed: Parsed,
+        parsed: &Parsed,
         text: &str,
         cursor: usize,
         selection: &Range<usize>,
@@ -215,7 +215,7 @@ impl Look {
         width: usize,
     ) -> Self {
         let editing = Editing { cursor, selection };
-        let (raw, mut hidden) = reveal(&parsed, editing);
+        let (raw, mut hidden) = reveal(parsed, editing);
         // A hidden secret's first line is its fixed line, markup and all;
         // the rest is folded behind it, with no ` …`; a fence first is
         // drawn, as the fixed line (MD11).
@@ -266,8 +266,10 @@ impl Look {
             secrets: &bodies,
         };
         let mut drawn = gaps(&parsed.layout, text, &hiding);
-        let mut layout = parsed.layout;
-        let runs = covered(revealed(parsed.runs, &raw), &secrets);
+        // Copies: the parse is the editor's, kept for the next key (step
+        // PT8); the boxed tables add their pieces to this one.
+        let mut layout = parsed.layout.clone();
+        let runs = covered(revealed(parsed.runs.clone(), &raw), &secrets);
         let boxed = tables(
             &mut layout,
             &runs,
@@ -281,9 +283,10 @@ impl Look {
         // the cursor.
         let links = parsed
             .links
-            .into_iter()
+            .iter()
             .filter(|link| !overlaps(&raw, &link.range))
             .filter(|link| !meets(&bodies, &link.range))
+            .cloned()
             .collect();
         Self {
             runs,
@@ -298,7 +301,7 @@ impl Look {
             skips,
             drawn: by_line(drawn),
             boxed,
-            code: parsed.code,
+            code: parsed.code.clone(),
             secrets,
             bodies,
         }
