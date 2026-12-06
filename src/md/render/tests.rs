@@ -5,6 +5,7 @@ use super::*;
 use crate::md::callout::SECRET_LINE;
 use crate::md::link::clickable;
 use crate::ui::grid::{Grid, display_width, is_forbidden};
+use std::time::{Duration, Instant};
 
 /// The rendered rows as text, trailing spaces trimmed.
 fn rows(source: &str, kind: Kind, width: u16) -> Vec<String> {
@@ -1038,40 +1039,113 @@ fn deep_nesting_is_bounded() {
     assert!(shown.iter().all(|l| l.chars().count() <= 40));
 }
 
-// Hostile shapes for the Markdown extensions (MD22) take time linear
-// in their size, in the viewer and live mode: before the review each
-// took minutes (a bare link's scans, open highlight marks, comment
-// delimiters against secrets, a callout's line per nested quote, the
-// frontmatter's first line per event).
+/// Hostile shapes, as (start, unit, end): the unit repeated to the size
+/// wanted. Each once made a pass take time growing with the square of
+/// its size. MD22: a bare link's scans, open highlight marks, comment
+/// delimiters against secrets, a callout's line per nested quote, the
+/// frontmatter's first line per event, many note links (LK9). Review
+/// AV6: one long line (the line counter), runs of `$` (math fences);
+/// brackets, emphasis and a table row in one long paragraph.
+const SHAPES: &[(&str, &str, &str)] = &[
+    ("", "_www.a", ""),
+    ("", "(www.a.a", "ä"),
+    ("www.a.org/", ")", ""),
+    ("", "==a *b* ", ""),
+    ("", "==a== https://a.org ", ""),
+    ("", "> [!secret]\n> x\n\n%% ", ""),
+    ("", "> ", "[!note] t"),
+    ("---\naliases:\n", "  - a\n", "---\n"),
+    ("", "[p](plan.md) [q](../a/b%20c.md#H) ", ""),
+    ("", "a", ""),
+    ("", "$", ""),
+    ("", "[", ""),
+    ("", "*a", ""),
+    ("", "|a", "\n|-|\n"),
+];
+
+/// A pass over a note's whole text, by name.
+type Pass = (&'static str, fn(&str));
+
+/// The passes a note's whole text goes through: the viewer's and live
+/// mode's.
+const PASSES: &[Pass] = &[
+    ("render", |text| {
+        let page = render(text, Kind::Markdown, 80, true);
+        assert!(page.line_count() < usize::MAX);
+    }),
+    ("live", |text| {
+        let _ = crate::editor::live::parse(text, true);
+    }),
+];
+
+/// Linear time grows about 8 times when the input does; quadratic time
+/// about 64 times.
+const GROWTH_LIMIT: f64 = 16.0;
+
+/// How many times longer `pass` takes on `shape` made 8 times as large as
+/// `size` bytes, and how long the larger took. Each size the best of
+/// three runs, so a busy machine counts less; the smaller counts as at
+/// least 1 ms, so the jitter of a pass of microseconds cannot look like
+/// growth (one that fast is measured at the larger sizes of the release
+/// run instead).
+fn growth(shape: (&str, &str, &str), size: usize, pass: fn(&str)) -> (f64, Duration) {
+    let (start, unit, end) = shape;
+    let time = |size: usize| {
+        let text = format!("{start}{}{end}", unit.repeat(size / unit.len()));
+        (0..3)
+            .map(|_| {
+                let started = Instant::now();
+                pass(&text);
+                started.elapsed()
+            })
+            .min()
+            .unwrap_or_default()
+    };
+    let small = time(size).as_secs_f64().max(1e-3);
+    let large = time(8 * size);
+    (large.as_secs_f64() / small, large)
+}
+
+// Every hostile shape takes time linear in its size, in the viewer and
+// live mode (decision 0080). Measured as growth from 8 to 64 KiB, not
+// against a clock, so a slow or busy machine passes and quadratic code
+// fails however fast it runs.
 #[test]
 fn hostile_shapes_take_linear_time() {
-    let n = 20_000;
-    let started = std::time::Instant::now();
-    for text in [
-        "_www.a".repeat(n),
-        format!("{}ä", "(www.a.a".repeat(n)),
-        format!("www.a.org/{}", ")".repeat(n)),
-        "==a *b* ".repeat(n),
-        format!(
-            "{} {}",
-            "==a== ".repeat(n / 2),
-            "https://a.org ".repeat(n / 2)
-        ),
-        format!(
-            "{}{}",
-            "> [!secret]\n> x\n\n".repeat(n / 8),
-            "%% ".repeat(n)
-        ),
-        format!("{}[!note] t", "> ".repeat(n)),
-        // LK9: a frontmatter list of many items, many note links.
-        format!("---\naliases:\n{}---\n", "  - a\n".repeat(n)),
-        "[p](plan.md) [q](../a/b%20c.md#H) ".repeat(n / 2),
-    ] {
-        let page = render(&text, Kind::Markdown, 80, true);
-        assert!(page.line_count() >= 1);
-        let _ = crate::editor::live::parse(&text, true);
+    for &shape in SHAPES {
+        for &(name, pass) in PASSES {
+            let (growth, took) = growth(shape, 8 << 10, pass);
+            assert!(
+                growth < GROWTH_LIMIT,
+                "{name} of {shape:?}: 8 times the size took {growth:.1} times as long ({took:?})"
+            );
+        }
     }
-    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}
+
+// The same at a note's largest size (`MAX_BODY_BYTES`, 8 MiB), from 1
+// MiB, in a release build: what was quadratic there took minutes to hours
+// with the vault open (review AV6). Live mode only takes notes up to
+// `LIVE_MAX` (1 MiB), so it is measured from 128 KiB.
+#[test]
+#[ignore = "minutes: scripts/long-tests.sh runs it in a release build"]
+fn hostile_shapes_take_linear_time_up_to_the_body_limit() {
+    use crate::editor::view::LIVE_MAX;
+    use crate::vault::codec::MAX_BODY_BYTES;
+    for &shape in SHAPES {
+        for &(name, pass) in PASSES {
+            let largest = if name == "live" {
+                LIVE_MAX
+            } else {
+                MAX_BODY_BYTES
+            };
+            let (growth, took) = growth(shape, largest / 8, pass);
+            assert!(
+                growth < GROWTH_LIMIT,
+                "{name} of {shape:?}: 8 times the size took {growth:.1} times as long ({took:?})"
+            );
+        }
+    }
 }
 
 // A large note renders in reasonable time and memory: one megabyte of

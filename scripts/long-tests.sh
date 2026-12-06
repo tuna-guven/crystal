@@ -1,7 +1,8 @@
 #!/bin/sh
 # Long property-test runs (docs/development/testing.md, "Property tests"):
 # the same tests `cargo test` runs with proptest's default 256 cases, here
-# with far more, in a release build. Run before a release, and weekly in CI
+# with far more, in a release build, and the linear-growth check at a
+# note's largest size. Run before a release, and weekly in CI
 # (.github/workflows/long-tests.yml). Takes about 40 minutes on a desktop,
 # about 60 in CI (timeout 90).
 #
@@ -36,6 +37,13 @@ PROPTEST_CASES=10000 cargo test --locked --release --lib shell::keys::tests::cle
 # fuzz target's.
 echo "== crypto::tests::hostile_bytes_are_refused: 200000 cases"
 PROPTEST_CASES=200000 cargo test --locked --release --lib crypto::tests::hostile_bytes_are_refused -- --exact
+
+# Hostile shapes at a note's largest size (review AV6): every shape's
+# time in the viewer from 1 to 8 MiB, and in live mode up to 1 MiB, must
+# grow linearly. Quadratic code took minutes to hours here with the vault
+# open. Not a property test: one run, about 2 minutes.
+echo "== md::render: hostile shapes up to the 8 MiB body limit"
+cargo test --locked --release --lib md::render::tests::hostile_shapes_take_linear_time_up_to_the_body_limit -- --ignored --exact
 
 # Padme padding allocates up to megabytes per case: fewer cases.
 echo "== vault::padme: 10000 cases"

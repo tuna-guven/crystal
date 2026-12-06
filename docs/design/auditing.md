@@ -88,9 +88,34 @@ sandbox like the rest of Crystal.
 | A generated passphrase is 10 BIP39 English words joined by spaces, each from 11 fresh random bits ([0097](../decisions.md#0097)) | `crypto::Passphrase::generate`; the list `src/crypto/bip39-english.txt`, SHA-256 `2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda` (the published BIP39 English list; `sha256sum` it) | `word_list_has_the_bip39_shape`, `eleven_bits_split_the_draw_exactly`, `generated_passphrase_has_ages_form`; Go age opens a file sealed with such a passphrase (`scripts/check-go-age.sh`) |
 | No age error or panic goes unseen ([0093](../decisions.md#0093)) | Every `age::DecryptError` and `EncryptError` matched by variant into its own `CryptoError` ([0096](../decisions.md#0096)), the payload by `io::ErrorKind`, shown by each wrapper (`UnlockError`, `VaultError`, `SaveError`, `PasswdError`, `InitError`); `let_underscore_must_use` and `unused_result_ok` denied in `crypto`, `vault`, `unlock`, `session`, `passwd`, `init`, `app::editing`; no `catch_unwind` | Clippy in CI; `error_messages_are_one_distinct_sentence_each`, `each_damage_reports_its_own_cause`; a panic's report (component, a literal message only, no location, [0096](../decisions.md#0096)) and exit 101 in `tests/startup.rs` |
 | Nothing a note contains acts on the terminal | Three sanitizing layers | `hostile_input`, fuzzing |
-| Parsing time is linear in the input | `md` passes, search (KMP) ([0080](../decisions.md#0080), [0087](../decisions.md#0087)) | Timing tests on hostile shapes in `md::render` |
+| Parsing time is linear in the input | `md` passes, the line counter, search (KMP) ([0080](../decisions.md#0080), [0087](../decisions.md#0087)); the rule below | `md::render`'s growth tests: every hostile shape at 8 times the size must take under 16 times as long, from 8 to 64 KiB on every `cargo test` and up to 8 MiB in `scripts/long-tests.sh`; `a_long_line_is_scanned_once`, `math_fences_alone_on_their_line` |
 | No executable memory, no network, no new processes after startup step 9 | seccomp allowlist, Landlock ([0059](../decisions.md#0059), [0089](../decisions.md#0089)) | `tests/sandbox.rs`, run by `cargo test` before every commit (not in CI, whose kernel lacks Landlock ABI 10, [0070](../decisions.md#0070)) |
 | A release binary is exactly what the source builds | `packaging/build-release.sh` ([0067](../decisions.md#0067), [0071](../decisions.md#0071)) | Two builders compare hashes before a release is signed ([0069](../decisions.md#0069)) |
+
+## Keeping passes linear
+
+A note can be 8 MiB, and while the vault is open nothing else runs:
+Crystal is single-threaded, so a slow pass also holds off auto-lock.
+Review AV6 found two passes whose time grew with the square of a line:
+each cheap on short lines, so no ordinary test noticed. Both had the same
+shape, and the rule against it is:
+
+**Code run once per row, event, match or position never searches back to
+the start, or forward to the end, of its line or text.** Red flags inside
+such a loop: `rfind('\n')`, `find('\n')`, `text[..at]` searched or
+counted, `.lines().nth(…)`, `split_inclusive` from a fixed start,
+`lines::count(&text[..at])`. Once per frame or once per note is fine.
+Use instead:
+
+- a cursor that only moves forward, keeping what it found (the line
+  counter `model::lines::Counter` keeps the line's start, end and answer);
+- an index built once, such as a list of line starts searched by binary
+  search (the editor's row starts);
+- only the bytes that decide the answer (`md::math_fence` reads only the
+  blanks next to its `$$`).
+
+A new hostile shape that once made a pass slow goes into `md::render`'s
+`SHAPES`, which every growth test runs.
 
 ## Tools
 
@@ -98,7 +123,7 @@ Run by every commit (CLAUDE.md): `cargo fmt`, `cargo clippy -D warnings`,
 `cargo test`, `cargo deny`, `cargo audit`, `cargo vet`, the fuzz build. Run by hand
 when the code they cover changes: `scripts/check-go-age.sh` (Go age
 round trips, also on every update of the `age` crate), `scripts/long-tests.sh` (property tests at a million
-cases), fuzz campaigns (fuzz/), coverage (`cargo llvm-cov`) and mutation
+cases, and the growth test up to 8 MiB), fuzz campaigns (fuzz/), coverage (`cargo llvm-cov`) and mutation
 testing (`cargo mutants`) on `crypto` and `vault`, and Miri on
 `zalloc` (`cargo +nightly miri test` in `crates/zalloc`).
 
