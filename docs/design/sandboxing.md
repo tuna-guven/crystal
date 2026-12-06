@@ -9,6 +9,7 @@ Target platform: secureblue (Fedora Atomic, SELinux enforcing). Tested 2026-11-1
 - Crystal handles decrypted notes and age identities in memory.
 - Crystal never needs network access or IPC with other processes, and never calls `execve`: the sandbox is entered before the passphrase prompt ([decision 0059](../decisions.md#0059)), so exec is denied for the whole unlock and session. An age plugin (YubiKey or TPM, Phase 8) would need exec; how such a vault unlocks is decided then, without weakening the sandbox.
 - Goal: a memory-safety bug, malicious Markdown, or a compromised dependency must not be able to read files outside the vault, exfiltrate data, or affect other processes.
+- Residual (security review AV8): two ways out stay open to code running inside the sandbox, because Crystal needs them. It can create and write files in the vault directory (the atomic writer's temp files need it, and Landlock cannot limit rights by file name), and a vault synced by Syncthing or a cloud carries such a file to the storage attacker (A1). It can write any bytes to the terminal, whose fd must stay writable, including sequences the frame writer never sends, such as OSC 52, which some terminals turn into the system clipboard. Neither is reachable from note content: the type system lets only ciphertext reach a file, and the frame writer checks every cell; only code already running in the process can use them.
 - Defense in depth: every layer below must stand on its own. No layer may assume another one is active.
 
 ## 2. Layers
@@ -81,7 +82,7 @@ Rules (path beneath, from the directory fds opened at startup):
 |------|--------|
 | The opened vault, `~/.crystal/NAME` (not all of `~/.crystal`) | READ_FILE, READ_DIR, WRITE_FILE, TRUNCATE, MAKE_REG, REMOVE_FILE |
 | State dir (`~/.local/state/crystal`) | READ_FILE, READ_DIR, WRITE_FILE, TRUNCATE, MAKE_REG, REMOVE_FILE |
-| Extra read-only paths | Only those proven necessary in log mode (section 6), e.g. `/etc/localtime` |
+| Extra read-only paths | None: none proved necessary (the clock is read as UTC seconds, no time zone file) |
 
 Notes:
 - Always grant `WRITE_FILE` and `TRUNCATE` together (kernel docs recommendation).

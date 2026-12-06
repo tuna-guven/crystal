@@ -135,12 +135,27 @@ pub fn heading_text<'e>(event: &'e Event<'_>) -> Option<&'e str> {
 
 /// Whether the `$$` at `at` in `text` stands alone on its line, but for
 /// blanks and quote markers (MD19): a fence of display math, whose line
-/// the viewer gives no row and live mode hides until edited.
+/// the viewer gives no row and live mode hides until edited. Only the
+/// blanks and markers next to it are read, never the rest of its line:
+/// a line of many `$$` read whole for each took time growing with the
+/// square of the line (review AV6).
 pub fn math_fence(text: &str, at: usize) -> bool {
-    let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
-    let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
-    let line = text[start..end].trim_end_matches(['\r', ' ', '\t']);
-    line.trim_start_matches(['>', ' ', '\t']) == "$$"
+    let (Some(before), Some(after)) = (text.get(..at), text.get(at..)) else {
+        return false;
+    };
+    let Some(after) = after.strip_prefix("$$") else {
+        return false;
+    };
+    let lead = before
+        .bytes()
+        .rev()
+        .take_while(|&b| b != b'\n')
+        .all(|b| matches!(b, b'>' | b' ' | b'\t'));
+    let trail = after
+        .bytes()
+        .take_while(|&b| b != b'\n')
+        .all(|b| matches!(b, b'\r' | b' ' | b'\t'));
+    lead && trail
 }
 
 /// The box of the task a press at `at` lands on (MD21): the byte between
@@ -184,6 +199,32 @@ pub fn push_wiped(buffer: &mut Zeroizing<String>, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fence of display math is a `$$` alone on its line but for blanks
+    /// and quote markers; a line of many `$$` is read in linear time, not
+    /// once whole for each (review AV6: 256 KiB of `$` took 1.8 s).
+    #[test]
+    fn math_fences_alone_on_their_line() {
+        for (text, at, fence) in [
+            ("$$", 0, true),
+            ("> $$ \r\n", 2, true),
+            (" \t>$$\t\nx", 3, true),
+            ("x\n$$\ny", 2, true),
+            ("a $$", 2, false),
+            ("$$ a", 0, false),
+            ("$$$$", 0, false),
+            ("$$$$", 2, false),
+            ("$", 0, false),
+            ("é$$", 2, false),
+        ] {
+            assert_eq!(math_fence(text, at), fence, "{text:?} at {at}");
+        }
+        let line = "$$".repeat(128 << 10);
+        let started = std::time::Instant::now();
+        assert!(!(0..line.len()).any(|at| math_fence(&line, at)));
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+    }
 
     /// A task's box (MD21): only three bytes the parser reads as a task,
     /// not in code or a comment, not a `[ ]` outside a list item.

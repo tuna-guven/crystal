@@ -112,6 +112,18 @@ pub const MAX_PLAINTEXT: usize = 32 << 20;
 /// nonce). Checked before anything is parsed or allocated.
 pub const MAX_CIPHERTEXT: usize = MAX_PLAINTEXT + MAX_PLAINTEXT / 4096 + (64 << 10);
 
+/// The largest age header Crystal reads, from the version line to the
+/// MAC line: 8 KiB. Crystal's own are under 4 KiB: one `pq` stanza of
+/// about 1.6 KiB (two while `crystal passwd` moves the vault), age's
+/// grease stanza of at most about 200 bytes, and a passphrase file's
+/// scrypt stanza of under 100. age 0.13.0 parses the header again from
+/// its first byte after every line it reads (`Header::read_buffered`), so
+/// its time grows with the square of the header: a planted 1 MiB header
+/// took 14 s, one near `MAX_CIPHERTEXT` hours, after the passphrase was
+/// typed (review AV2). Within this limit the worst header takes under a
+/// second.
+pub const MAX_HEADER: usize = 8 << 10;
+
 /// age's scrypt work factor (log2 N) in test builds only, so the tests run
 /// in milliseconds. Every other build uses `scrypt_policy`, and the release
 /// binary has no way to lower it.
@@ -259,6 +271,9 @@ pub enum CryptoError {
     PayloadReadFailed,
     /// The ciphertext is over `MAX_CIPHERTEXT`, refused before age reads it.
     CiphertextTooLarge,
+    /// An age v1 file whose header does not end within `MAX_HEADER`,
+    /// refused before age reads it (`header_fits`).
+    HeaderTooLarge,
     /// The plaintext is over `MAX_PLAINTEXT`, refused before encrypting.
     PlaintextTooLarge,
     /// `identity.age` decrypted, but its contents are not a `pq` identity.
@@ -312,6 +327,7 @@ impl fmt::Display for CryptoError {
             Self::CiphertextTooLarge => {
                 "the encrypted file is over Crystal's size limit (32 MiB of notes)"
             }
+            Self::HeaderTooLarge => "the age header is over Crystal's limit of 8 KiB",
             Self::PlaintextTooLarge => "the vault's contents are over 32 MiB, too large to encrypt",
             Self::NotAVaultKey => "identity.age opened but holds no valid vault key",
             Self::RandomFailed => {
@@ -659,6 +675,9 @@ fn decrypt(
         return Err(CryptoError::CiphertextTooLarge);
     }
     let is_v1 = ciphertext.starts_with(AGE_V1_LINE);
+    if is_v1 && !header_fits(ciphertext) {
+        return Err(CryptoError::HeaderTooLarge);
+    }
     let decryptor = age::Decryptor::new_buffered(ciphertext)
         .map_err(|e| map_decrypt_error(&e, expect, is_v1))?;
     let mut reader = decryptor
@@ -669,6 +688,21 @@ fn decrypt(
         .read_to_end(&mut plaintext)
         .map_err(|e| map_payload_error(e.kind()))?;
     Ok(plaintext)
+}
+
+/// Whether an age v1 file's header ends within `MAX_HEADER` bytes, so
+/// age's parse, which grows with the square of the header, stays short. A
+/// line starting with `---` (the MAC line, the header's last) must lie in
+/// the first `MAX_HEADER` bytes: no other header line starts with `-`
+/// then `--` (a stanza starts `-> `, its body is base64), so age stops at
+/// that line at the latest and reads no line past it. A file no longer
+/// than the limit always fits, so a short one without a MAC line is still
+/// reported by age as cut short.
+fn header_fits(ciphertext: &[u8]) -> bool {
+    match ciphertext.get(..MAX_HEADER) {
+        None => true,
+        Some(head) => head.windows(4).any(|w| w == b"\n---"),
+    }
 }
 
 /// age's decryption error to Crystal's, by variant only (decision 0096):

@@ -1387,3 +1387,14 @@ not set, so it is never stored in place of the old. That exact text is
 sealed, so age and rage open the file too. Unlock reads case and spaces
 or hyphens between words, and on a wrong passphrase also tries the
 input as typed, so older vaults with another passphrase still open.
+
+## 0098 An age header over 8 KiB is refused before age reads it {#0098}
+
+*2026-12-06.* age 0.13.0 parses a file's header again from its first
+byte after every line it reads, so a planted `vault.age` or
+`identity.age` with a header of many MiB kept unlock busy for hours
+right after the passphrase was typed (security review AV2). Crystal's
+own headers are under 4 KiB, so `crypto::decrypt` refuses an age v1
+file whose MAC line does not start within its first 8 KiB
+(`HeaderTooLarge`), before age sees a byte; within that limit the worst
+header takes under a second.

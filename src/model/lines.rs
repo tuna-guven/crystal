@@ -104,8 +104,12 @@ pub fn start(text: &str, number: u32) -> Option<usize> {
 pub struct Counter {
     /// The start of the line of the last answer.
     start: usize,
+    /// The end of that line, after its line break.
+    end: usize,
     /// The non-blank lines before `start`.
     before: u32,
+    /// The last answer, for every byte from `start` to `end`.
+    answer: Option<u32>,
 }
 
 impl Counter {
@@ -114,17 +118,29 @@ impl Counter {
     /// break); `None` if that line is blank.
     pub fn number(&mut self, text: &str, at: usize) -> Option<u32> {
         let at = at.min(text.len());
-        if at < self.start || self.start > text.len() {
+        if at < self.start || self.end > text.len() {
             *self = Self::default();
+        }
+        // The last answer's line again: a long line wraps into many rows,
+        // each asking. Finding its end once more for each would take time
+        // growing with the square of the line (an 8 MiB line: 90 s to
+        // render; review AV6).
+        if at < self.end {
+            return self.answer;
         }
         let mut start = self.start;
         let mut before = self.before;
         for line in text[start..].split_inclusive('\n') {
             let end = start + line.len();
             if at < end || !line.ends_with('\n') {
-                self.start = start;
-                self.before = before;
-                return (!is_blank(line)).then(|| before.saturating_add(1));
+                let answer = (!is_blank(line)).then(|| before.saturating_add(1));
+                *self = Self {
+                    start,
+                    end,
+                    before,
+                    answer,
+                };
+                return answer;
             }
             if !is_blank(line) {
                 before = before.saturating_add(1);
@@ -132,8 +148,12 @@ impl Counter {
             start = end;
         }
         // Past a final line break: an empty last line.
-        self.start = start;
-        self.before = before;
+        *self = Self {
+            start,
+            end: start,
+            before,
+            answer: None,
+        };
         None
     }
 }
@@ -214,5 +234,22 @@ mod tests {
         assert_eq!(lines.number(text, 1), Some(1));
         assert_eq!(Counter::default().number("x", 9), Some(1));
         assert_eq!(Counter::default().number("", 0), None);
+    }
+
+    /// A long line, asked about at every row it wraps into, is answered
+    /// from what was found the first time, not by finding its end again
+    /// for each row (review AV6: an 8 MiB line took 90 s to render).
+    #[test]
+    fn a_long_line_is_scanned_once() {
+        let text = format!("{}\n\nb", "a".repeat(2 << 20));
+        let mut lines = Counter::default();
+        let started = std::time::Instant::now();
+        for at in (0..2 << 20).step_by(128) {
+            assert_eq!(lines.number(&text, at), Some(1));
+        }
+        assert_eq!(lines.number(&text, (2 << 20) + 1), None);
+        assert_eq!(lines.number(&text, text.len()), Some(2));
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(1), "{took:?}");
     }
 }

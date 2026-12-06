@@ -43,6 +43,79 @@ keys never break a live table (decision 0086).
 cursor's, as in Obsidian's live preview (live mode); a text note shows
 as written.
 
+## Security review AV0 to AV12 (adversaries, 2026-12-06)
+
+The earlier reviews (SR1 to SR7, QA1 to QA9) read the code module by
+module. This one starts from the [threat model](../design/threat-model.md):
+for each adversary, take what the docs promise and try to break it
+against the real binary (release and debug, a scratch `HOME` under
+`target/`), then trace each attack to the code that stopped it. Every
+finding is fixed with a test that fails on the old code; the attack
+scripts themselves are not kept. No fuzz campaigns, no new dependency,
+no layer weakened.
+
+| Step | Adversary | Attacks and checks |
+| --- | --- | --- |
+| AV0 | | This plan; the attack lab (scratch `HOME`, both binaries, a pty driver, canary notes) |
+| AV1 | All | Every promise in the threat model, leakage, sandboxing section 9 and storage chapters traced to code and to a test that runs; promises without one, stale text |
+| AV2 | A1, age | Foreign, extra or oversized stanzas, an scrypt stanza in `vault.age`, extreme work factors, spliced headers and payloads, reordered or truncated chunks, the states between `passwd`'s writes; the recipient never on disk, screen or in memory after lock |
+| AV3 | A1, sync | Rollback across devices, the generation at its maximum, swapped pins, conflict-file names, planted symlinks, FIFOs, hard links and temp-named files, a kill at each `passwd` write; what file sizes reveal |
+| AV4 | A2 | No plaintext at rest without strace: a canary session (edit, live, search, paste, copy, lock, auto-lock, suspend, panic, kill during a save), then every file under `HOME` and `TMPDIR` searched; locked memory |
+| AV5 | A3, rendering | Escapes, BiDi and OSC 8 tricks in every Markdown construct and every screen (search panel, `[[` popup, block menu, completion, messages); the terminal output parsed for any sequence outside Crystal's own |
+| AV6 | A3, resources | Pathological 8 MiB notes and 100 000-note vaults: deep nesting, quadratic paths, peak memory against the locked-memory limit |
+| AV7 | A3, input | Paste-end markers, mouse reports and theme replies inside pastes, spoofed replies, typed-ahead answers, invalid UTF-8 |
+| AV8 | A4 | Every syscall outside the allowlist, argument-filter edges, Landlock escapes, ways out through the vault directory and the terminal, code that runs before the sandbox, build scripts, deny, audit, vet, reproducible build |
+| AV9 | A5 | Binary shadowing, races in `~/.crystal` and the state directory, hostile `HOME`, `TERM` and rlimits, planted files for `init` and `rm` |
+| AV10 | A6 | From a second process: ptrace, `process_vm_readv`, every `/proc/pid` file, the pty, signals, `TIOCSTI` |
+| AV11 | Memory | The canary memory scan over every screen; passphrase and key text after lock |
+| AV12 | | Report, chapters updated, all checks |
+
+Done 2026-12-06. Fixed, each with a test that fails on the old code:
+- AV2 (A1): age 0.13.0 parses a header again from its start after each
+  line, so a planted `vault.age` or `identity.age` with a large header
+  kept unlock busy for minutes to hours, right after the passphrase
+  (20 000 stanzas: 6 min; 1 MiB of stanza body: 14 s; 30 MiB: hours).
+  `crypto::decrypt` now refuses an age v1 header that does not end
+  within 8 KiB (`HeaderTooLarge`, decision 0098); Crystal's own are
+  under 4 KiB. Worth reporting to age upstream.
+- AV6 (A3): rendering took time growing with the square of a line's
+  length: `model::lines::Counter` found the end of a long line again
+  for each row it wraps into (8 MiB of one paragraph: 90 to 120 s, the
+  vault open and auto-lock waiting); it now keeps the line's end and
+  answer (8 MiB: under 5 s). `md::math_fence` read a whole line for
+  each `$$` on it (256 KiB of `$`: 1.8 s, 8 MiB: about half an hour,
+  viewer and live mode); it now reads only the blanks next to the `$$`
+  (8 MiB: 2 s). Decision 0080's linear-time promise holds again; no
+  8 MiB shape tried (48 shapes: nesting, brackets, emphasis, tables,
+  math, footnotes, callouts, frontmatter, controls) took more than 8 s.
+
+Docs that promised more than the code does, corrected: the environment
+allowlist reads only `HOME` (startup step 3 named `TERM`, `COLORTERM`
+and the locale; the tmux warning in the leakage table never existed);
+startup step 7 still walked `.local/share`; the leakage table's strace
+check runs nowhere, so the chapter now names the static evidence; the
+accepted leaks now name the vault name (directory, pin file, `ps`) and
+the local save counter; A6 now names the terminal device; the sandbox
+chapter names the two ways out that code inside the sandbox keeps (files
+in the synced vault directory, bytes to the terminal); no Landlock rule
+for `/etc/localtime` exists or is needed; the dependencies chapter lists
+every crate that runs code at build time.
+
+Tried without findings: the seccomp program run in a BPF interpreter
+over every syscall number, the x32 and i386 ABIs and each argument rule's
+edges (24 allowed, as documented); spliced, reordered, duplicated,
+truncated and extended age payloads, foreign stanzas, scrypt work
+factors from 0 to 256; conflict-file names, temp-file sweeps, the
+generation counter's limit; hostile rlimits, `HOME` values, inherited
+fds, long and passphrase-like names (no message echoes one); from a
+second process, every `/proc/pid` file, ptrace and `process_vm_readv`
+(all refused but `cmdline`, `status`, `sched`, `limits`, `comm`); the
+canary memory scan extended to live mode with tables, callouts, a secret,
+undo and redo (clean; the positive control, a leaked editor, was found);
+link targets reach OSC 8 only through `Grid::add_link`; no static
+constructors in the binary. The note index stays linear (8 MiB of links
+or tags: under 1.3 s; 100 000 notes: 0.3 s).
+
 ## Security review QA1 to QA9 (2026-12-06; done)
 
 A whole-crate review of what changed since AR11 (the age crate, word
@@ -224,6 +297,7 @@ Messages, `CryptoError` (decryption; an armored file is `BadHeader`):
 | Cause | Variant | Message |
 | --- | --- | --- |
 | ciphertext over `MAX_CIPHERTEXT` | `CiphertextTooLarge` | the encrypted file is over Crystal's size limit (32 MiB of notes) |
+| an age v1 header that does not end within `MAX_HEADER` (8 KiB; review AV2, decision 0098) | `HeaderTooLarge` | the age header is over Crystal's limit of 8 KiB |
 | plaintext over `MAX_PLAINTEXT` | `PlaintextTooLarge` | the vault's contents are over 32 MiB, too large to encrypt |
 | `identity.age` opens but holds no `pq` key | `NotAVaultKey` | identity.age opened but holds no valid vault key |
 | the kernel's generator fails | `RandomFailed` | the kernel's random generator did not answer; nothing was made or encrypted |
@@ -513,8 +587,11 @@ The crypto boundary (`src/crypto.rs`):
   or `format!` of an age error, so age's translations (`fluent`) never
   load at run time. `error_messages_are_fixed_text` covers every
   `CryptoError`; none carries text from the input.
-- [ ] Size limits (`MAX_CIPHERTEXT`, `MAX_PLAINTEXT`) are checked before
-  age parses or allocates anything.
+- [ ] Size limits (`MAX_CIPHERTEXT`, `MAX_PLAINTEXT`, `MAX_HEADER`) are
+  checked before age parses or allocates anything. age 0.13.0 parses
+  the header again from its start after every line
+  (`Header::read_buffered`), so its time grows with the square of the
+  header; on an update, check whether that changed (decision 0098).
 - [ ] Decryption uses `Decryptor` and reads into a `Zeroizing<Vec<u8>>`,
   never the simple `age::decrypt` (a plain `Vec`); a failed decryption
   returns no partial plaintext.

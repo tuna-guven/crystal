@@ -707,6 +707,7 @@ fn error_messages_are_one_distinct_sentence_each() {
         CryptoError::PayloadDamaged,
         CryptoError::PayloadReadFailed,
         CryptoError::CiphertextTooLarge,
+        CryptoError::HeaderTooLarge,
         CryptoError::PlaintextTooLarge,
         CryptoError::NotAVaultKey,
         CryptoError::RandomFailed,
@@ -732,6 +733,7 @@ fn error_messages_are_one_distinct_sentence_each() {
             | CryptoError::PayloadDamaged
             | CryptoError::PayloadReadFailed
             | CryptoError::CiphertextTooLarge
+            | CryptoError::HeaderTooLarge
             | CryptoError::PlaintextTooLarge
             | CryptoError::NotAVaultKey
             | CryptoError::RandomFailed
@@ -747,6 +749,66 @@ fn error_messages_are_one_distinct_sentence_each() {
         assert!(!text.contains(". ") && !text.ends_with('.'), "{text:?}");
         assert!(seen.insert(text.clone()), "shared message {text:?}");
     }
+}
+
+/// Where the header of the age file `file` ends: after its MAC line.
+fn header_len(file: &[u8]) -> usize {
+    let mac = file.windows(4).position(|w| w == b"\n---").unwrap() + 1;
+    mac + file[mac..].iter().position(|b| *b == b'\n').unwrap() + 1
+}
+
+#[test]
+fn headers_over_the_limit_are_refused_before_age_parses_them() {
+    // Crystal's largest header, two `pq` stanzas and grease (`passwd`),
+    // stays under half the limit, whatever size age draws for the grease.
+    let id = VaultIdentity::generate().unwrap();
+    let next = VaultIdentity::generate().unwrap().vault_recipient();
+    for _ in 0..50 {
+        let file = id.vault_recipient().encrypt_with(&next, b"x").unwrap();
+        assert!(header_len(file.as_bytes()) < MAX_HEADER / 2);
+    }
+    // A planted header of empty stanzas (the costliest for age's parse,
+    // which starts again at every line) in front of a real file's.
+    let file = sealed_to(&id, b"notes");
+    let planted = |stanzas: usize| {
+        let mut bytes = AGE_V1_LINE.to_vec();
+        bytes.extend(b"-> x\n\n".repeat(stanzas));
+        bytes.extend_from_slice(&file[AGE_V1_LINE.len()..]);
+        bytes
+    };
+    let over = planted(MAX_HEADER / 6);
+    assert!(header_len(&over) > MAX_HEADER);
+    let start = std::time::Instant::now();
+    assert_eq!(
+        decrypt_with_identity(&over, &id).unwrap_err(),
+        CryptoError::HeaderTooLarge
+    );
+    assert!(start.elapsed() < std::time::Duration::from_millis(100));
+    // Just within the limit, age reads it (and refuses it for its MAC).
+    let under = planted((MAX_HEADER - header_len(&file)) / 6);
+    assert!(header_len(&under) <= MAX_HEADER);
+    assert_eq!(
+        decrypt_with_identity(&under, &id).unwrap_err(),
+        CryptoError::BadMac
+    );
+    // Not an age v1 file, or a short one without a MAC line: the real
+    // cause, not the limit.
+    let mut other = b"age-encryption.org/v2\n".to_vec();
+    other.resize(MAX_HEADER * 2, b'a');
+    assert_eq!(
+        decrypt_with_identity(&other, &id).unwrap_err(),
+        CryptoError::NotAge
+    );
+    let cut = &planted(10)[..AGE_V1_LINE.len() + 60];
+    assert_eq!(
+        decrypt_with_identity(cut, &id).unwrap_err(),
+        CryptoError::HeaderTruncated
+    );
+    // The passphrase file is read the same way.
+    assert_eq!(
+        decrypt_with_passphrase(&over, &pass("pw")).unwrap_err(),
+        CryptoError::HeaderTooLarge
+    );
 }
 
 proptest! {
