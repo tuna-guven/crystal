@@ -1398,3 +1398,12 @@ own headers are under 4 KiB, so `crypto::decrypt` refuses an age v1
 file whose MAC line does not start within its first 8 KiB
 (`HeaderTooLarge`), before age sees a byte; within that limit the worst
 header takes under a second.
+
+## 0099 The source sits in eight layer folders {#0099}
+
+*2026-12-08.* For peer audits, `src/` holds only `lib.rs` and `main.rs`;
+every module sits in one of `startup`, `os`, `storage`, `notes`, `md`,
+`ui`, `screens` and `checks`, the order an audit reads them, each with a
+`mod.rs` saying what its layer trusts and keeps
+([Architecture, Source layout](design/architecture.md#source-layout)).
+No behaviour changed (steps FS0 to FS9).

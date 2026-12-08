@@ -41,7 +41,7 @@ use super::bare::Bare;
 use super::footnotes::Numbers;
 use super::highlight::Mark;
 use super::safe::{SafeText, sanitize};
-use crate::model::lines;
+use crate::notes::model::lines;
 use crate::ui::grid::{Color, Mods, Style};
 #[cfg(test)]
 use crate::ui::layout::Rect;
@@ -273,7 +273,7 @@ pub struct Section {
     pub callout: Option<bool>,
 }
 
-crate::model::assert_not_impl!(Page: std::fmt::Debug, std::fmt::Display, Clone);
+crate::notes::model::assert_not_impl!(Page: std::fmt::Debug, std::fmt::Display, Clone);
 
 /// Renders `text` as `kind` for `width` columns. The whole note is laid
 /// out at once: an 8 MiB note of empty paragraphs is about 4 million lines

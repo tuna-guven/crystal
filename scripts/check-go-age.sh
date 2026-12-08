@@ -1,10 +1,10 @@
 #!/bin/sh
 # Round trips with Go age, the reference age implementation
 # (docs/development/testing.md, "age v1 conformance"): what Crystal writes
-# through the age crate (src/crypto.rs, decision 0093), post-quantum and
+# through the age crate (src/storage/crypto.rs, decision 0093), post-quantum and
 # scrypt files, must open with Go age, and Go age's files with Crystal. Runs
-# the ignored tests in src/crypto/go_age.rs. Run it by hand on every update
-# of the age crate, whenever src/crypto.rs changes, and before a release;
+# the ignored tests in src/storage/crypto/go_age.rs. Run it by hand on every update
+# of the age crate, whenever src/storage/crypto.rs changes, and before a release;
 # CI has no Go age.
 #
 # Needs Go age 1.3 or later on PATH (post-quantum keys, `age-keygen -pq`):

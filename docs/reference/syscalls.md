@@ -12,7 +12,7 @@ with `|`, which splits cells in many renderers.
 
 ## The allowlist
 
-`src/harden/seccomp.rs` allows exactly these 24 syscalls after startup
+`src/os/harden/seccomp.rs` allows exactly these 24 syscalls after startup
 step 9 (decision 0059: before the passphrase prompt); any other kills the
 process. The tables below give each use in detail. Collected on this
 machine (step S4): the full debug and release test suites ran with the

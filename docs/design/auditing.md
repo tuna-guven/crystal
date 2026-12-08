@@ -8,24 +8,36 @@ names the attackers (A1 to A9).
 
 ## Reading order
 
-1. `src/lib.rs`: the startup order (`run`), from the first line to the
-   shell, and the crate-wide lints (`forbid(unsafe_code)`).
-2. `src/harden.rs` and `src/harden/`: rlimits, non-dumpable, no new
-   privileges, `mlockall`, the environment allowlist, Landlock and seccomp
-   ([Startup](startup.md), [Sandboxing](sandboxing.md)).
-3. `src/crypto.rs`: the only module that calls the `age` crate
-   ([decision 0093](../decisions.md#0093)), and the only types that hold
-   keys, passphrases and ciphertext. The review checklist for the age
-   boundary, also for every age update, is in
-   [Roadmap, steps PQ0 to PQ27](../development/roadmap.md).
-4. `src/vault.rs` and `src/vault/`: the file formats, the atomic writer
-   (the only way Crystal writes a file), rollback and pins.
-5. `src/term.rs` and `src/term/`, `src/shell/keys.rs`: bytes from the
+`src/` holds only `lib.rs` and `main.rs`; every module sits in one of
+eight folders, one per layer, listed here in reading order ([decision
+0099](../decisions.md#0099)). Each folder's `mod.rs` says what its layer
+trusts and what it keeps; read it first.
+
+1. `src/lib.rs` and `src/startup/`: the crate-wide lints
+   (`forbid(unsafe_code)`), then the startup order (`startup/mod.rs`,
+   from the first line to the shell), the command line (`cli.rs`),
+   unlock (`unlock.rs`), and `init`, `passwd` and `rm`.
+2. `src/os/`: `harden.rs` and `harden/` (rlimits, non-dumpable, no new
+   privileges, `mlockall`, the environment allowlist, Landlock and
+   seccomp: [Startup](startup.md), [Sandboxing](sandboxing.md)), then
+   `term.rs` and `term/` (bytes from the terminal, the passphrase prompt).
+3. `src/storage/`: `crypto.rs`, the only module that calls the `age`
+   crate ([decision 0093](../decisions.md#0093)) and the only types that
+   hold keys, passphrases and ciphertext (the review checklist for the
+   age boundary, also for every age update, is in
+   [Roadmap, steps PQ0 to PQ27](../development/roadmap.md)); then
+   `vault.rs` and `vault/`: the file formats, the atomic writer (the only
+   way Crystal writes a file), rollback and pins.
+4. `src/notes/`: `session.rs` (the unlocked vault and saving),
+   `index.rs` (the indexes built at unlock), `model.rs` (`NoteText`).
+5. `src/md/`: `safe.rs` first, then the renderer: note text to text safe
+   for the screen.
+6. `src/ui/`: `grid.rs` and `frame.rs`, the last steps of bytes to the
    terminal.
-6. `src/md/safe.rs`, `src/ui/grid.rs`, `src/ui/frame.rs`: bytes to the
-   terminal.
-7. `src/session.rs`, `src/notes.rs`: the unlocked vault in memory and
-   saving.
+7. `src/screens/`: `shell/keys.rs` (pastes and other bytes from the
+   terminal) first, then the shell, editor, viewer and session loop.
+8. `src/checks/`: the property tests at every trust boundary and the
+   fuzz entry points (tests and fuzz builds only).
 
 Every file starts with a `//!` header saying what it does and which
 decisions it implements, and the files that handle untrusted input say
@@ -39,7 +51,7 @@ about 300 lines are in a `tests.rs` beside it.
 | Files on disk (A1) | `identity.age`, `vault.age`, `VERSION`, `*.gen`, `*.pin` | `vault::public_file::read_bounded`, `crypto::decrypt_*` (the `age` crate), `vault::padme::unpad`, `vault::codec::decode` | Size caps before reading and before age parses, the header at most 8 KiB ([0098](../decisions.md#0098)); no symlinks or FIFOs; age checks the header MAC before the payload; every limit and name rule after decryption; errors are fixed text, age's never formatted | age's own tests (C2SP/CCTV in its CI), `crypto` tests (flipped bits, truncation, appended bytes, armored files), `crypto::tests::hostile_bytes_are_refused`, `hostile_input::vault_bytes_never_panic`, fuzz targets `age` and `vault`, Go age round trips by hand |
 | Note text to the terminal (A3) | Any note: Markdown, HTML, escape sequences, BiDi | `md::safe::sanitize`, `md::render`, `ui::grid::put_str`, `ui::frame::draw` | Three layers each turn a control or BiDi character into visible text; links are clickable only for http, https and mailto ([0037](../decisions.md#0037), [0054](../decisions.md#0054)) | `hostile_input::notes_reach_the_terminal_as_text_only` (parses the bytes of every frame), the grid and frame tests, fuzz targets `render` and `sanitize` |
 | Terminal input (A3) | Keys, pastes, mouse reports, theme replies | `shell::keys::Decoder`, `term::prompt` | Fixed-size zeroizing buffers; a paste is text only, cleaned of controls; escape sequences at a prompt are skipped or cancel ([0047](../decisions.md#0047), [0074](../decisions.md#0074)) | `hostile_input::terminal_input_decodes_to_safe_keys`, `term::prompt` tests, fuzz target `keys` |
-| Arguments and environment | `argv`, `HOME` (no other variable is read) | `cli`, `harden` (environment allowlist) | Names checked before use; errors never echo arguments | `cli` tests, `tests/startup.rs` |
+| Arguments and environment | `argv`, `HOME` (no other variable is read) | `startup::cli`, `harden` (environment allowlist) | Names checked before use; errors never echo arguments | `startup::cli` tests, `tests/startup.rs` |
 | Dependencies (A4) | Every crate in `Cargo.lock` | | Pinned versions, `cargo deny`, `cargo audit`, and the sandbox around all of them ([Dependencies](dependencies.md)) | CI |
 
 ## The path of plaintext
@@ -85,7 +97,7 @@ sandbox like the rest of Crystal.
 | --- | --- | --- |
 | Only ciphertext and three fixed public formats are ever written | `vault::atomic::Payload` | The type system; `strace_shows_only_ciphertext_written` (ignored: it needs ptrace capabilities; last passed 2026-11-14, [Testing](../development/testing.md)) |
 | Code that reads untrusted bytes cannot panic on an index | Lints denied in `crypto`, `vault`, `md`, `shell::keys` ([0088](../decisions.md#0088)); the age crate's parsers are age's | Clippy in CI; each remaining index carries its reason |
-| A generated passphrase is 10 BIP39 English words joined by spaces, each from 11 fresh random bits ([0097](../decisions.md#0097)) | `crypto::Passphrase::generate`; the list `src/crypto/bip39-english.txt`, SHA-256 `2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda` (the published BIP39 English list; `sha256sum` it) | `word_list_has_the_bip39_shape`, `eleven_bits_split_the_draw_exactly`, `generated_passphrase_has_ages_form`; Go age opens a file sealed with such a passphrase (`scripts/check-go-age.sh`) |
+| A generated passphrase is 10 BIP39 English words joined by spaces, each from 11 fresh random bits ([0097](../decisions.md#0097)) | `crypto::Passphrase::generate`; the list `src/storage/crypto/bip39-english.txt`, SHA-256 `2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda` (the published BIP39 English list; `sha256sum` it) | `word_list_has_the_bip39_shape`, `eleven_bits_split_the_draw_exactly`, `generated_passphrase_has_ages_form`; Go age opens a file sealed with such a passphrase (`scripts/check-go-age.sh`) |
 | No age error or panic goes unseen ([0093](../decisions.md#0093)) | Every `age::DecryptError` and `EncryptError` matched by variant into its own `CryptoError` ([0096](../decisions.md#0096)), the payload by `io::ErrorKind`, shown by each wrapper (`UnlockError`, `VaultError`, `SaveError`, `PasswdError`, `InitError`); `let_underscore_must_use` and `unused_result_ok` denied in `crypto`, `vault`, `unlock`, `session`, `passwd`, `init`, `app::editing`; no `catch_unwind` | Clippy in CI; `error_messages_are_one_distinct_sentence_each`, `each_damage_reports_its_own_cause`; a panic's report (component, a literal message only, no location, [0096](../decisions.md#0096)) and exit 101 in `tests/startup.rs` |
 | Nothing a note contains acts on the terminal | Three sanitizing layers | `hostile_input`, fuzzing |
 | Parsing time is linear in the input | `md` passes, the line counter, search (KMP) ([0080](../decisions.md#0080), [0087](../decisions.md#0087)); the rule below | `md::render`'s growth tests: every hostile shape at 8 times the size must take under 16 times as long, from 8 to 64 KiB on every `cargo test` and up to 8 MiB in `scripts/long-tests.sh`; `a_long_line_is_scanned_once`, `math_fences_alone_on_their_line` |

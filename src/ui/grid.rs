@@ -28,7 +28,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::layout::Rect;
 use crate::md::link::clickable;
-use crate::model::assert_not_impl;
+use crate::notes::model::assert_not_impl;
 
 /// The longest grapheme a cell holds, in bytes. Longer ones (stacked
 /// combining marks, "Zalgo" text) are drawn as `?`: they could not be

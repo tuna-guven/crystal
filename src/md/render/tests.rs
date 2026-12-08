@@ -4,7 +4,7 @@
 use super::*;
 use crate::md::callout::SECRET_LINE;
 use crate::md::link::clickable;
-use crate::settings::Settings;
+use crate::notes::settings::Settings;
 use crate::ui::grid::{Grid, display_width, is_forbidden};
 use std::time::{Duration, Instant};
 
@@ -1079,13 +1079,18 @@ const PASSES: &[Pass] = &[
         assert!(page.line_count() < usize::MAX);
     }),
     ("live", |text| {
-        let _ = crate::editor::live::parse(text, true);
+        let _ = crate::screens::editor::live::parse(text, true);
     }),
     ("live screen", |text| {
-        let mut editor = crate::editor::Editor::new(text).expect("within the body limit");
+        let mut editor = crate::screens::editor::Editor::new(text).expect("within the body limit");
         editor.set_live(true);
         let mut grid = Grid::new(80, 24);
-        crate::editor::view::View::live().draw(&mut grid, &mut editor, "n", Settings::default());
+        crate::screens::editor::view::View::live().draw(
+            &mut grid,
+            &mut editor,
+            "n",
+            Settings::default(),
+        );
     }),
 ];
 
@@ -1162,8 +1167,8 @@ fn a_long_table_draws_in_linear_time() {
 #[test]
 #[ignore = "minutes: scripts/long-tests.sh runs it in a release build"]
 fn hostile_shapes_take_linear_time_up_to_the_body_limit() {
-    use crate::editor::view::LIVE_MAX;
-    use crate::vault::codec::MAX_BODY_BYTES;
+    use crate::screens::editor::view::LIVE_MAX;
+    use crate::storage::vault::codec::MAX_BODY_BYTES;
     for &shape in SHAPES {
         for &(name, pass) in PASSES {
             let largest = if name != "render" {

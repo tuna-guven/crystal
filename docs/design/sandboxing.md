@@ -38,7 +38,7 @@ Matches the [startup order](startup.md).
 Rules:
 - Crystal is single-threaded (CLAUDE.md: no threads unless approved). Backups are made by external tools ([decision 0036](../decisions.md#0036)), never by Crystal.
 - MUST NOT continue to step 7 if steps 1, 5 or 6 return an error. There are no fallbacks and no override flag: if any layer cannot be applied in full, Crystal refuses to start.
-- All sandbox code lives in the `harden` module (`src/harden/landlock.rs`, `src/harden/seccomp.rs`) and is called from one function: `harden::enter_sandbox(vault, state) -> Result<(), HardenError>`, given the vault and state directory fds of step 3; Landlock first, then seccomp; `crystal unlock` and `crystal passwd` call it before their first prompt (test `passwd_waits_inside_the_sandbox`, mutation-checked). (`recover` and `check-code` also entered it, step S8, until the recovery code was removed, [decision 0064](../decisions.md#0064).)
+- All sandbox code lives in the `harden` module (`src/os/harden/landlock.rs`, `src/os/harden/seccomp.rs`) and is called from one function: `harden::enter_sandbox(vault, state) -> Result<(), HardenError>`, given the vault and state directory fds of step 3; Landlock first, then seccomp; `crystal unlock` and `crystal passwd` call it before their first prompt (test `passwd_waits_inside_the_sandbox`, mutation-checked). (`recover` and `check-code` also entered it, step S8, until the recovery code was removed, [decision 0064](../decisions.md#0064).)
 
 ## 4. Process hardening
 
@@ -55,7 +55,7 @@ Module: `harden` ([startup](startup.md) steps 1 to 4; already implemented in Pha
 
 ## 5. Landlock
 
-Module: `src/harden/landlock.rs`. Crate: `landlock`.
+Module: `src/os/harden/landlock.rs`. Crate: `landlock`.
 
 ### 5.1 Implementation note
 
@@ -98,7 +98,7 @@ Notes:
 - no_new_privs is already set by section 4; Landlock requires it and needs nothing more (the crate sets it once more, harmlessly).
 - Do not set `LOG_SAME_EXEC_OFF`. Denials must reach the audit log.
 - After `restrict_self`, Crystal checks the crate's status: fully enforced on all threads, or it refuses to run, so a crate bug cannot leave it unconfined.
-- *As built (step S3, `src/harden/landlock.rs`):* the rules above, from the vault and state fds; called in `crystal::run` (src/lib.rs) right after the vault directory is opened, before the passphrase prompt ([decision 0059](../decisions.md#0059)). A mutation check (no `MAKE_REG`) made every saving pty test fail, so the ruleset is enforced in the test suite.
+- *As built (step S3, `src/os/harden/landlock.rs`):* the rules above, from the vault and state fds; called in `startup::startup` (src/startup/mod.rs) right after the vault directory is opened, before the passphrase prompt ([decision 0059](../decisions.md#0059)). A mutation check (no `MAKE_REG`) made every saving pty test fail, so the ruleset is enforced in the test suite.
 
 ### 5.4 Fallback policy
 
@@ -111,7 +111,7 @@ There is no weaker mode and no flag to allow one: Crystal never runs with a part
 
 ## 6. seccomp-bpf
 
-Module: `src/harden/seccomp.rs`. Crate: `seccompiler`.
+Module: `src/os/harden/seccomp.rs`. Crate: `seccompiler`.
 
 - Mode: allowlist, default action `KillProcess` in every build. There is no log build and no feature that weakens the action, so none can ship.
 - The allowlist is built from what Crystal really calls: the full debug and release test suites (unlock, view, search, edit, save, lock, re-unlock, restore, suspend, resize) run with the log action as a local, uncommitted change, and `run0 ausearch -m SECCOMP -c crystal -i` reads the audit log (auditd keeps it root-only; a positive control, one needed syscall left out, shows the log works). Then the action goes back to kill and the suites run again. Every allowed syscall gets a row in [Syscalls](../reference/syscalls.md). `strace` is not used locally (secureblue's `deny_ptrace` stays on).
@@ -122,7 +122,7 @@ Module: `src/harden/seccomp.rs`. Crate: `seccompiler`.
 - `prlimit64`: only reading `RLIMIT_MEMLOCK` of this process (`crypto::scrypt_policy`); the new-limit pointer must be NULL, so no limit can be raised or lowered.
 - `mmap`: never with `PROT_EXEC`; `mprotect` is not allowed at all, so no memory can become executable (which is why `PR_SET_MDWE` is not used, [decision 0089](../decisions.md#0089)).
 - `rt_sigprocmask`: only `SIG_BLOCK` and `SIG_SETMASK` with the kernel's 8-byte signal set: musl blocks and restores the application's signals when rand's `ThreadRng`, under the `age` crate's grease stanza, first registers its thread-local destructor ([decision 0093](../decisions.md#0093)). It changes only this thread's own mask.
-- *As built (step S5):* the rules above, in `src/harden/seccomp.rs`; 24 syscalls in all since decision 0093 (23 before) ([Syscalls, The allowlist](../reference/syscalls.md#the-allowlist)). Mutation-checked: without `TCFLSH` every prompt dies, and `kill` limited to another signal kills the suspend.
+- *As built (step S5):* the rules above, in `src/os/harden/seccomp.rs`; 24 syscalls in all since decision 0093 (23 before) ([Syscalls, The allowlist](../reference/syscalls.md#the-allowlist)). Mutation-checked: without `TCFLSH` every prompt dies, and `kill` limited to another signal kills the suspend.
 - `clone` and `clone3`: denied. Crystal is single-threaded.
 - Apply with `apply_filter_all_threads` even though no threads exist.
 
@@ -206,7 +206,7 @@ SELinux: the shell runs bwrap in `unconfined_bubblewrap_t`, which then runs Crys
 
 Sandbox enforcement is irreversible, so tests MUST run the binary as a subprocess.
 
-The hidden option `crystal unlock --sandbox-check-for-test CHECK NAME` is compiled into debug builds only, like the other `*-for-test` options (release builds refuse it; `cli::tests::release_refuses_the_test_hooks`). Crystal enters the sandbox exactly as before a real unlock, attempts the one forbidden action `CHECK` names, and prints one line, `sandbox-check: denied errno=N` or `sandbox-check: ALLOWED`. One check per process, because a seccomp kill ends the process; for those checks the test asserts death by `SIGSYS` instead of a line. No JSON: that would need a new dependency for no gain. `tests/sandbox.rs` asserts on the result; its vault is a directory holding only `VERSION`, so no passphrase or scrypt is needed. The checks open files with rustix's `openat`, as Crystal does everywhere: std's `File::open` makes musl call the old `open` syscall, which seccomp kills before Landlock could answer (so any `std::fs` call added later dies in the pty tests).
+The hidden option `crystal unlock --sandbox-check-for-test CHECK NAME` is compiled into debug builds only, like the other `*-for-test` options (release builds refuse it; `startup::cli::tests::release_refuses_the_test_hooks`). Crystal enters the sandbox exactly as before a real unlock, attempts the one forbidden action `CHECK` names, and prints one line, `sandbox-check: denied errno=N` or `sandbox-check: ALLOWED`. One check per process, because a seccomp kill ends the process; for those checks the test asserts death by `SIGSYS` instead of a line. No JSON: that would need a new dependency for no gain. `tests/sandbox.rs` asserts on the result; its vault is a directory holding only `VERSION`, so no passphrase or scrypt is needed. The checks open files with rustix's `openat`, as Crystal does everywhere: std's `File::open` makes musl call the old `open` syscall, which seccomp kills before Landlock could answer (so any `std::fs` call added later dies in the pty tests).
 
 Status checks are made by the test process from outside, through `/proc/<pid>/status` while the child waits, because Landlock denies `/proc` inside the sandbox.
 

@@ -1,4 +1,4 @@
-//! Fuzz target `age`: see `crystal::fuzz::age` (src/fuzz.rs).
+//! Fuzz target `age`: see `crystal::fuzz::age` (src/checks/fuzz.rs).
 #![no_main]
 #![forbid(unsafe_code)]
 

@@ -190,7 +190,7 @@ fn is_inline_end(tag: TagEnd) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::notes::tests::{note, notes};
+    use crate::notes::index::tests::{note, notes};
     use proptest::prelude::*;
 
     /// Each block as (its text, its id).

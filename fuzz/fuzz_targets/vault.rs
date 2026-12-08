@@ -1,4 +1,4 @@
-//! Fuzz target `vault`: see `crystal::fuzz::vault` (src/fuzz.rs).
+//! Fuzz target `vault`: see `crystal::fuzz::vault` (src/checks/fuzz.rs).
 #![no_main]
 #![forbid(unsafe_code)]
 

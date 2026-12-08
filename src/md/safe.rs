@@ -30,7 +30,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use zeroize::Zeroizing;
 
-use crate::model::assert_not_impl;
+use crate::notes::model::assert_not_impl;
 use crate::ui::grid::{Mods, Style, grapheme_width, hides_something, is_forbidden};
 use crate::ui::wrap::Span;
 

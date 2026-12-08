@@ -28,15 +28,15 @@ done
 echo "== shell::keys: 1000000 cases"
 PROPTEST_CASES=1000000 cargo test --locked --release --lib shell::keys -- --skip clean_pastes_report_nothing
 echo "== shell::keys::tests::clean_pastes_report_nothing: 10000 cases"
-PROPTEST_CASES=10000 cargo test --locked --release --lib shell::keys::tests::clean_pastes_report_nothing -- --exact
+PROPTEST_CASES=10000 cargo test --locked --release --lib screens::shell::keys::tests::clean_pastes_report_nothing -- --exact
 
 # The age crate through Crystal's crypto boundary (decision 0093): hostile
 # file bytes, refused without a panic. age times scrypt each time a
 # passphrase identity is made (about 1.5 ms a case): 200000 cases, about 5
 # minutes. Round trips and damaged valid files are age's own tests and the
 # fuzz target's.
-echo "== crypto::tests::hostile_bytes_are_refused: 200000 cases"
-PROPTEST_CASES=200000 cargo test --locked --release --lib crypto::tests::hostile_bytes_are_refused -- --exact
+echo "== storage::crypto::tests::hostile_bytes_are_refused: 200000 cases"
+PROPTEST_CASES=200000 cargo test --locked --release --lib storage::crypto::tests::hostile_bytes_are_refused -- --exact
 
 # Hostile shapes at a note's largest size (review AV6): every shape's
 # time in the viewer from 1 to 8 MiB, and in live mode's parse and screen

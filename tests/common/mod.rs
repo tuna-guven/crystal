@@ -126,7 +126,7 @@ pub const PROMPT: &str = "Passphrase: ";
 /// and `passwd` (decision 0097).
 pub const NEW_CODE: &str = "Esc cancels and changes nothing.";
 
-/// The confirmation prompt of `crystal rm` (src/rm.rs, CONFIRM_PROMPT).
+/// The confirmation prompt of `crystal rm` (src/startup/rm.rs, CONFIRM_PROMPT).
 pub const RM_CONFIRM: &str = "Type the vault's name to confirm: ";
 
 /// As the keys of a dialog step: type nothing, wait one second. For

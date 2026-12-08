@@ -1,4 +1,4 @@
-//! Fuzz target `sanitize`: see `crystal::fuzz::sanitize` (src/fuzz.rs).
+//! Fuzz target `sanitize`: see `crystal::fuzz::sanitize` (src/checks/fuzz.rs).
 #![no_main]
 #![forbid(unsafe_code)]
 

@@ -20,6 +20,7 @@
 | DH Vaults in `~/.crystal` | Done (steps DH0 to DH7 below, decision 0095): vaults move from `~/.local/share/crystal` to `~/.crystal`; the state stays in `~/.local/state/crystal` |
 | EM Errors name their cause | Done (steps EM0 to EM8 below): every age error, Crystal error and panic says what really happened, in one sentence |
 | BW Word passphrases | Done (steps BW0 to BW6 below): the generated passphrase is 10 BIP39 words joined by spaces |
+| FS Folder layout | Done (steps FS0 to FS9 below, decision 0099): `src/` regrouped into eight layer folders, no behaviour change |
 
 What runs today: `crystal init NAME` creates a vault in
 `~/.crystal/NAME` (decision 0095) (a passphrase and no recovery code, decision
@@ -42,6 +43,57 @@ keys never break a live table (decision 0086).
 `edit` shows a Markdown note's Markdown styled on every line but the
 cursor's, as in Obsidian's live preview (live mode); a text note shows
 as written.
+
+## Steps FS0 to FS9 (the source in layer folders: no behaviour change)
+
+Asked 2026-12-08: a folder layout a peer can audit from. `src/` held 22
+loose files beside 15 folders, the trust core next to the bracket
+auto-close, and `lib.rs` (837 lines) held the startup order, the lock
+screens, the `init`, `passwd` and `rm` glue and the debug-only test hooks.
+Now `src/` holds only `lib.rs` (the module list and `run`) and `main.rs`;
+every module sits in one of eight folders, in the auditing chapter's
+reading order, each with a `mod.rs` that says what its layer trusts and
+keeps. Method as in AR: function bodies compared with `HEAD` (only
+`crate::` paths differ), the same `#[test]` count, proptest seeds moved
+with their files, all checks after every step, release clippy too.
+
+| Step | What | Why |
+| --- | --- | --- |
+| FS0 (done) | This roadmap | Start from a plan |
+| FS1 (done) | `checks/`: `hostile_input` (tests only), `fuzz` (fuzz builds only; `crystal::fuzz` kept) | Code never in a release, apart |
+| FS2 (done) | `os/`: `harden`, `term`, `alloc` (was `sys`) | Everything that talks to Linux |
+| FS3 (done) | `storage/`: `crypto`, `vault` | The crypto boundary and the disk |
+| FS4 (done) | `notes/`: `model`, `index` (was `notes`), `session`, `search` (its screen to `screens/search_panel`), `settings` | The unlocked vault in memory |
+| FS5 (done) | `md/mod.rs` (was `md.rs`), `ui/mod.rs` (was `ui.rs`) | Untrusted text to safe screen text; drawing |
+| FS6 (done) | `screens/`: `app`, `shell`, `commands`, `editor`, `pager` | What the user sees |
+| FS7 (done) | `startup/`: the startup order, `lock_screen`, `test_hooks` (out of `lib.rs`), `cli`, `unlock`, `init`, `passwd`, `rm` | The program's order in one place; `lib.rs` short |
+| FS8 (done) | Docs: the module tree in the architecture chapter, the auditing chapter's reading order, paths in the other chapters, scripts and comments; decision 0099 | The book matches the code |
+| FS9 (done) | Review: bodies, test count, visibility, no new dependency, `unsafe` or syscall | Closes the roadmap |
+
+Not in these steps: the imports that reach up a layer (`md` and `ui`,
+`model` to `ui` and `crypto`, `term/wait` to `app`, `notes` and `md`)
+show in the new layout; removing them moves types and is a roadmap of its
+own if wanted. Earlier roadmap rows and decisions keep the paths they
+had.
+
+FS9 review notes (2026-12-08). Checked: all 2071 functions against
+`HEAD` with `crate::` paths, visibility and whitespace removed; 6 differ,
+each by a path only (`startup::startup`, `notes::index::Notes`, the
+`use` lines of one test, the module paths two tests pass to `--exact`
+when they run the test binary again, and the example file paths of the
+panic report test, whose component is "Crystal" for any relative path);
+the same 749 test names and 747 `#[test]`; the same count of
+`#[cfg(test)]`, `unsafe`, `derive`, `Display`, `Debug` and print macros
+(`cfg(debug_assertions)` and `cfg(fuzzing)` only on the new module
+lines); widened visibility only `pub(super)` on the items `startup`
+takes from its own parts, and the five moved modules `pub` inside
+`startup`, as visible as at the crate root; every proptest seed beside
+its source; each filter in `scripts/long-tests.sh` and
+`scripts/check-go-age.sh` matches the same tests (two `--exact` paths
+updated); `Cargo.toml`, `Cargo.lock`, `clippy.toml`, `deny.toml` and CI
+unchanged; release clippy, the fuzz build and `--cfg fuzzing` clean.
+Kept: the module `cli` keeps its name (renaming it `args` clashed with
+the `args` variable beside it in `startup`).
 
 ## Security review AV0 to AV12 (adversaries, 2026-12-06)
 

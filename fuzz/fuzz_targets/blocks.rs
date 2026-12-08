@@ -1,4 +1,4 @@
-//! Fuzz target `blocks`: see `crystal::fuzz::blocks` (src/fuzz.rs).
+//! Fuzz target `blocks`: see `crystal::fuzz::blocks` (src/checks/fuzz.rs).
 #![no_main]
 #![forbid(unsafe_code)]
 

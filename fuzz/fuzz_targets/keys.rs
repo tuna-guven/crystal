@@ -1,4 +1,4 @@
-//! Fuzz target `keys`: see `crystal::fuzz::keys` (src/fuzz.rs).
+//! Fuzz target `keys`: see `crystal::fuzz::keys` (src/checks/fuzz.rs).
 #![no_main]
 #![forbid(unsafe_code)]
 

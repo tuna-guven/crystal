@@ -1,4 +1,4 @@
-//! Fuzz target `render`: see `crystal::fuzz::render` (src/fuzz.rs).
+//! Fuzz target `render`: see `crystal::fuzz::render` (src/checks/fuzz.rs).
 #![no_main]
 #![forbid(unsafe_code)]
 

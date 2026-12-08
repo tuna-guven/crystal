@@ -16,7 +16,7 @@ use std::mem;
 
 use super::frame::{FrameWriter, draw};
 use super::grid::Grid;
-use crate::term::{MOTION_ON, MOUSE_OFF, MOUSE_ON};
+use crate::os::term::{MOTION_ON, MOUSE_OFF, MOUSE_ON};
 
 /// Close any link a broken-off frame left open (`ui::frame`), mouse
 /// reports off (`term::MOUSE_OFF`; only the editor's and the viewer's
@@ -212,7 +212,7 @@ mod tests {
 
     #[test]
     fn full_redraws_turn_mouse_reports_off() {
-        let off = crate::term::MOUSE_OFF;
+        let off = crate::os::term::MOUSE_OFF;
         assert!(FULL_REDRAW.windows(off.len()).any(|w| w == off));
     }
 

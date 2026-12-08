@@ -17,7 +17,7 @@ use crate::md::props::{Part, link, rows, widest};
 use crate::md::safe::{SafeText, sanitize};
 use crate::md::tex::{Out, pieces};
 use crate::md::{events, heading_text, math_fence, push_wiped};
-use crate::model::lines;
+use crate::notes::model::lines;
 use crate::ui::grid::{Style, display_width};
 
 impl<'s> Builder<'s> {
